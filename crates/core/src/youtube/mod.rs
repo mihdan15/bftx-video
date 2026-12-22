@@ -1,0 +1,329 @@
+//! Klien InnerTube, API yang dipakai situs dan aplikasi YouTube sendiri.
+//!
+//! Dua klien dipakai. Beranda, pencarian, kanal, playlist, dan keterangan
+//! video memakai klien situs (`WEB`). Alamat video memakai klien visionOS,
+//! karena jawabannya memuat daftar HLS yang langsung bisa diputar, tanpa
+//! tanda tangan yang harus dipecahkan dengan menjalankan JavaScript pemutar
+//! YouTube. Semua permintaan dikirim tanpa akun.
+
+mod captions;
+mod items;
+mod link;
+mod pages;
+mod player;
+mod rss;
+mod watch;
+
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+use ureq::Agent;
+
+use crate::error::{Error, Result};
+use crate::http::{self, UA_WEB};
+use crate::model::{
+    ChannelFeed, ChannelPage, Comments, Details, Feed, Filter, More, PlaylistPage, SearchPage, Shelf, Topic, Video,
+    is_video_id,
+};
+use crate::time;
+
+pub use captions::{CaptionTrack, Cue, showing};
+pub use link::{Link, parse_link};
+pub use player::{Storyboard, Stream, Tile, parse_player};
+
+const API: &str = "https://www.youtube.com/youtubei/v1";
+const ORIGIN: &str = "https://www.youtube.com";
+const SUGGEST: &str = "https://suggestqueries-clients6.youtube.com/complete/search";
+
+const VISIONOS_NAME: &str = "VISIONOS";
+const VISIONOS_NAME_ID: &str = "101";
+const VISIONOS_VERSION: &str = "1.02";
+
+/// User-Agent klien visionOS. Alamat video dari klien ini harus diambil
+/// dengan User-Agent yang sama.
+pub const UA_VISIONOS: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+/// Klien InnerTube tanpa akun.
+pub struct Client {
+    agent: Agent,
+    hl: String,
+    gl: String,
+    /// Pengenal pengunjung anonim untuk klien visionOS. Diisi oleh jawaban
+    /// pertama `player` dan dipakai ulang selama aplikasi berjalan.
+    player_visitor: Mutex<Option<String>>,
+    /// Pengenal pengunjung anonim untuk klien situs, dari jawaban pertamanya.
+    /// Lanjutan daftar hanya dijawab kalau membawa pengenal ini.
+    web_visitor: Mutex<Option<String>>,
+}
+
+impl Client {
+    pub fn new(agent: Agent) -> Client {
+        Client {
+            agent,
+            hl: "id".to_owned(),
+            gl: "ID".to_owned(),
+            player_visitor: Mutex::new(None),
+            web_visitor: Mutex::new(None),
+        }
+    }
+
+    /// Meminta alamat sebuah video.
+    ///
+    /// YouTube menolak permintaan yang tidak membawa `visitorData` yang
+    /// dikenalnya dengan status `LOGIN_REQUIRED`, tetapi jawaban penolakan itu
+    /// membawa `visitorData` baru. Permintaan kedua dengan nilai itu diterima.
+    /// Jadi permintaan pertama sejak aplikasi dibuka butuh dua kali jalan,
+    /// sesudahnya satu kali.
+    pub fn stream(&self, video_id: &str) -> Result<Stream> {
+        if !is_video_id(video_id) {
+            return Err(Error::BadVideoId(video_id.to_owned()));
+        }
+        let known = read(&self.player_visitor);
+        let mut answer = self.player_request(video_id, known.as_deref())?;
+        if answer.pointer("/playabilityStatus/status").and_then(Value::as_str) == Some("LOGIN_REQUIRED")
+            && let Some(fresh) = visitor(&answer)
+            && known.as_deref() != Some(fresh.as_str())
+        {
+            answer = self.player_request(video_id, Some(fresh.as_str()))?;
+            write(&self.player_visitor, fresh);
+        }
+        parse_player(&answer, video_id, UA_VISIONOS)
+    }
+
+    fn player_request(&self, video_id: &str, visitor: Option<&str>) -> Result<Value> {
+        let mut client = json!({
+            "clientName": VISIONOS_NAME,
+            "clientVersion": VISIONOS_VERSION,
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "userAgent": UA_VISIONOS,
+            "hl": self.hl,
+            "gl": self.gl,
+        });
+        let mut headers = vec![
+            ("User-Agent", UA_VISIONOS),
+            ("X-YouTube-Client-Name", VISIONOS_NAME_ID),
+            ("X-YouTube-Client-Version", VISIONOS_VERSION),
+            ("Origin", ORIGIN),
+        ];
+        if let Some(visitor) = visitor {
+            client["visitorData"] = Value::from(visitor);
+            headers.push(("X-Goog-Visitor-Id", visitor));
+        }
+        let body = json!({
+            "context": { "client": client },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        self.post("player", &headers, &body, "alamat video")
+    }
+
+    /// Rak-rak sebuah topik.
+    pub fn topic(&self, topic: Topic) -> Result<Vec<Shelf>> {
+        let id = match topic {
+            Topic::Music => "UC-9-kyTW8ZkZNDHQJ6FgpwQ",
+            Topic::Gaming => "UCOpNcN46UbXVtpKMrmU4Abg",
+            Topic::News => "FEnews_destination",
+            Topic::Sports => "FEsports_destination",
+            Topic::Live => "UC4R8DWoMoI7CAwX8_LjQHig",
+        };
+        let shelves = pages::shelves(&self.web("browse", json!({ "browseId": id }), "beranda")?);
+        if shelves.is_empty() { Err(Error::Parse("rak beranda tidak ditemukan".to_owned())) } else { Ok(shelves) }
+    }
+
+    pub fn search(&self, query: &str, filter: Filter) -> Result<SearchPage> {
+        // Penyaring YouTube: pesan protobuf kecil dalam base64.
+        let params = match filter {
+            Filter::All => "",
+            Filter::Videos => "EgIQAQ==",
+            Filter::Channels => "EgIQAg==",
+            Filter::Playlists => "EgIQAw==",
+            Filter::Live => "EgJAAQ==",
+            Filter::ThisWeek => "EgQIAxAB",
+            Filter::Long => "EgQQARgC",
+        };
+        let mut fields = json!({ "query": query });
+        if !params.is_empty() {
+            fields["params"] = Value::from(params);
+        }
+        Ok(pages::parse_search(&self.web("search", fields, "hasil pencarian")?))
+    }
+
+    /// Saran kata selagi pengguna mengetik.
+    pub fn suggest(&self, prefix: &str) -> Result<Vec<String>> {
+        let url =
+            format!("{SUGGEST}?client=youtube&ds=yt&oe=utf-8&hl={}&gl={}&q={}", self.hl, self.gl, http::encode(prefix));
+        let text = http::fetch_text(&self.agent, &url, UA_WEB, 256 * 1024, "saran pencarian")?;
+        Ok(parse_suggestions(&text))
+    }
+
+    /// Lanjutan sebuah daftar.
+    pub fn more(&self, from: More, token: &str) -> Result<Feed> {
+        let endpoint = match from {
+            More::Browse => "browse",
+            More::Search => "search",
+            More::Related => "next",
+        };
+        Ok(pages::continued(&self.web(endpoint, json!({ "continuation": token }), "lanjutan daftar")?))
+    }
+
+    pub fn channel(&self, id: &str) -> Result<ChannelPage> {
+        let answer = self.web("browse", json!({ "browseId": id }), "halaman kanal")?;
+        pages::parse_channel(&answer, id).ok_or_else(|| Error::Parse("halaman kanal tidak dikenal".to_owned()))
+    }
+
+    /// Isi tab kanal. `params` berasal dari [`ChannelPage::tabs`].
+    pub fn channel_tab(&self, id: &str, params: &str) -> Result<ChannelFeed> {
+        let answer = self.web("browse", json!({ "browseId": id, "params": params }), "isi kanal")?;
+        Ok(pages::parse_channel_tab(&answer))
+    }
+
+    /// Unggahan terakhir sebuah kanal, tanpa membuka halamannya.
+    pub fn latest(&self, id: &str) -> Result<Vec<Video>> {
+        let url = format!("{ORIGIN}/feeds/videos.xml?channel_id={}", http::encode(id));
+        let text = http::fetch_text(&self.agent, &url, UA_WEB, 4 * 1024 * 1024, "unggahan kanal")?;
+        Ok(rss::parse_feed(&text))
+    }
+
+    /// ID kanal dari nama pengenalnya, misalnya `@BlenderOfficial`.
+    pub fn resolve(&self, handle: &str) -> Result<String> {
+        let answer =
+            self.web("navigation/resolve_url", json!({ "url": format!("{ORIGIN}/{handle}") }), "alamat kanal")?;
+        let id = answer.pointer("/endpoint/browseEndpoint/browseId").and_then(Value::as_str);
+        id.filter(|id| id.starts_with("UC"))
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Parse("kanal tidak ditemukan".to_owned()))
+    }
+
+    pub fn playlist(&self, id: &str) -> Result<PlaylistPage> {
+        // Playlist campuran tidak punya halaman sendiri, hanya antrean di
+        // halaman tonton.
+        let page = if id.starts_with("RD") {
+            pages::parse_mix(&self.web("next", json!({ "playlistId": id }), "playlist")?, id)
+        } else {
+            let answer = self.web("browse", json!({ "browseId": format!("VL{id}") }), "playlist")?;
+            pages::parse_playlist(&answer, id)
+        };
+        page.ok_or_else(|| Error::Parse("playlist tidak bisa dibuka".to_owned()))
+    }
+
+    /// Keterangan video, video terkait, dan kunci komentarnya.
+    pub fn details(&self, video_id: &str) -> Result<Details> {
+        let answer = self.web("next", json!({ "videoId": video_id }), "keterangan video")?;
+        watch::parse_details(&answer).ok_or_else(|| Error::Parse("keterangan video tidak dikenal".to_owned()))
+    }
+
+    pub fn comments(&self, token: &str) -> Result<Comments> {
+        Ok(watch::parse_comments(&self.web("next", json!({ "continuation": token }), "komentar")?))
+    }
+
+    /// Isi subtitle. `translate` meminta terjemahan otomatis ke bahasa itu,
+    /// yang sering ditolak YouTube kalau diminta tanpa akun.
+    pub fn captions(&self, track: &CaptionTrack, translate: Option<&str>) -> Result<Vec<Cue>> {
+        let mut url = format!("{}&fmt=json3", track.url);
+        if let Some(language) = translate {
+            url.push_str("&tlang=");
+            url.push_str(&http::encode(language));
+        }
+        let text = http::fetch_text(&self.agent, &url, UA_VISIONOS, 16 * 1024 * 1024, "subtitle")?;
+        let answer: Value = serde_json::from_str(&text).map_err(|err| Error::Parse(format!("subtitle: {err}")))?;
+        Ok(captions::parse_cues(&answer))
+    }
+
+    /// Mengirim permintaan sebagai situs YouTube. `fields` adalah isi
+    /// permintaan selain keterangan klien.
+    fn web(&self, endpoint: &str, fields: Value, what: &'static str) -> Result<Value> {
+        let version = web_version();
+        let mut client = json!({ "clientName": "WEB", "clientVersion": version, "hl": self.hl, "gl": self.gl });
+        let known = read(&self.web_visitor);
+        let mut headers = vec![
+            ("User-Agent", UA_WEB),
+            ("X-YouTube-Client-Name", "1"),
+            ("X-YouTube-Client-Version", version.as_str()),
+            ("Origin", ORIGIN),
+        ];
+        if let Some(known) = &known {
+            client["visitorData"] = Value::from(known.as_str());
+            headers.push(("X-Goog-Visitor-Id", known));
+        }
+        let mut body = fields;
+        body["context"] = json!({ "client": client });
+        let answer = self.post(endpoint, &headers, &body, what)?;
+        if known.is_none()
+            && let Some(fresh) = visitor(&answer)
+        {
+            write(&self.web_visitor, fresh);
+        }
+        Ok(answer)
+    }
+
+    fn post(&self, endpoint: &str, headers: &[(&str, &str)], body: &Value, what: &'static str) -> Result<Value> {
+        let mut request = self.agent.post(format!("{API}/{endpoint}?prettyPrint=false"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut response = request.send_json(body)?;
+        let code = response.status().as_u16();
+        if code != 200 {
+            return Err(Error::Status { code, what });
+        }
+        Ok(response.body_mut().with_config().limit(64 * 1024 * 1024).read_json::<Value>()?)
+    }
+}
+
+fn visitor(answer: &Value) -> Option<String> {
+    answer.pointer("/responseContext/visitorData").and_then(Value::as_str).map(str::to_owned)
+}
+
+fn read(cell: &Mutex<Option<String>>) -> Option<String> {
+    cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+fn write(cell: &Mutex<Option<String>>, value: String) {
+    *cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(value);
+}
+
+/// Versi klien situs YouTube berbentuk `2.TTTTBBHH.00.00`. Server menerima
+/// tanggal hari ini (UTC), jadi nomor ini tidak perlu diperbarui lewat rilis
+/// aplikasi.
+fn web_version() -> String {
+    let (year, month, day) = time::civil_from_days((time::now() / 86_400) as i64);
+    format!("2.{year:04}{month:02}{day:02}.00.00")
+}
+
+/// Membaca saran pencarian, yang dibungkus sebagai pemanggilan fungsi:
+/// `window.google.ac.h(["kata",[["saran",0,[...]],...],...])`.
+fn parse_suggestions(text: &str) -> Vec<String> {
+    let body = text.find('(').zip(text.rfind(')')).and_then(|(start, end)| text.get(start + 1..end)).unwrap_or(text);
+    let Ok(answer) = serde_json::from_str::<Value>(body) else { return Vec::new() };
+    let list = answer.get(1).and_then(Value::as_array);
+    list.into_iter().flatten().filter_map(|entry| entry.get(0)?.as_str().map(str::to_owned)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions() {
+        let text = r#"window.google.ac.h(["lagu ter",[["lagu terbaru",0,[512]],["lagu terbaik (2026)",0,[512,433]]],{"k":1}])"#;
+        assert_eq!(parse_suggestions(text), ["lagu terbaru", "lagu terbaik (2026)"]);
+        assert!(parse_suggestions("<html>").is_empty());
+    }
+
+    #[test]
+    fn client_version_shape() {
+        let version = web_version();
+        let parts: Vec<&str> = version.split('.').collect();
+        assert_eq!((parts.len(), parts[0], parts[1].len()), (4, "2", 8));
+    }
+
+    #[test]
+    fn rejects_bad_video_id_without_network() {
+        let client = Client::new(crate::http::new_agent());
+        assert!(matches!(client.stream("bukan id"), Err(Error::BadVideoId(_))));
+    }
+}

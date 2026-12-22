@@ -1,0 +1,70 @@
+//! Mesin BFTX Video: beranda, pencarian, kanal, playlist, keterangan video,
+//! dan alamat videonya. Antarmuka hanya memanggil apa yang ada di sini.
+
+pub mod error;
+pub mod hls;
+pub mod http;
+pub mod images;
+pub mod model;
+pub mod time;
+pub mod youtube;
+
+use ureq::Agent;
+
+pub use crate::error::{Error, Result};
+
+use crate::youtube::Stream;
+
+/// Daftar HLS yang lebih besar dari ini ditolak.
+const MAX_PLAYLIST: u64 = 8 * 1024 * 1024;
+/// Segmen suara biasanya di bawah 200 KB.
+const MAX_AUDIO_SEGMENT: u64 = 16 * 1024 * 1024;
+
+/// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
+pub struct Engine {
+    agent: Agent,
+    /// Halaman, pencarian, dan keterangan video.
+    pub youtube: youtube::Client,
+}
+
+/// Video yang siap diberikan ke pemutar.
+#[derive(Debug, Clone)]
+pub struct Playable {
+    pub stream: Stream,
+    pub master: hls::Master,
+}
+
+impl Engine {
+    pub fn new() -> Engine {
+        let agent = http::new_agent();
+        Engine { youtube: youtube::Client::new(agent.clone()), agent }
+    }
+
+    /// Mencari alamat sebuah video dan menyiapkan daftar HLS-nya untuk
+    /// pemutar Windows.
+    pub fn playable(&self, video_id: &str) -> Result<Playable> {
+        let stream = self.youtube.stream(video_id)?;
+        let text = http::fetch_text(&self.agent, &stream.manifest, stream.user_agent, MAX_PLAYLIST, "daftar HLS")?;
+        let master = hls::prepare(&text, &stream.manifest).ok_or(Error::NoFormat)?;
+        Ok(Playable { stream, master })
+    }
+
+    /// Mengambil gambar: sampul video, foto kanal, spanduk, atau lembar
+    /// pratinjau.
+    pub fn image(&self, url: &str) -> Result<Vec<u8>> {
+        images::fetch(&self.agent, url)
+    }
+
+    /// Mengambil satu segmen suara dan membungkusnya ulang ke MPEG-TS untuk
+    /// pemutar Windows.
+    pub fn audio_segment(&self, url: &str, user_agent: &str) -> Result<Vec<u8>> {
+        let segment = http::fetch(&self.agent, url, user_agent, MAX_AUDIO_SEGMENT, "segmen suara")?;
+        hls::ts::wrap(&segment).ok_or_else(|| Error::Parse("segmen suara tidak dikenal".to_owned()))
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Engine {
+        Engine::new()
+    }
+}

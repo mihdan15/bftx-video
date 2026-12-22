@@ -1,0 +1,90 @@
+//! Klien HTTP bersama untuk seluruh mesin.
+
+use std::io::Read;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ureq::Agent;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+use crate::error::{Error, Result};
+
+/// User-Agent peramban desktop, dipakai untuk www.youtube.com.
+pub const UA_WEB: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+
+/// Membuat klien HTTP. Klien ini murah untuk disalin dan aman dipakai dari
+/// beberapa utas sekaligus; koneksi yang sudah terbuka dipakai ulang.
+///
+/// Status 4xx dan 5xx tidak dijadikan galat di sini. Pemanggil yang memeriksa
+/// status, karena artinya berbeda untuk tiap permintaan.
+pub fn new_agent() -> Agent {
+    // rustls menandai penyedia ring usang sejak 0.23.48 karena tidak punya
+    // pertukaran kunci pasca-kuantum. Penyedia ini masih berfungsi, dan
+    // penggantinya (aws-lc-rs) butuh NASM untuk dibangun di Windows.
+    #[allow(deprecated)]
+    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(crypto)
+        .build();
+
+    Agent::config_builder()
+        .tls_config(tls)
+        .https_only(true)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_recv_body(Some(Duration::from_secs(60)))
+        .build()
+        .new_agent()
+}
+
+/// Mengambil isi `url` dengan User-Agent `user_agent`, paling besar `limit`
+/// byte. Status selain 200 menjadi galat.
+pub fn fetch(agent: &Agent, url: &str, user_agent: &str, limit: u64, what: &'static str) -> Result<Vec<u8>> {
+    let mut response = agent.get(url).header("User-Agent", user_agent).call()?;
+    let code = response.status().as_u16();
+    if code != 200 {
+        return Err(Error::Status { code, what });
+    }
+    let mut bytes = Vec::new();
+    response.body_mut().as_reader().take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(Error::Parse(format!("{what} terlalu besar")));
+    }
+    Ok(bytes)
+}
+
+/// Menulis `text` supaya aman menjadi bagian alamat.
+pub fn encode(text: &str) -> String {
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => encoded.push(byte as char),
+            _ => {
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+        }
+    }
+    encoded
+}
+
+/// Seperti [`fetch`], untuk isi berupa teks UTF-8.
+pub fn fetch_text(agent: &Agent, url: &str, user_agent: &str, limit: u64, what: &'static str) -> Result<String> {
+    let bytes = fetch(agent, url, user_agent, limit, what)?;
+    String::from_utf8(bytes).map_err(|_| Error::Parse(format!("{what} bukan teks")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode;
+
+    #[test]
+    fn encodes_words_for_an_address() {
+        assert_eq!(encode("lagu 90-an & rock/pop"), "lagu%2090-an%20%26%20rock%2Fpop");
+        assert_eq!(encode("é"), "%C3%A9");
+    }
+}

@@ -1,0 +1,186 @@
+//! Cat yang tidak ada di egui: bidang aksen, gambar yang memudar ke latar,
+//! cahaya berwarna di bawah gambar, gambar yang mengisi bidang tanpa gepeng,
+//! dan batang yang naik turun untuk video yang sedang diputar.
+//!
+//! Pudar digambar dengan tekstur kecil yang direntangkan, jadi murah: satu
+//! bidang per pudar, berapa pun besarnya.
+
+use eframe::egui::epaint::{RectShape, Shadow};
+use eframe::egui::{
+    Color32, ColorImage, Context, CornerRadius, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle,
+    TextureId, TextureOptions, Vec2, pos2,
+};
+
+use crate::theme;
+
+/// Seluruh tekstur, dari sudut kiri atas sampai sudut kanan bawah.
+pub const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+/// Tekstur yang dipakai berulang. Dibuat sekali per jendela.
+#[derive(Clone)]
+struct Paints {
+    /// Putih yang pekat di kiri dan bening di kanan.
+    across: TextureHandle,
+    /// Putih yang pekat di atas dan bening di bawah.
+    down: TextureHandle,
+    /// Ikon aplikasi.
+    logo: TextureHandle,
+}
+
+impl Paints {
+    fn new(ctx: &Context) -> Paints {
+        const STEPS: usize = 256;
+        let ramp = |resolution: [usize; 2], color: &dyn Fn(f32) -> Color32| {
+            let pixels = (0..STEPS).map(|step| color(step as f32 / (STEPS - 1) as f32)).collect();
+            ColorImage::new(resolution, pixels)
+        };
+        // Landai di kedua ujung, supaya batas pudarnya tidak terlihat.
+        let fading = |t: f32| {
+            let remaining = 1.0 - t * t * (3.0 - 2.0 * t);
+            Color32::from_white_alpha((remaining * 255.0).round() as u8)
+        };
+        let load = |name: &str, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
+        let icon = theme::icon_sized(64);
+        let logo = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+        Paints {
+            across: load("bftx-pudar-mendatar", ramp([STEPS, 1], &fading)),
+            down: load("bftx-pudar-menurun", ramp([1, STEPS], &fading)),
+            logo: load("bftx-logo", logo),
+        }
+    }
+}
+
+fn paints(ctx: &Context) -> Paints {
+    let id = Id::unique("bftx-video-cat");
+    if let Some(paints) = ctx.data(|data| data.get_temp::<Paints>(id)) {
+        return paints;
+    }
+    let paints = Paints::new(ctx);
+    ctx.data_mut(|data| data.insert_temp(id, paints.clone()));
+    paints
+}
+
+/// Bidang bertekstur bersudut bulat. `uv` bagian tekstur yang direntangkan ke
+/// `rect`, dan `tint` dikalikan ke warnanya.
+pub fn texture(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, id: TextureId, uv: Rect, tint: Color32) {
+    painter.add(RectShape::filled(rect, radius, tint).with_texture(id, uv));
+}
+
+/// Waktu yang berjalan, seperti "1:05". `at` tepi kirinya, di tengah
+/// tingginya. Mengembalikan tepi kanannya, dengan tempat untuk angka yang
+/// paling lebar di ujungnya, supaya tulisan sesudahnya tidak bergoyang tiap
+/// detik.
+pub fn time(painter: &Painter, at: Pos2, text: &str, font: &FontId, color: Color32) -> f32 {
+    let lay = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    let galley = lay(text);
+    let last = text.chars().last().filter(char::is_ascii_digit);
+    let spare = last.map_or(0.0, |digit| lay("0").size().x - lay(&digit.to_string()).size().x);
+    let right = at.x + galley.size().x + spare.max(0.0);
+    painter.galley(pos2(at.x, at.y - galley.size().y / 2.0), galley, color);
+    right
+}
+
+/// Bidang berwarna aksen pink. `opacity` 1 memberi pink pekat.
+pub fn accent(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, opacity: f32) {
+    painter.rect_filled(rect, radius, theme::PINK.gamma_multiply(opacity.clamp(0.0, 1.0)));
+}
+
+/// Sisi bidang tempat warna pudar paling pekat.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Left,
+    Top,
+    Bottom,
+}
+
+/// Warna `color` yang pekat di sisi `side` dan memudar sampai bening di sisi
+/// seberangnya.
+pub fn fade(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, color: Color32, side: Side) {
+    let paints = paints(painter.ctx());
+    let flipped_y = Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0));
+    let (id, uv) = match side {
+        Side::Left => (paints.across.id(), WHOLE),
+        Side::Top => (paints.down.id(), WHOLE),
+        Side::Bottom => (paints.down.id(), flipped_y),
+    };
+    texture(painter, rect, radius, id, uv, color);
+}
+
+/// Cahaya berwarna di bawah `rect`, seperti gambar yang memancarkan warnanya.
+/// `blur` dalam titik.
+pub fn glow(painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>, color: Color32, blur: u8) {
+    let shadow = Shadow { offset: [0, (blur / 4) as i8], blur, spread: 0, color };
+    painter.add(shadow.as_shape(rect, radius));
+}
+
+/// Menutup keempat sudut di luar `rect` yang bulat dengan `color`, supaya isi
+/// yang digambar sampai ke tepi ikut membulat.
+pub fn round_off(painter: &Painter, rect: Rect, radius: u8, color: Color32) {
+    // Garis di luar tepinya, setebal jarak lengkung ke sudut siku.
+    let width = f32::from(radius) * (std::f32::consts::SQRT_2 - 1.0) + 1.0;
+    painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Outside);
+}
+
+/// Ikon aplikasi di `rect`.
+pub fn logo(painter: &Painter, rect: Rect) {
+    let id = paints(painter.ctx()).logo.id();
+    painter.image(id, rect, WHOLE, Color32::WHITE);
+}
+
+/// Bagian gambar berukuran `size` yang mengisi bidang berukuran `target` tanpa
+/// gepeng. Kelebihannya dipotong sama banyak di kedua sisi.
+pub fn covering_uv(size: Vec2, target: Vec2) -> Rect {
+    if size.x <= 0.0 || size.y <= 0.0 || target.x <= 0.0 || target.y <= 0.0 {
+        return WHOLE;
+    }
+    let (source, wanted) = (size.x / size.y, target.x / target.y);
+    if source > wanted {
+        let kept = wanted / source;
+        Rect::from_min_max(pos2((1.0 - kept) / 2.0, 0.0), pos2((1.0 + kept) / 2.0, 1.0))
+    } else {
+        let kept = source / wanted;
+        Rect::from_min_max(pos2(0.0, (1.0 - kept) / 2.0), pos2(1.0, (1.0 + kept) / 2.0))
+    }
+}
+
+/// Empat batang di `rect` yang naik turun selama video diputar, dan diam saat
+/// dijeda. `time` waktu egui dalam detik.
+pub fn equalizer(painter: &Painter, rect: Rect, color: Color32, time: f64, moving: bool) {
+    const BARS: usize = 4;
+    const RESTING: [f32; BARS] = [0.45, 0.8, 0.6, 0.35];
+    const SPEEDS: [(f64, f64); BARS] = [(7.3, 3.1), (5.9, 8.3), (8.7, 4.4), (6.1, 9.7)];
+    let width = rect.width() / (BARS as f32 * 2.0 - 1.0);
+    for bar in 0..BARS {
+        let height = if moving {
+            let (fast, slow) = SPEEDS[bar];
+            let phase = bar as f64 * 1.9;
+            let wave = 0.5 + 0.3 * (time * fast + phase).sin() + 0.2 * (time * slow + phase * 0.7).sin();
+            0.2 + 0.8 * wave.clamp(0.0, 1.0) as f32
+        } else {
+            RESTING[bar]
+        };
+        let left = rect.left() + bar as f32 * 2.0 * width;
+        let top = rect.bottom() - height * rect.height();
+        painter.rect_filled(Rect::from_min_max(pos2(left, top), pos2(left + width, rect.bottom())), width / 2.0, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::vec2;
+
+    use super::*;
+
+    #[test]
+    fn covering_crops_the_long_side_evenly() {
+        // Gambar persegi di bidang melebar: atas dan bawahnya dipotong.
+        let uv = covering_uv(vec2(100.0, 100.0), vec2(200.0, 100.0));
+        assert_eq!(uv, Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
+        // Gambar melebar di bidang persegi: kiri dan kanannya dipotong.
+        let uv = covering_uv(vec2(160.0, 90.0), vec2(90.0, 90.0));
+        assert!((uv.width() - 90.0 / 160.0).abs() < 1e-6);
+        assert!((uv.center().x - 0.5).abs() < 1e-6 && uv.height() == 1.0);
+        // Ukuran yang tidak masuk akal tidak memotong apa-apa.
+        assert_eq!(covering_uv(vec2(0.0, 10.0), vec2(10.0, 10.0)), WHOLE);
+    }
+}

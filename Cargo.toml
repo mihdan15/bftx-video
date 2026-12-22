@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+bftx-video-core = { path = "crates/core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# HTTP. TLS memakai rustls dengan penyedia kripto ring, bukan aws-lc-rs bawaan
+# ureq, karena aws-lc-rs butuh NASM untuk dibangun di Windows. Sertifikat
+# diperiksa lewat penyimpanan sertifikat sistem operasi, supaya aplikasi tetap
+# jalan di komputer yang antivirusnya memeriksa lalu lintas HTTPS.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip", "json", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# Jendela aplikasi, digambar lewat wgpu.
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "accesskit", "clipboard", "default_fonts", "system_fonts"] }
+# Uji tampilan tanpa membuka jendela.
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
+# Membuka sampul dan foto (JPEG, PNG, WebP), dan menyimpan potret jendela ke
+# PNG di program pemeriksa.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# Pustaka pihak ketiga dioptimalkan juga di build dev, supaya membuka gambar
+# tidak tersendat saat diuji tanpa --release.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
