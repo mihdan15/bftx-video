@@ -6,16 +6,19 @@
 //! dipakai potongan adegannya, tanpa sampul buatan yang memuat logo. Judul dan
 //! angkanya dari YouTube, 22 Desember 2026.
 
+use std::fs;
 use std::io::Cursor;
+use std::path::Path;
 use std::sync::Arc;
 
 use bftx_video_app::images::Fetcher;
 use bftx_video_app::store::Library;
 use bftx_video_app::view::Home;
 use bftx_video_core::Engine;
-use bftx_video_core::model::{Channel, Owner, Video};
+use bftx_video_core::model::{Channel, Details, Owner, Video};
 use eframe::egui::ColorImage;
 use image::{ImageFormat, RgbImage, imageops};
+use serde_json::{Value, json};
 
 const STUDIO: (&str, &str, &str) = ("Blender Studio", "UCz75RVbH8q2jdBJ4SnwuZZQ", "579 rb subscriber");
 const BLENDER: (&str, &str, &str) = ("Blender", "UCSMOQeBJ2RAnuFungnQOxLg", "1,26 jt subscriber");
@@ -163,6 +166,50 @@ pub fn library() -> Library {
         lists.set_following(&channel, true);
     }
     library
+}
+
+/// Keterangan dan bab sebuah film dari YouTube. Video terkait dan komentar dari
+/// orang lain tidak ikut.
+pub fn details(engine: &Engine, film: &Video) -> Details {
+    let details = engine.youtube.details(&film.id).expect("keterangan filmnya bisa dibaca");
+    let mut channel = details.channel.clone();
+    channel.avatar = None;
+    Details {
+        title: film.title.clone(),
+        channel,
+        related: all().into_iter().filter(|other| other.id != film.id).collect(),
+        more_related: None,
+        comments: None,
+        ..details
+    }
+}
+
+/// Menyimpan film yang sama untuk potret Android: daftar film, koleksi,
+/// keterangan film `watched`, dan potongan adegan tiap film.
+pub fn write(engine: &Engine, watched: &str, folder: &Path) {
+    let details = details(engine, &named(watched));
+    let chapters: Vec<Value> =
+        details.chapters.iter().map(|chapter| json!({ "title": chapter.title, "start": chapter.start })).collect();
+    let about = json!({
+        "title": details.title,
+        "channel": details.channel,
+        "views": details.views,
+        "date": details.date,
+        "age": details.age,
+        "likes": details.likes,
+        "description": details.description,
+        "related": details.related,
+        "chapters": chapters,
+    });
+    fs::create_dir_all(folder).expect("foldernya bisa dibuat");
+    for (name, content) in [("film.json", json!(all())), ("koleksi.json", json!(library())), ("keterangan.json", about)]
+    {
+        fs::write(folder.join(name), content.to_string()).expect("berkasnya bisa ditulis");
+    }
+    for film in FILMS {
+        let still = still(engine, film.id).expect("potongan adegannya bisa diambil");
+        still.save(folder.join(format!("{}.png", film.id))).expect("potongan adegannya bisa disimpan");
+    }
 }
 
 /// Pengambil gambar untuk aplikasinya. Gambar video diganti potongan adegan,

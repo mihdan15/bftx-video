@@ -1,17 +1,25 @@
 # BFTX Video
 
-Aplikasi menonton YouTube untuk Windows 10 dan 11, ditulis dengan Rust. Bisa dipakai tanpa akun, atau masuk dengan akun Google.
+Aplikasi menonton YouTube untuk Windows dan Android. Mesinnya ditulis dengan Rust. Bisa dipakai tanpa akun, atau masuk dengan akun Google.
 
-Versi 0.2.1, 22 Desember 2026.
+Versi 0.3.0, 22 Desember 2026.
 
 ## Unduh
 
 Unduh di [video.bftx.site](https://video.bftx.site) atau di halaman [Releases](https://github.com/mihdan15/bftx-video/releases).
 
-- `bftx-video-0.2.1-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
-- `bftx-video-0.2.1-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+Untuk Windows 10 dan 11:
 
-Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
+- `bftx-video-0.3.0-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
+- `bftx-video-0.3.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+
+Untuk Android 8.0 ke atas:
+
+- `bftx-video-0.3.0-android-arm64.apk`: untuk hampir semua HP.
+- `bftx-video-0.3.0-android-armv7.apk`: untuk HP lama atau HP 32 bit.
+- `bftx-video-0.3.0-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
+
+Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
 
 ## Fitur
 
@@ -22,8 +30,9 @@ Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memp
 - Halaman tonton dengan bab, pratinjau di batang posisi, subtitle, keterangan, komentar, dan video terkait. Kualitasnya sampai 1080p, dipilih otomatis atau dikunci, dan kecepatan putarnya bisa diubah.
 - Antrean, playlist yang bisa diputar berurutan atau diacak, dan video berikutnya yang terputar sendiri.
 - Video mengecil ke pojok saat halaman lain dibuka, bisa digeser ke mana saja di dalam jendela, dan tetap jalan saat jendela dikecilkan ke bilah tugas.
-- Tanpa akun, langganan, Tonton nanti, video disukai, dan playlist tersimpan disimpan di komputer. Video dilanjutkan dari posisi terakhirnya.
-- Tombol media di papan ketik, kontrol media Windows, dan pintasan papan ketik seperti di situs YouTube. Daftar pintasannya ada di Pengaturan.
+- Di Android, video kecilnya pindah ke atas aplikasi lain saat aplikasinya ditinggalkan, dan suaranya tetap jalan saat layar dimatikan. Di Pengaturan bisa dipilih suaranya saja, atau dijeda.
+- Tanpa akun, langganan, Tonton nanti, video disukai, dan playlist tersimpan disimpan di komputer atau HP. Video dilanjutkan dari posisi terakhirnya.
+- Tombol media di papan ketik, kontrol media Windows, kontrol di notifikasi Android, dan pintasan papan ketik seperti di situs YouTube. Daftar pintasannya ada di Pengaturan.
 
 ## Membangun
 
@@ -61,7 +70,7 @@ cargo run -p bftx-video-core --example intip -- topik
 - `crates/app` adalah jendela Windows, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
 - `android/` adalah aplikasi Android dengan Jetpack Compose dan Media3. Ia memakai mesin yang sama lewat `crates/android`.
 - Masuknya di halaman Google sendiri, lewat WebView2 di Windows dan WebView di Android. Yang disimpan hanya kuki sesi YouTube, dan dihapus saat keluar. Di Windows kukinya dienkripsi untuk akun yang sedang dipakai, di Android dengan kunci dari Android Keystore. Pencarian dan pemutaran video selalu tanpa akun.
-- `web` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret_situs`.
+- `web` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret_situs`, dan yang di HP oleh adegan `situs` di `PotretTest`.
 
 ## Lisensi
 

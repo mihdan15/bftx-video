@@ -136,7 +136,9 @@ if (potret != null) {
         dependsOn(rustJvm)
         maxHeapSize = "900m"
         systemProperty("potret", potret)
-        providers.gradleProperty("potretHanya").orNull?.let { systemProperty("potretHanya", it) }
+        for (name in listOf("potretHanya", "potretFilm")) {
+            providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
+        }
         systemProperty("java.library.path", rootProject.file("../target/release").absolutePath)
         systemProperty("maven.repo.local", gradle.gradleUserHomeDir.resolve("robolectric").absolutePath)
         // Isinya buatan semua, jadi mesin tidak boleh sampai ke internet.

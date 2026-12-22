@@ -2,6 +2,7 @@ package site.bftx.video
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -10,6 +11,7 @@ import coil.decode.DataSource
 import coil.intercept.Interceptor
 import coil.request.ImageResult
 import coil.request.SuccessResult
+import java.io.File
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -28,6 +30,7 @@ class Pelukis(private val context: Context) : Interceptor {
 
     companion object {
         fun paint(url: String): Bitmap {
+            still(url)?.let { return it }
             val photo = "ggpht" in url
             val banner = "spanduk" in url
             val upright = url.endsWith("oar2.jpg")
@@ -40,6 +43,13 @@ class Pelukis(private val context: Context) : Interceptor {
                 upright -> view(seed, 360, 640)
                 else -> view(seed, 640, 360)
             }
+        }
+
+        /** Potongan adegan film Blender dari folder `-PpotretFilm`, untuk gambar di situs unduhan. */
+        private fun still(url: String): Bitmap? {
+            val folder = System.getProperty("potretFilm") ?: return null
+            val id = url.substringAfter("/vi/", "").substringBefore('/').ifEmpty { return null }
+            return File(folder, "$id.png").takeIf(File::exists)?.let { BitmapFactory.decodeFile(it.path) }
         }
 
         private fun brush(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).also { it.color = color or (0xFF shl 24) }

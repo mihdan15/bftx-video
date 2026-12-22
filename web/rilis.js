@@ -34,6 +34,16 @@ function pasang(rilis) {
   }
 }
 
+// Di HP Android, tombol dan kartu Android yang pertama.
+if (/Android/i.test(navigator.userAgent)) {
+  const android = document.getElementById("tombol-android");
+  document.getElementById("tombol-windows").classList.remove("utama");
+  android.classList.add("utama");
+  document.getElementById("pilihan").prepend(android);
+  const kartu = document.getElementById("kartu-android");
+  kartu.parentElement.prepend(kartu);
+}
+
 fetch(RILIS_TERBARU, { headers: { Accept: "application/vnd.github+json" } })
   .then((jawaban) => (jawaban.ok ? jawaban.json() : Promise.reject(new Error(`GitHub menjawab ${jawaban.status}`))))
   .then(pasang)

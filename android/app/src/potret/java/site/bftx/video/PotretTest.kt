@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,8 @@ import java.time.Duration
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -68,10 +71,13 @@ import site.bftx.video.data.Cue
 import site.bftx.video.data.Feed
 import site.bftx.video.data.Filter
 import site.bftx.video.data.Item
+import site.bftx.video.data.Json
 import site.bftx.video.data.Library
 import site.bftx.video.data.Mark
+import site.bftx.video.data.SearchPage
 import site.bftx.video.data.Settings
 import site.bftx.video.data.Shelf
+import site.bftx.video.data.Store
 import site.bftx.video.data.Topic
 import site.bftx.video.data.Video
 import site.bftx.video.play.Choice
@@ -113,6 +119,9 @@ import androidx.compose.ui.graphics.Color as ComposeColor
  * Menggambar halaman aplikasi ke PNG tanpa emulator, untuk dilihat mata. Aplikasinya sungguhan
  * dengan mesin yang sama, isinya karangan dari [Contoh], dan tidak ada jaringan. Dijalankan dengan
  * `-Ppotret=<folder tujuan>`. `-PpotretHanya=3,5` menggambar adegan yang namanya berawalan itu saja.
+ *
+ * Gambar HP di situs unduhan memakai `-PpotretHanya=situs -PpotretFilm=<folder>`, dengan isi folder
+ * dari uji `bahan_potret_android` di `crates/app/tests/tampilan.rs`.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -140,6 +149,7 @@ class PotretTest {
         Scene("10-gambar-kecil", "w240dp-h135dp-land-xhdpi", 1f) { gambarKecil() },
         Scene("11-sempit", "w320dp-h568dp-xhdpi") { sempit() },
         Scene("12-ikon", scale = 1f) { ikon() },
+        Scene("situs-film") { situs() },
     )
 
     /** Satu uji untuk semua adegan, karena jam gambar Compose hanya hidup selama satu uji. */
@@ -153,7 +163,7 @@ class PotretTest {
         Coil.setImageLoader(ImageLoader.Builder(app).components { add(Pelukis(app)) }.build())
         val wanted = System.getProperty("potretHanya")?.split(",")
         for (scene in scenes) {
-            if (wanted != null && wanted.none { scene.name.startsWith("$it-") }) continue
+            if (wanted?.none { scene.name.startsWith("$it-") } ?: scene.name.startsWith("situs-")) continue
             RuntimeEnvironment.setQualifiers(scene.screen)
             controller = Robolectric.buildActivity(MainActivity::class.java).setup()
             val activity = controller.get()
@@ -170,7 +180,7 @@ class PotretTest {
             settle()
             fillHome()
             scene.draw(this)
-            save(scene.name, scene.scale)
+            if (shots.isNotEmpty()) save(scene.name, scene.scale)
             controller.pause().stop().destroy()
         }
     }
@@ -281,12 +291,22 @@ class PotretTest {
 
     private fun settings(change: (Settings) -> Settings) = vm.store.update(change)
 
-    private fun shot(name: String, wait: Int = 700) {
+    private fun screen(wait: Int = 700): Bitmap {
         settle(wait)
         val view = controller.get().window.decorView
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
-        shots += name to bitmap
+        return bitmap
+    }
+
+    private fun shot(name: String, wait: Int = 700) {
+        shots += name to screen(wait)
+    }
+
+    private fun write(file: String, picture: Bitmap) {
+        val folder = File(System.getProperty("potret")!!)
+        folder.mkdirs()
+        File(folder, "$file.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     /** Menyusun semua potret yang terkumpul dalam satu gambar, paling banyak lima sebaris. */
@@ -318,9 +338,7 @@ class PotretTest {
             }
             top += measured.maxOf { it.second } + head
         }
-        val folder = File(System.getProperty("potret")!!)
-        folder.mkdirs()
-        File(folder, "$file.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        write(file, sheet)
         shots.clear()
     }
 
@@ -590,6 +608,41 @@ class PotretTest {
             }
         }
         shot("ikon")
+    }
+
+    /** Layar untuk situs unduhan, satu PNG per layar, dengan film terbuka Blender. */
+    private fun situs() {
+        fun text(name: String) = File(System.getProperty("potretFilm")!!, name).readText()
+        val films = Json.videos(JSONArray(text("film.json")))
+        fun film(start: String) = films.first { it.title.startsWith(start) }
+        fun items(videos: List<Video>) = Feed(videos.map(Item::OfVideo))
+        fun running(film: Video) = playing(film).copy(queue = films.map { Queued(it, false) }, index = films.indexOf(film), quality = 1080)
+
+        vm.store.change { Store.library(JSONObject(text("koleksi.json"))) }
+        // Berandanya disusun ulang setiap kali jawaban sebuah topik datang.
+        while (hidden<State<Set<Topic>>>(vm, AppVm::class.java, "asking\$delegate").value.isNotEmpty()) settle(160)
+        val none = emptyList<Video>()
+        put(vm, "home", HomeParts(films.take(5), films.drop(5), none, none, none, none, none, none, emptyList()))
+        write("hp-beranda", screen())
+        vm.select(Tab.LIBRARY)
+        write("hp-koleksi", screen())
+
+        val details = Json.details(JSONObject(text("keterangan.json")))
+        val watched = films.first { it.title == details.title }
+        watch(WatchView(Load.Ready(details), Stretch.of(items(details.related))), watched)
+        Openings.put(Contoh.opened(watched))
+        play(running(watched), time(74, watched))
+        vm.watch.expand()
+        write("hp-tonton", screen())
+
+        val small = film("Big Buck")
+        play(running(small), time(238, small))
+        vm.watch.shrink()
+        vm.select(Tab.SEARCH)
+        val found = SearchPage(items(listOf("Spring", "WING", "CHARGE", "Sprite", "SINGULARITY").map(::film)), none, null)
+        put(vm, "typed", "film blender")
+        put(vm, "search", SearchView("film blender", Filter.ALL, Load.Ready(found), Stretch.of(found.feed)))
+        write("hp-video-kecil", screen())
     }
 
     private fun nodes(): List<SemanticsNode> = root()!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)

@@ -1987,23 +1987,11 @@ fn potret_situs() {
     home.run_steps(3);
     save(&mut home, "beranda");
 
-    // Bab dan pratinjaunya dari videonya sendiri. Video terkait dan komentar
-    // dari orang lain tidak ikut.
+    // Bab dan pratinjaunya dari videonya sendiri.
     let watched = film::named("Sprite");
-    let details = engine.youtube.details(&watched.id).expect("keterangan filmnya bisa dibaca");
     let stream = engine.youtube.stream(&watched.id).expect("jalur filmnya bisa dibaca");
-    let mut channel = details.channel.clone();
-    channel.avatar = None;
-    let details = Details {
-        title: watched.title.clone(),
-        channel,
-        related: films.iter().filter(|film| film.id != watched.id).cloned().collect(),
-        more_related: None,
-        comments: None,
-        ..details
-    };
     let watching = Watching {
-        details: Load::Ready(details),
+        details: Load::Ready(film::details(&engine, &watched)),
         storyboard: stream.storyboard,
         tracks: stream.captions,
         opening: false,
@@ -2056,6 +2044,19 @@ fn potret_situs() {
     library.remove_cursor();
     library.run_steps(4);
     save(&mut library, "koleksi");
+}
+
+/// Bahan untuk gambar HP di situs yang sama. Gambarnya sendiri dibuat adegan
+/// `situs` di `PotretTest`, yang tidak boleh ke internet:
+///
+/// ```text
+/// BFTX_VIDEO_POTRET=/folder/bahan cargo test -p bftx-video-app --test tampilan bahan_potret_android -- --ignored
+/// ```
+#[test]
+#[ignore = "butuh jaringan dan folder tujuan di BFTX_VIDEO_POTRET"]
+fn bahan_potret_android() {
+    let folder = PathBuf::from(std::env::var("BFTX_VIDEO_POTRET").unwrap());
+    film::write(&Engine::new(), "WING", &folder);
 }
 
 /// Potret digambar kartu grafis. Penggambar bawaan alat ujinya memakai

@@ -230,15 +230,33 @@ h1 {
   font-size: 15px;
 }
 
-.layar {
+.layar,
+.hp {
   border: 1px solid var(--garis);
   border-radius: 14px;
   box-shadow: 0 24px 60px rgb(0 0 0 / 0.5);
 }
 
-.layar.besar {
-  width: 100%;
+.hp {
+  border-color: var(--permukaan-tinggi);
+  border-radius: 10% / 4.65%;
+}
+
+/* HP-nya berdiri di depan gambar komputer. */
+.berdua {
+  position: relative;
   margin-top: clamp(36px, 5vw, 56px);
+}
+
+.berdua .layar {
+  width: 100%;
+}
+
+.berdua .hp {
+  position: absolute;
+  right: -1.5%;
+  bottom: -6%;
+  width: 20%;
 }
 
 /* Fitur */
@@ -265,6 +283,16 @@ h2 + .baris {
 
 .baris:nth-of-type(even) .layar {
   order: 1;
+}
+
+.baris.hape {
+  grid-template-columns: 1.75fr 1fr;
+}
+
+.berjajar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
 }
 
 .baris p {
@@ -352,40 +380,6 @@ h2 + .baris {
   line-height: 1.5;
 }
 
-.langkah {
-  margin: 18px 0 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: langkah;
-}
-
-.langkah li {
-  position: relative;
-  padding-left: 44px;
-  color: var(--redup);
-  counter-increment: langkah;
-}
-
-.langkah li + li {
-  margin-top: 18px;
-}
-
-.langkah li::before {
-  content: counter(langkah);
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--permukaan);
-  color: var(--aksen);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 28px;
-  text-align: center;
-}
-
 .catatan {
   margin-top: 20px;
   color: var(--redup);
@@ -408,6 +402,7 @@ h2 + .baris {
 
 @media (max-width: 860px) {
   .baris,
+  .baris.hape,
   .baris:nth-of-type(even) {
     grid-template-columns: 1fr;
     gap: 22px;
@@ -440,6 +435,27 @@ h2 + .baris {
 
   .kartu {
     padding: 22px 18px;
+  }
+
+  .berdua .hp {
+    width: 26%;
+  }
+
+  /* Tiga HP berdampingan terlalu kecil di sini, jadi jajarannya digulung ke samping. */
+  .berjajar {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 60%;
+    gap: 14px;
+    margin-inline: -20px;
+    padding: 0 20px 6px;
+    overflow-x: auto;
+    scroll-padding-inline: 20px;
+    scroll-snap-type: x proximity;
+  }
+
+  .berjajar .hp {
+    scroll-snap-align: start;
   }
 
   .layar {

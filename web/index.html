@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BFTX Video, pemutar YouTube untuk Windows</title>
-  <meta name="description" content="Pemutar YouTube untuk Windows 10 dan 11. Bisa dipakai tanpa akun, dengan bab, subtitle, antrean, dan video kecil yang bisa digeser. Gratis, kode sumbernya terbuka.">
+  <title>BFTX Video, pemutar YouTube untuk Windows dan Android</title>
+  <meta name="description" content="Pemutar YouTube untuk Windows dan Android. Bisa dipakai tanpa akun, dengan bab, subtitle, antrean, dan video kecil yang bisa digeser. Gratis, kode sumbernya terbuka.">
   <meta name="theme-color" content="#060817">
   <link rel="canonical" href="https://video.bftx.site/">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="id_ID">
   <meta property="og:url" content="https://video.bftx.site/">
   <meta property="og:title" content="BFTX Video">
-  <meta property="og:description" content="Pemutar YouTube untuk Windows 10 dan 11. Bisa dipakai tanpa akun.">
-  <meta property="og:image" content="https://video.bftx.site/gambar/og.jpg">
+  <meta property="og:description" content="Pemutar YouTube untuk Windows dan Android. Bisa dipakai tanpa akun.">
+  <meta property="og:image" content="https://video.bftx.site/gambar/og.jpg?v=2">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
@@ -20,8 +20,8 @@
   <link rel="icon" href="ikon-32.png" sizes="32x32" type="image/png">
   <link rel="apple-touch-icon" href="ikon-180.png">
   <link rel="preload" href="font/PlusJakartaSans-Bold.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="gaya.css?v=1">
-  <script src="rilis.js?v=1" defer></script>
+  <link rel="stylesheet" href="gaya.css?v=2">
+  <script src="rilis.js?v=2" defer></script>
 </head>
 <body>
   <svg class="simpanan" aria-hidden="true">
@@ -43,13 +43,17 @@
 
   <main>
     <section class="pembuka isi">
-      <h1>Pemutar YouTube untuk Windows</h1>
+      <h1>Pemutar YouTube untuk Windows dan Android</h1>
       <p class="ringkas">Bisa dipakai tanpa akun. Kalau mau, masuk dengan akun Google untuk membuka rekomendasi, langganan, dan playlist YouTube sendiri.</p>
-      <div class="pilihan">
-        <a class="tombol utama" data-berkas="-windows-x64.zip" href="https://github.com/mihdan15/bftx-video/releases/download/v0.2.1/bftx-video-0.2.1-windows-x64.zip">Unduh untuk Windows <small>ZIP, <span data-ukuran>8,0 MB</span></small></a>
+      <div class="pilihan" id="pilihan">
+        <a class="tombol utama" id="tombol-windows" data-berkas="-windows-x64.zip" href="https://github.com/mihdan15/bftx-video/releases/download/v0.3.0/bftx-video-0.3.0-windows-x64.zip">Unduh untuk Windows <small>ZIP, <span data-ukuran>8,0 MB</span></small></a>
+        <a class="tombol" id="tombol-android" data-berkas="-android-arm64.apk" href="https://github.com/mihdan15/bftx-video/releases/download/v0.3.0/bftx-video-0.3.0-android-arm64.apk">Unduh untuk Android <small>APK, <span data-ukuran>5,3 MB</span></small></a>
       </div>
-      <p class="versi">Versi <span data-rilis="versi">0.2.1</span>, <span data-rilis="tanggal">22 Desember 2026</span>, untuk Windows 10 dan 11. Gratis, dan <a href="https://github.com/mihdan15/bftx-video">kode sumbernya terbuka</a>.</p>
-      <img class="layar besar" src="gambar/beranda-1180.jpg" srcset="gambar/beranda-1180.jpg 1180w, gambar/beranda-2360.jpg 2360w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)" width="1180" height="761" fetchpriority="high" alt="Beranda BFTX Video: film Spring di spanduk besar dengan tombol Tonton, empat film lain di tepi kanannya, dan rak Lanjutkan menonton di bawahnya.">
+      <p class="versi">Versi <span data-rilis="versi">0.3.0</span>, <span data-rilis="tanggal">22 Desember 2026</span>. Gratis, dan <a href="https://github.com/mihdan15/bftx-video">kode sumbernya terbuka</a>.</p>
+      <div class="berdua">
+        <img class="layar" src="gambar/beranda-1180.jpg" srcset="gambar/beranda-1180.jpg 1180w, gambar/beranda-2360.jpg 2360w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)" width="1180" height="761" fetchpriority="high" alt="Beranda BFTX Video di Windows: film Spring di spanduk besar dengan tombol Tonton, empat film lain di tepi kanannya, dan rak Lanjutkan menonton di bawahnya.">
+        <img class="hp" src="gambar/hp-beranda.jpg" width="560" height="1204" alt="Beranda yang sama di HP Android, dengan rak Lanjutkan menonton di bawah spanduknya.">
+      </div>
     </section>
 
     <section class="isi" id="fitur">
@@ -59,7 +63,7 @@
         <img class="layar" src="gambar/tonton.jpg" width="1320" height="852" loading="lazy" decoding="async" alt="Halaman tonton film Sprite Fright. Di atas batang posisi muncul gambar kecil dan nama bab di detik yang ditunjuk. Isi playlist-nya ada di kanan.">
         <div>
           <h3>Bab dan pratinjau</h3>
-          <p>Arahkan penunjuk ke batang posisi, dan gambar di detik itu muncul bersama nama babnya. Keterangan, daftar bab, komentar, dan video terkait ada di halaman yang sama.</p>
+          <p>Arahkan penunjuk ke batang posisi, atau tarik batangnya di HP, dan gambar di detik itu muncul bersama nama babnya. Keterangan, daftar bab, komentar, dan video terkait ada di halaman yang sama.</p>
           <p>Kualitasnya sampai 1080p, menyesuaikan dengan kecepatan internet atau dikunci di satu pilihan. Kecepatan putarnya dari 0,25 sampai 2 kali.</p>
         </div>
       </div>
@@ -73,12 +77,25 @@
         </div>
       </div>
 
+      <div class="baris hape">
+        <div class="berjajar">
+          <img class="hp" src="gambar/hp-video-kecil.jpg" width="560" height="1204" loading="lazy" decoding="async" alt="Hasil pencarian di HP, sementara Big Buck Bunny tetap diputar di kartu kecil di atasnya.">
+          <img class="hp" src="gambar/hp-tonton.jpg" width="560" height="1204" loading="lazy" decoding="async" alt="Halaman tonton film Wing It! di HP, dengan tombol suka, Tonton nanti, dan Bagikan, lalu antrean, keterangan, dan video terkait.">
+          <img class="hp" src="gambar/hp-koleksi.jpg" width="560" height="1204" loading="lazy" decoding="async" alt="Halaman Koleksi di HP, dengan baris Riwayat dan Tonton nanti.">
+        </div>
+        <div>
+          <h3>Di HP Android</h3>
+          <p>Kartu videonya digeser dengan jari. Saat aplikasinya ditinggalkan, videonya pindah ke jendela kecil di atas aplikasi lain, dan suaranya tetap jalan saat layar dimatikan.</p>
+          <p>Di Pengaturan bisa dipilih supaya yang tetap jalan suaranya saja, atau videonya dijeda. Kualitas di data seluler juga bisa dibatasi di sana.</p>
+        </div>
+      </div>
+
       <div class="baris">
         <img class="layar" src="gambar/koleksi.jpg" width="1320" height="852" loading="lazy" decoding="async" alt="Halaman Koleksi dengan baris Riwayat dan Tonton nanti. Garis di bawah gambar video menunjukkan sampai mana video itu ditonton.">
         <div>
-          <h3>Koleksi di komputer sendiri</h3>
-          <p>Tanpa akun, riwayat, langganan, Tonton nanti, video yang disukai, dan playlist disimpan di komputer. Video yang belum selesai dilanjutkan dari posisi terakhirnya.</p>
-          <p>Setelah masuk dengan akun Google, yang tampil langganan dan koleksi akun itu. Tombol suka, langganan, dan simpan ikut mengubah akunnya. Cara masuknya tidak resmi. Kata sandi diketik di halaman Google sendiri, dan sesinya disimpan terenkripsi di komputer.</p>
+          <h3>Koleksi di perangkat sendiri</h3>
+          <p>Tanpa akun, riwayat, langganan, Tonton nanti, video yang disukai, dan playlist disimpan di komputer atau HP. Video yang belum selesai dilanjutkan dari posisi terakhirnya.</p>
+          <p>Setelah masuk dengan akun Google, yang tampil langganan dan koleksi akun itu. Tombol suka, langganan, dan simpan ikut mengubah akunnya. Cara masuknya tidak resmi. Kata sandi diketik di halaman Google sendiri, dan sesinya disimpan terenkripsi di perangkat itu.</p>
         </div>
       </div>
 
@@ -88,41 +105,54 @@
         <li>Antrean, playlist yang diputar berurutan atau diacak, dan video berikutnya yang terputar sendiri.</li>
         <li>Subtitle, termasuk yang dibuat otomatis oleh YouTube.</li>
         <li>Layar penuh, tampilan selebar jendela, dan pintasan papan ketik seperti di situs YouTube.</li>
-        <li>Tombol media di papan ketik dan kontrol media Windows.</li>
+        <li>Tombol media di papan ketik, kontrol media Windows, dan kontrol di notifikasi Android.</li>
       </ul>
     </section>
 
     <section class="isi" id="unduh">
       <h2>Unduh</h2>
-      <p class="ringkas">Versi <span data-rilis="versi">0.2.1</span>, <span data-rilis="tanggal">22 Desember 2026</span>. <a class="utuh" data-rilis="catatan" href="https://github.com/mihdan15/bftx-video/releases/tag/v0.2.1">Catatan rilis</a></p>
+      <p class="ringkas">Versi <span data-rilis="versi">0.3.0</span>, <span data-rilis="tanggal">22 Desember 2026</span>. <a class="utuh" data-rilis="catatan" href="https://github.com/mihdan15/bftx-video/releases/tag/v0.3.0">Catatan rilis</a></p>
 
       <div class="dua">
         <div class="kartu">
           <h3>Windows</h3>
           <p class="syarat">Windows 10 dan 11, 64-bit</p>
-          <a class="berkas" data-berkas="-windows-x64.zip" href="https://github.com/mihdan15/bftx-video/releases/download/v0.2.1/bftx-video-0.2.1-windows-x64.zip">
+          <a class="berkas" data-berkas="-windows-x64.zip" href="https://github.com/mihdan15/bftx-video/releases/download/v0.3.0/bftx-video-0.3.0-windows-x64.zip">
             <strong>ZIP biasa</strong>
             <span class="ukuran"><span data-ukuran>8,0 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
-            <span class="untuk">Untuk komputer sendiri. Koleksi dan pengaturan disimpan di folder pengguna Windows.</span>
+            <span class="untuk">Ekstrak, lalu jalankan bftx-video.exe. Tidak perlu dipasang.</span>
           </a>
-          <a class="berkas" data-berkas="-windows-x64-portabel.zip" href="https://github.com/mihdan15/bftx-video/releases/download/v0.2.1/bftx-video-0.2.1-windows-x64-portabel.zip">
+          <a class="berkas" data-berkas="-windows-x64-portabel.zip" href="https://github.com/mihdan15/bftx-video/releases/download/v0.3.0/bftx-video-0.3.0-windows-x64-portabel.zip">
             <strong>ZIP portabel</strong>
             <span class="ukuran"><span data-ukuran>8,0 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
-            <span class="untuk">Untuk dibawa di flashdisk. Koleksi dan pengaturan disimpan di sebelah exe.</span>
+            <span class="untuk">Koleksi dan pengaturan disimpan di sebelah exe, jadi bisa dibawa di flashdisk.</span>
           </a>
+          <p class="catatan">Exe ini belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Kalau muncul, pilih Info selengkapnya (More info), lalu Tetap jalankan (Run anyway).</p>
         </div>
 
-        <div class="kartu">
-          <h3>Membuka pertama kali</h3>
-          <ol class="langkah">
-            <li>Ekstrak ZIP-nya, lalu jalankan bftx-video.exe. Tidak perlu dipasang.</li>
-            <li>Kalau Windows SmartScreen memperingatkan, pilih Info selengkapnya (More info), lalu Tetap jalankan (Run anyway). Peringatan itu muncul karena exe ini belum ditandatangani sertifikat penerbit.</li>
-            <li>Setelah dibuka sekali, BFTX Video ada di menu Start. Versi portabel tidak membuat pintasan.</li>
-          </ol>
+        <div class="kartu" id="kartu-android">
+          <h3>Android</h3>
+          <p class="syarat">Android 8.0 ke atas</p>
+          <a class="berkas" data-berkas="-android-arm64.apk" href="https://github.com/mihdan15/bftx-video/releases/download/v0.3.0/bftx-video-0.3.0-android-arm64.apk">
+            <strong>APK arm64</strong>
+            <span class="ukuran"><span data-ukuran>5,3 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
+            <span class="untuk">Untuk hampir semua HP.</span>
+          </a>
+          <a class="berkas" data-berkas="-android-armv7.apk" href="https://github.com/mihdan15/bftx-video/releases/download/v0.3.0/bftx-video-0.3.0-android-armv7.apk">
+            <strong>APK armv7</strong>
+            <span class="ukuran"><span data-ukuran>4,3 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
+            <span class="untuk">Untuk HP lama atau HP 32 bit. Pakai ini kalau APK arm64 ditolak.</span>
+          </a>
+          <a class="berkas" data-berkas="-android-x86_64.apk" href="https://github.com/mihdan15/bftx-video/releases/download/v0.3.0/bftx-video-0.3.0-android-x86_64.apk">
+            <strong>APK x86_64</strong>
+            <span class="ukuran"><span data-ukuran>5,7 MB</span><svg aria-hidden="true"><use href="#ikon-unduh"/></svg></span>
+            <span class="untuk">Untuk emulator dan sebagian Chromebook.</span>
+          </a>
+          <p class="catatan">APK ini tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas.</p>
         </div>
       </div>
 
-      <p class="catatan">Untuk memperbarui, ganti exe lama dengan yang baru. Koleksinya tetap ada. Semua rilis ada di <a href="https://github.com/mihdan15/bftx-video/releases">halaman Releases</a>, dan sidik SHA-256 berkasnya ada di <a data-berkas="SHA256SUMS.txt" href="https://github.com/mihdan15/bftx-video/releases/download/v0.2.1/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
+      <p class="catatan">Untuk memperbarui, ganti exe lama dengan yang baru, atau pasang APK baru di atas yang lama. Koleksinya tetap ada. Semua rilis ada di <a href="https://github.com/mihdan15/bftx-video/releases">halaman Releases</a>, dan sidik SHA-256 berkasnya ada di <a data-berkas="SHA256SUMS.txt" href="https://github.com/mihdan15/bftx-video/releases/download/v0.3.0/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
     </section>
   </main>
 
