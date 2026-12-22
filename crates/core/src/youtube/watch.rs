@@ -10,6 +10,9 @@ use super::pages::feed;
 use super::personal::is_signed_out;
 use crate::model::{Channel, Chapter, Comment, Comments, Details, Item, Video};
 
+/// Promosi YouTube Kids, yang hanya ada di halaman video untuk anak.
+const KIDS_PROMO: &str = "WATCH_UI_TEASER_TYPE_KIDS_PROMO";
+
 /// Keterangan video dari jawaban `next`.
 pub fn parse_details(answer: &Value) -> Option<Details> {
     let page = answer.pointer("/contents/twoColumnWatchNextResults")?;
@@ -58,6 +61,10 @@ pub fn parse_details(answer: &Value) -> Option<Details> {
         more_related: related.more,
         comments,
         chapters: chapters(answer),
+        for_kids: results
+            .iter()
+            .flat_map(|entry| find_all(entry, "teaserType"))
+            .any(|kind| kind.as_str() == Some(KIDS_PROMO)),
     })
 }
 
@@ -312,7 +319,22 @@ mod tests {
         assert_eq!(details.related[0].facts(), "3 bulan lalu");
         let chapters: Vec<_> = details.chapters.iter().map(|chapter| (chapter.start, chapter.title.as_str())).collect();
         assert_eq!(chapters, [(0, "Awal"), (95, "Isi")]);
+        assert!(!details.for_kids);
         assert!(parse_details(&json!({})).is_none());
+    }
+
+    #[test]
+    fn videos_for_kids_are_marked() {
+        let page = |teaser: &str| {
+            json!({ "contents": { "twoColumnWatchNextResults": { "results": { "results": { "contents": [
+                { "videoPrimaryInfoRenderer": { "title": { "simpleText": "Judul" } } },
+                { "itemSectionRenderer": { "contents": [{ "videoMetadataCarouselViewModel": {
+                    "carouselTitles": [{ "carouselTitleViewModel": { "teaserType": teaser } }],
+                } }] } },
+            ] } } } } })
+        };
+        assert!(parse_details(&page(KIDS_PROMO)).unwrap().for_kids);
+        assert!(!parse_details(&page("WATCH_UI_TEASER_TYPE_COMMENTS")).unwrap().for_kids);
     }
 
     #[test]

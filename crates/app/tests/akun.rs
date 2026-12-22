@@ -391,6 +391,7 @@ fn the_account_is_there_again_after_reopening() {
     let personal = scene.personal();
     assert_eq!((personal.account.name.as_str(), ids(&personal.latest.videos).len()), ("Sari Contoh", 2));
     assert_eq!((scene.later(), scene.following()), (vec!["nanti---001"], vec!["UCdapurpagi"]));
+    scene.until("berandanya diminta", |scene| scene.asked("FEwhat_to_watch") == 1);
     scene.linger();
     assert_eq!(subjects(&scene.server.seen()), ["FEwhat_to_watch"], "topik dan umpan kanal tidak ikut diminta");
 

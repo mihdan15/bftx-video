@@ -136,6 +136,21 @@ pub struct Replies {
     pub loading_more: bool,
 }
 
+/// Kenapa sebuah video tidak bisa diputar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub reason: String,
+    /// YouTube menolak tanpa menyebut sebabnya, seperti yang dilakukannya pada
+    /// video anak.
+    pub unexplained: bool,
+}
+
+impl From<String> for Failure {
+    fn from(reason: String) -> Failure {
+        Failure { reason, unexplained: false }
+    }
+}
+
 /// Video yang sedang ditonton, di halaman tonton maupun di pojok jendela.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Watching {
@@ -159,8 +174,7 @@ pub struct Watching {
     pub cues: Load<Vec<Cue>>,
     /// Alamat videonya masih dicari.
     pub opening: bool,
-    /// Kenapa videonya tidak bisa diputar.
-    pub failure: Option<String>,
+    pub failure: Option<Failure>,
 }
 
 impl Watching {

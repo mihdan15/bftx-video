@@ -24,8 +24,8 @@ use bftx_video_app::queue::Queue;
 use bftx_video_app::store::{Library, Settings};
 use bftx_video_app::theme;
 use bftx_video_app::view::{
-    self, Action, ChannelView, Content, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState, Watching,
-    WindowAction,
+    self, Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState,
+    Watching, WindowAction,
 };
 use bftx_video_core::model::{
     ChannelFeed, ChannelPage, ChannelTab, Details, Feed, Filter, Item, LATER, LIKED, PlaylistPage, SearchPage, Shelf,
@@ -1614,7 +1614,7 @@ fn a_finished_video_counts_down_to_the_next() {
 #[test]
 fn a_video_that_cannot_play_gives_the_reason() {
     let mut setup = on_watch_page();
-    setup.watching.as_mut().unwrap().failure = Some("Kata YouTube: Video ini bersifat pribadi".to_owned());
+    setup.watching.as_mut().unwrap().failure = Some("Kata YouTube: Video ini bersifat pribadi".to_owned().into());
     setup.player = Snapshot { rate: 1.0, ..Snapshot::default() };
     setup.picture = None;
     let mut harness = harness(setup);
@@ -1623,6 +1623,80 @@ fn a_video_that_cannot_play_gives_the_reason() {
     press(&mut harness, "Coba lagi");
     press(&mut harness, "Buka di YouTube");
     assert_eq!(taken(&mut harness), [Action::RetryVideo, Action::OpenOutside(watching_address())]);
+}
+
+/// Video anak yang ditolak YouTube tanpa menyebut sebabnya.
+fn refused_for_kids() -> Setup {
+    let mut setup = on_watch_page();
+    let watching = setup.watching.as_mut().unwrap();
+    watching.details.ready_mut().unwrap().for_kids = true;
+    let reason = "Kata YouTube: Video ini tidak tersedia".to_owned();
+    watching.failure = Some(Failure { reason, unexplained: true });
+    setup.player = Snapshot { rate: 1.0, ..Snapshot::default() };
+    setup.picture = None;
+    setup
+}
+
+#[test]
+fn a_refused_video_for_kids_says_why() {
+    let kids = "Video khusus anak-anak tidak bisa diputar di sini";
+    let advice = "YouTube hanya memutarnya di situs dan aplikasinya sendiri.";
+    let other = ["Video ini tidak bisa diputar di sini", "Kata YouTube: Video ini tidak tersedia"];
+
+    let mut harness = harness(refused_for_kids());
+    harness.run_ok();
+    assert!(says(&harness, kids) && says(&harness, advice));
+    assert!(!other.iter().any(|text| says(&harness, text)));
+    press(&mut harness, "Buka di YouTube");
+    assert_eq!(taken(&mut harness), [Action::OpenOutside(watching_address())]);
+
+    // Penolakannya bisa datang sebelum keterangan videonya.
+    let mut watching = |change: fn(&mut Watching)| {
+        change(harness.state_mut().setup.watching.as_mut().unwrap());
+        harness.run_ok();
+        (says(&harness, kids), other.map(|text| says(&harness, text)))
+    };
+    assert_eq!(watching(|watching| watching.details = Load::Loading), (false, [true, true]));
+    assert_eq!(watching(|watching| *watching = refused_for_kids().watching.unwrap()), (true, [false, false]));
+    // Kalau sambungannya yang putus, itu yang ditulis.
+    assert_eq!(watching(|watching| watching.failure.as_mut().unwrap().unexplained = false), (false, [true, true]));
+
+    // Di video kecil hanya muat satu kalimat.
+    let mut small = harness_sized(Setup { route: Route::Settings, ..refused_for_kids() }, WINDOW);
+    small.run_ok();
+    assert!(says(&small, kids) && !says(&small, advice));
+}
+
+#[test]
+fn the_buttons_under_the_video_never_overlap() {
+    for name in ["Rel", "Sahabat Kereta Malam dan Kisah Perjalanannya"] {
+        for (width, following) in
+            [900.0, 1010.0, 1130.0, 1240.0, 1400.0, 1900.0].iter().flat_map(|width| [(*width, false), (*width, true)])
+        {
+            let mut setup = on_watch_page();
+            let details = setup.watching.as_mut().unwrap().details.ready_mut().unwrap();
+            details.channel.name = name.to_owned();
+            details.likes = Some("999 rb".to_owned());
+            let channel = details.channel.clone();
+            setup.library.lists.set_following(&channel, following);
+            let mut harness = harness_sized(setup, vec2(width, 1000.0));
+            harness.run_ok();
+            let follow = if following {
+                format!("Berlangganan {name}, klik untuk berhenti")
+            } else {
+                format!("Langganan {name}")
+            };
+            let page = harness.get_by_role_and_label(Role::Button, &format!("Buka kanal {name}")).rect();
+            let places = [follow.as_str(), "Suka, 999 rb", "Tonton nanti", "Salin tautan"]
+                .map(|label| harness.get_by_role_and_label(Role::Button, label).rect());
+            let all: Vec<Rect> = std::iter::once(page).chain(places).collect();
+            for (index, one) in all.iter().enumerate() {
+                for other in &all[index + 1..] {
+                    assert!(!one.expand(3.0).intersects(*other), "{name}, lebar {width}: {one:?} dan {other:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -1745,7 +1819,7 @@ fn potret() {
     };
     let upright = Setup { picture: Some([360, 640]), ..on_watch_page() };
     let mut private = on_watch_page();
-    private.watching.as_mut().unwrap().failure = Some("Kata YouTube: Video ini bersifat pribadi".to_owned());
+    private.watching.as_mut().unwrap().failure = Some("Kata YouTube: Video ini bersifat pribadi".to_owned().into());
     private.picture = None;
     let opening = Setup {
         watching: Some(Watching::started(bahan::videos()[0].clone())),
@@ -1848,6 +1922,9 @@ fn potret() {
         ("48-terkecil-akun-koleksi", SMALLEST, of_account(Route::Library, bahan::personal())),
         ("49-koleksi-kosong", WINDOW, Setup { route: Route::Library, ..at_home() }),
         ("50-pengaturan-masuk", WINDOW, Setup { route: Route::Settings, ..at_home() }),
+        ("51-tonton-gagal-anak", WINDOW, refused_for_kids()),
+        ("52-terkecil-gagal-anak", SMALLEST, refused_for_kids()),
+        ("53-video-kecil-gagal-anak", WINDOW, Setup { route: Route::Topic(Topic::Music), ..refused_for_kids() }),
     ];
     // Misalnya "16,17" untuk menggambar dua saja.
     let only = std::env::var("BFTX_VIDEO_POTRET_HANYA").unwrap_or_default();

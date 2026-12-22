@@ -318,6 +318,8 @@ pub struct Details {
     /// Kunci untuk meminta komentar. `None` kalau komentarnya dimatikan.
     pub comments: Option<String>,
     pub chapters: Vec<Chapter>,
+    /// Ditandai dibuat untuk anak.
+    pub for_kids: bool,
 }
 
 /// Satu bab di dalam video.

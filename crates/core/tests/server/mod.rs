@@ -60,6 +60,11 @@ pub fn status(status: u16) -> Reply {
     Reply { status, body: json!({}), location: None }
 }
 
+/// Sambungan yang diputus sebelum dijawab.
+pub fn hang_up() -> Reply {
+    status(0)
+}
+
 pub struct Server {
     address: String,
     asked: Arc<Mutex<Vec<Asked>>>,
@@ -122,6 +127,9 @@ fn read(stream: &TcpStream) -> Option<Asked> {
 }
 
 fn write(mut stream: TcpStream, reply: &Reply) {
+    if reply.status == 0 {
+        return;
+    }
     let body = reply.body.to_string();
     let location = reply.location.as_ref().map(|to| format!("Location: {to}\r\n")).unwrap_or_default();
     let _ = write!(

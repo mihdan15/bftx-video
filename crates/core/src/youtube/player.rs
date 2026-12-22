@@ -93,10 +93,7 @@ pub fn parse_player(answer: &Value, video_id: &str, user_agent: &'static str) ->
         live,
         manifest,
         user_agent,
-        storyboard: answer
-            .pointer("/storyboards/playerStoryboardSpecRenderer/spec")
-            .and_then(Value::as_str)
-            .and_then(parse_storyboard),
+        storyboard: parse_storyboards(answer),
         captions: parse_tracks(answer),
     })
 }
@@ -114,6 +111,11 @@ fn reason(answer: &Value) -> String {
         (Some(reason), _) => reason.to_owned(),
         (None, detail) => detail.unwrap_or_default(),
     }
+}
+
+/// Gambar pratinjau dari jawaban `player`.
+pub fn parse_storyboards(answer: &Value) -> Option<Storyboard> {
+    parse_storyboard(answer.pointer("/storyboards/playerStoryboardSpecRenderer/spec")?.as_str()?)
 }
 
 /// Membaca keterangan storyboard. Bentuknya alamat, lalu satu bagian per

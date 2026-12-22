@@ -1,7 +1,7 @@
 //! Daftar HLS dari YouTube.
 //!
-//! Jawaban `player` untuk klien visionOS membawa alamat daftar utama HLS. Di
-//! dalamnya ada gambar H.264 sampai 1080p dan VP9 sampai 4K, suara AAC di
+//! Jawaban `player` membawa alamat daftar utama HLS. Di dalamnya ada gambar
+//! H.264 sampai 1080p, VP9 sampai 4K (tidak untuk video anak), suara AAC di
 //! daftar terpisah, dan subtitle. Pemutar bawaan Windows hanya bisa memutar
 //! varian H.264-nya, jadi daftar utamanya ditulis ulang di sini sebelum
 //! diberikan ke pemutar: hanya H.264, satu suara, dan satu varian per

@@ -2,7 +2,7 @@
 
 Aplikasi menonton YouTube untuk Windows 10 dan 11, ditulis dengan Rust. Bisa dipakai tanpa akun, atau masuk dengan akun Google.
 
-Versi 0.2.0, 22 Desember 2026.
+Versi 0.2.1, 22 Desember 2026.
 
 ## Fitur
 
@@ -40,12 +40,12 @@ cargo run -p bftx-video-core --example intip -- topik
 
 ## Cara kerja
 
-- `crates/core` membaca halaman, pencarian, dan komentar dari API yang juga dipakai situs YouTube, dan meminta alamat video sebagai klien visionOS. Jawabannya berupa daftar HLS, yang ditulis ulang supaya diterima pemutar bawaan Windows.
+- `crates/core` membaca halaman, pencarian, dan komentar dari API yang juga dipakai situs YouTube, dan meminta alamat video sebagai klien visionOS, atau klien YouTube Create untuk video anak. Jawabannya berupa daftar HLS, yang ditulis ulang supaya diterima pemutar bawaan Windows.
 - `crates/app` adalah jendelanya, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
 - Masuknya di halaman Google sendiri, di jendela terpisah yang memakai WebView2 bawaan Windows. Yang disimpan hanya kuki sesi YouTube, dienkripsi untuk akun Windows yang sedang dipakai dan dihapus saat keluar. Pencarian dan pemutaran video selalu tanpa akun.
 
 ## Lisensi
 
-BFTX Video berlisensi GNU GPL versi 3 atau yang lebih baru (GPL-3.0-or-later). Teksnya ada di `LICENSE`. Sebagian kodenya diambil dari BFTX Musik, yang berlisensi sama. Angka pengenal klien visionOS dibaca dari kode sumber yt-dlp (Unlicense). Font Plus Jakarta Sans berlisensi SIL Open Font License 1.1.
+BFTX Video berlisensi GNU GPL versi 3 atau yang lebih baru (GPL-3.0-or-later). Teksnya ada di `LICENSE`. Sebagian kodenya diambil dari BFTX Musik, yang berlisensi sama. Angka pengenal klien YouTube dibaca dari kode sumber yt-dlp (Unlicense). Font Plus Jakarta Sans berlisensi SIL Open Font License 1.1.
 
 BFTX Video bukan buatan YouTube atau Google.

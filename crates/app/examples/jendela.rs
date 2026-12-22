@@ -480,8 +480,8 @@ impl eframe::App for Probe {
         }
         if let Some(step) = self.now.take() {
             if self.finished(&step) {
-                if let Some(message) = self.app.watching().and_then(|watching| watching.failure.clone()) {
-                    println!("  video gagal: {message}");
+                if let Some(failure) = self.app.watching().and_then(|watching| watching.failure.as_ref()) {
+                    println!("  video gagal: {}", failure.reason);
                 }
             } else {
                 self.now = Some(step);

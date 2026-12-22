@@ -1,8 +1,9 @@
 //! Kendali yang digambar sendiri: ikon, tombol, batang geser, dan gambar.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
-use eframe::egui::epaint::Mesh;
+use eframe::egui::epaint::{Galley, Mesh};
 use eframe::egui::{
     Align2, Color32, CornerRadius, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape,
     Stroke, StrokeKind, Ui, Vec2, WidgetInfo, lerp, pos2, vec2,
@@ -565,18 +566,33 @@ pub fn pill_button(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, loo
 
 /// Seperti [`pill_button`], lebih pendek, untuk baris dan kartu.
 pub fn small_pill(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, look: PillLook) -> Response {
-    pill(ui, icon, label, name, look, 36.0)
+    pill(ui, icon, label, name, look, SMALL_PILL)
+}
+
+/// Lebar [`small_pill`] berikon dengan tulisan itu.
+pub fn small_pill_width(ui: &Ui, label: &str) -> f32 {
+    pill_text(ui, true, label, SMALL_PILL).1
+}
+
+/// Tinggi [`small_pill`].
+const SMALL_PILL: f32 = 36.0;
+/// Jarak ikon tombol lonjong ke tulisannya.
+const PILL_GAP: f32 = 9.0;
+
+/// Tulisan tombol lonjong setinggi itu, dan lebar seluruh tombolnya.
+fn pill_text(ui: &Ui, icon: bool, label: &str, height: f32) -> (Arc<Galley>, f32) {
+    let font = theme::semibold(if height > 40.0 { 14.5 } else { 13.5 });
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, theme::WHITE);
+    let icon_width = if icon { height * 0.38 + PILL_GAP } else { 0.0 };
+    let width = (galley.size().x + icon_width + 2.0 * height * 0.48).ceil();
+    (galley, width)
 }
 
 fn pill(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, look: PillLook, height: f32) -> Response {
     let side = height * 0.48;
     let icon_side = height * 0.38;
-    let gap = 9.0;
     let ink = theme::WHITE;
-    let font = theme::semibold(if height > 40.0 { 14.5 } else { 13.5 });
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
-    let icon_width = if icon.is_some() { icon_side + gap } else { 0.0 };
-    let width = (galley.size().x + icon_width + 2.0 * side).ceil();
+    let (galley, width) = pill_text(ui, icon.is_some(), label, height);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
 
@@ -606,7 +622,7 @@ fn pill(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, look: PillLook
             let area = Rect::from_min_size(pos2(left, rect.center().y - icon_side / 2.0), Vec2::splat(icon_side));
             let color = if look == PillLook::On { theme::PINK } else { ink };
             glyph(ui, area.scale_from_center(swell), icon, color);
-            left += icon_side + gap;
+            left += icon_side + PILL_GAP;
         }
         ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, ink);
     }

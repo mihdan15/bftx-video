@@ -295,6 +295,7 @@ pub fn details(video: &Video) -> Details {
         more_related: None,
         comments: Some("kunci-komentar".to_owned()),
         chapters: chapters(),
+        for_kids: false,
     }
 }
 

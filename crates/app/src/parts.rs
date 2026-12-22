@@ -1131,14 +1131,20 @@ pub fn playlist_line(ui: &mut Ui, cx: &mut Cx<'_>, playlist: &Playlist) {
     }
 }
 
+fn follow_label(following: bool) -> &'static str {
+    if following { "Berlangganan" } else { "Langganan" }
+}
+
+/// Lebar [`follow_button`] kanal itu.
+pub fn follow_width(ui: &Ui, cx: &Cx<'_>, channel: &str) -> f32 {
+    widgets::small_pill_width(ui, follow_label(cx.lists.is_following(channel)))
+}
+
 /// Tombol berlangganan sebuah kanal.
 pub fn follow_button(ui: &mut Ui, cx: &mut Cx<'_>, channel: &Channel) -> Response {
     let following = cx.lists.is_following(&channel.id);
-    let (icon, label, look) = if following {
-        (Icon::Check, "Berlangganan", PillLook::On)
-    } else {
-        (Icon::Plus, "Langganan", PillLook::Primary)
-    };
+    let label = follow_label(following);
+    let (icon, look) = if following { (Icon::Check, PillLook::On) } else { (Icon::Plus, PillLook::Primary) };
     let name = if following {
         format!("Berlangganan {}, klik untuk berhenti", channel.name)
     } else {

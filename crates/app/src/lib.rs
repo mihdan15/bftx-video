@@ -57,8 +57,8 @@ use crate::player::{Pace, Player, Screen, Snapshot, Source, State};
 use crate::queue::Queue;
 use crate::store::{Library, Lists, SavedAccount, Settings, Store};
 use crate::view::{
-    Action, ChannelView, Content, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState, Watching,
-    WindowAction,
+    Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState,
+    Watching, WindowAction,
 };
 
 /// Nama aplikasi, dipakai untuk judul jendela.
@@ -308,7 +308,7 @@ enum Arrival {
     },
     Open {
         ticket: u64,
-        outcome: Result<Box<Opened>, String>,
+        outcome: Result<Box<Opened>, Failure>,
     },
     Rebuild {
         ticket: u64,
@@ -426,7 +426,7 @@ impl Request {
             Request::Tab { channel, tab, .. } => Arrival::Tab { channel, tab, feed: failed(detail) },
             Request::Playlist(id) => Arrival::Playlist { id, page: failed(detail) },
             Request::More { list, .. } => Arrival::More { list, feed: Err(detail.to_owned()) },
-            Request::Open { ticket, .. } => Arrival::Open { ticket, outcome: Err(detail.to_owned()) },
+            Request::Open { ticket, .. } => Arrival::Open { ticket, outcome: Err(detail.to_owned().into()) },
             Request::Rebuild { ticket, .. } => Arrival::Rebuild { ticket, source: Err(detail.to_owned()) },
             Request::Details { ticket, signed, .. } => Arrival::Details { ticket, signed, details: failed(detail) },
             Request::Comments { ticket, part, .. } => Arrival::Comments { ticket, part, comments: failed(detail) },
@@ -460,15 +460,15 @@ fn portion(youtube: &Client, section: Section) -> Result<Portion, Error> {
     })
 }
 
-fn open(engine: &Arc<Engine>, pace: &Arc<Pace>, id: &str) -> Result<Opened, String> {
-    let playable = Arc::new(engine.playable(id).map_err(|err| reason(&err))?);
+fn open(engine: &Arc<Engine>, pace: &Arc<Pace>, id: &str) -> Result<Opened, Failure> {
+    let playable = Arc::new(engine.playable(id).map_err(|err| failure(&err))?);
     let source = Source::build(engine, &playable, pace)?;
     Ok(Opened { playable, source })
 }
 
 /// Kenapa sebuah video tidak bisa dibuka, untuk pengguna.
-fn reason(err: &Error) -> String {
-    match err {
+fn failure(err: &Error) -> Failure {
+    let reason = match err {
         Error::Network(_) => "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.".to_owned(),
         Error::Unplayable { status, .. } if status == "LOGIN_REQUIRED" => {
             "YouTube meminta masuk akun untuk video ini. Aplikasi ini selalu memutar video tanpa akun, jadi videonya hanya bisa dibuka di youtube.com.".to_owned()
@@ -476,7 +476,11 @@ fn reason(err: &Error) -> String {
         Error::Unplayable { reason, .. } if !reason.is_empty() => format!("Kata YouTube: {reason}"),
         Error::NoFormat => "YouTube tidak memberi format yang bisa diputar aplikasi ini.".to_owned(),
         other => format!("Penyebabnya: {other}."),
-    }
+    };
+    // Jawabannya selalu diminta dalam bahasa Indonesia.
+    let bare = |reason: &str| reason.is_empty() || reason.trim_end_matches('.').ends_with("tidak tersedia");
+    let unexplained = matches!(err, Error::Unplayable { status, reason } if status == "UNPLAYABLE" && bare(reason));
+    Failure { reason, unexplained }
 }
 
 /// Unggahan terbaru dari semua kanal, ditanyakan beberapa sekaligus.
@@ -1017,7 +1021,7 @@ impl App {
             self.retries += 1;
             self.reopen(self.last_position);
         } else if let Some(watching) = &mut self.watching {
-            watching.failure = Some(message);
+            watching.failure = Some(message.into());
             if let Some(player) = &mut self.player {
                 player.unload();
             }
@@ -2446,7 +2450,7 @@ impl App {
                         self.waiting_source = None;
                         if let Some(watching) = &mut self.watching {
                             watching.opening = false;
-                            watching.failure = Some(message);
+                            watching.failure = Some(message.into());
                         }
                     }
                 }
@@ -2514,13 +2518,13 @@ impl App {
         }
     }
 
-    fn accept_video(&mut self, outcome: Result<Box<Opened>, String>) {
+    fn accept_video(&mut self, outcome: Result<Box<Opened>, Failure>) {
         let Some(watching) = &mut self.watching else { return };
         let opened = match outcome {
             Ok(opened) => *opened,
-            Err(message) => {
+            Err(failure) => {
                 watching.opening = false;
-                watching.failure = Some(message);
+                watching.failure = Some(failure);
                 return;
             }
         };
@@ -2715,6 +2719,21 @@ mod tests {
         assert_eq!(window_title(Some(&shown)), "Kereta malam \u{00B7} Senja Kala");
         shown.title.clear();
         assert_eq!(window_title(Some(&shown)), "BFTX Video");
+    }
+
+    #[test]
+    fn a_refusal_is_unexplained_only_without_a_cause() {
+        let refused = |status: &str, reason: &str| {
+            failure(&Error::Unplayable { status: status.to_owned(), reason: reason.to_owned() })
+        };
+        let bare = refused("UNPLAYABLE", "Video ini tidak tersedia");
+        assert_eq!((bare.reason.as_str(), bare.unexplained), ("Kata YouTube: Video ini tidak tersedia", true));
+        assert!(refused("UNPLAYABLE", "").unexplained);
+        assert!(!refused("UNPLAYABLE", "Video ini memerlukan pembayaran untuk ditonton").unexplained);
+        assert!(!refused("UNPLAYABLE", "Video ini tidak tersedia di negara Anda").unexplained);
+        assert!(!refused("LOGIN_REQUIRED", "Video ini bersifat pribadi").unexplained);
+        assert!(!refused("ERROR", "Video ini tidak tersedia").unexplained, "videonya sudah tidak ada");
+        assert!(!failure(&Error::Network("putus".to_owned())).unexplained);
     }
 
     #[test]

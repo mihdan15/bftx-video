@@ -16,7 +16,9 @@ use crate::paint::{self, Side};
 use crate::parts::{self, Cx, Lane, Launch, LineLook, Spot};
 use crate::player::{LIVE_EDGE, Picture, State};
 use crate::theme;
-use crate::view::{Action, Content, Load, Replies, Route, SHEET_RADIUS, ViewState, Watching, is_active, menu_frame};
+use crate::view::{
+    Action, Content, Failure, Load, Replies, Route, SHEET_RADIUS, ViewState, Watching, is_active, menu_frame,
+};
 use crate::widgets::{self, Bar, ButtonLook, Icon, PillLook};
 
 /// Kecepatan putar yang ditawarkan.
@@ -310,9 +312,10 @@ fn fitted(rect: Rect, size: Vec2) -> Rect {
     }
     let scale = (rect.width() / size.x).min(rect.height() / size.y);
     let shown = size * scale;
-    // Selisih sehalus ini, misalnya video 1918 x 1080 atau 426 x 240, dianggap
-    // pas, supaya tidak ada garis hitam tipis di tepinya.
-    let snap = |inner: f32, outer: f32| if outer - inner < (outer * 0.003).max(1.5) { outer } else { inner };
+    // Selisih sampai seperseratus, misalnya video 1918 x 1080 atau 846 x 480,
+    // dianggap pas. Tarikannya tidak terlihat, garis hitam tipis di tepi
+    // terlihat.
+    let snap = |inner: f32, outer: f32| if outer - inner < (outer * 0.01).max(1.5) { outer } else { inner };
     let shown = vec2(snap(shown.x, rect.width()), snap(shown.y, rect.height()));
     // Yang pas dikembalikan apa adanya. Dihitung ulang dari tengahnya, angkanya
     // bisa bergeser sedikit dan gambarnya dikira tidak memenuhi bidangnya.
@@ -548,20 +551,31 @@ fn failed(
     radius: CornerRadius,
     cx: &mut Cx<'_>,
     watching: &Watching,
-    reason: &str,
+    failure: &Failure,
     place: Place,
 ) {
+    // Keterangan videonya bisa datang belakangan, jadi dilihat saat digambar.
+    let for_kids = failure.unexplained && watching.details.ready().is_some_and(|details| details.for_kids);
+    let (title, reason) = if for_kids {
+        (
+            "Video khusus anak-anak tidak bisa diputar di sini",
+            "YouTube hanya memutarnya di situs dan aplikasinya sendiri.",
+        )
+    } else {
+        ("Video ini tidak bisa diputar di sini", failure.reason.as_str())
+    };
     ui.painter().rect_filled(rect, radius, Color32::from_black_alpha(200));
     if place == Place::Mini {
-        let mut area = parts::column(ui, rect.shrink(16.0), Align::Center);
+        let short = if for_kids { title } else { reason };
+        let mut area = parts::column(ui, rect.shrink2(vec2(36.0, 16.0)), Align::Center);
         area.add_space(rect.height() * 0.28);
-        area.add(parts::clamped_label(reason, theme::semibold(13.5), theme::TEXT, 3));
+        area.add(parts::clamped_label(short, theme::semibold(13.5), theme::TEXT, 3));
         return;
     }
     let mut area = parts::column(ui, rect.shrink(24.0), Align::Center);
     area.spacing_mut().item_spacing.y = 6.0;
     area.add_space((rect.height() * 0.5 - 90.0).max(8.0));
-    area.label(RichText::new("Video ini tidak bisa diputar di sini").font(theme::bold(20.0)).color(theme::TEXT));
+    area.label(RichText::new(title).font(theme::bold(20.0)).color(theme::TEXT));
     area.scope(|ui| {
         ui.set_max_width(520.0);
         ui.label(RichText::new(reason).font(theme::regular(14.5)).color(theme::MUTED));
@@ -1186,18 +1200,33 @@ fn about(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<
 /// Foto dan nama kanal dengan tombol berlangganan di kiri, tombol untuk
 /// videonya di kanan. Kalau tidak muat, tombolnya turun ke baris berikutnya.
 fn channel_row(ui: &mut Ui, cx: &mut Cx<'_>, watching: &Watching, details: Option<&Details>) {
+    const LATER: &str = "Tonton nanti";
+    const COPY: &str = "Salin tautan";
+    /// Jarak antara dua tombol video, dan antara bagian-bagian barisnya.
+    const BETWEEN: f32 = 8.0;
+    const APART: f32 = 16.0;
+    /// Ruang tersempit untuk foto dan nama kanalnya.
+    const NAME: f32 = 150.0;
     let video = &watching.video;
     let owner = &video.owner;
     let channel = details.map(|details| &details.channel).filter(|channel| !channel.id.is_empty());
     let name = channel.map_or(owner.name.as_str(), |channel| channel.name.as_str());
     let avatar = channel.and_then(|channel| channel.avatar.as_deref()).or(owner.avatar.as_deref());
     let id = channel.map(|channel| channel.id.as_str()).or(owner.id.as_deref());
-    let one_row = ui.available_width() >= 640.0;
+    let likes = details.and_then(|details| details.likes.as_deref()).unwrap_or("Suka");
+
+    // Tombol-tombolnya diukur dulu, lalu nama kanal mengambil sisanya. Tombol
+    // berlangganan ikut dihitung sebelum tampil.
+    let buttons: f32 =
+        [likes, LATER, COPY].iter().map(|label| widgets::small_pill_width(ui, label)).sum::<f32>() + 2.0 * BETWEEN;
+    let below = ui.available_width() - APART - parts::follow_width(ui, cx, id.unwrap_or_default());
+    let beside = below - APART - buttons;
+    let one_row = beside >= NAME;
+    let room = if one_row { beside } else { below.max(NAME) };
 
     let like = |ui: &mut Ui, cx: &mut Cx<'_>| {
         let liked = watching.liked.unwrap_or_else(|| cx.lists.is_liked(&video.id));
         let (icon, look) = if liked { (Icon::HeartFilled, PillLook::On) } else { (Icon::Heart, PillLook::Quiet) };
-        let likes = details.and_then(|details| details.likes.as_deref()).unwrap_or("Suka");
         let label = if liked { "Batal suka" } else { "Suka" };
         if widgets::small_pill(ui, Some(icon), likes, &format!("{label}, {likes}"), look).clicked() {
             cx.actions.push(Action::ToggleLike(video.clone()));
@@ -1206,12 +1235,12 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx<'_>, watching: &Watching, details: Optio
     let later = |ui: &mut Ui, cx: &mut Cx<'_>| {
         let later = cx.lists.is_later(&video.id);
         let (icon, look) = if later { (Icon::Check, PillLook::On) } else { (Icon::Clock, PillLook::Quiet) };
-        if widgets::small_pill(ui, Some(icon), "Tonton nanti", "Tonton nanti", look).clicked() {
+        if widgets::small_pill(ui, Some(icon), LATER, LATER, look).clicked() {
             cx.actions.push(Action::ToggleLater(video.clone()));
         }
     };
     let copy = |ui: &mut Ui, cx: &mut Cx<'_>| {
-        if widgets::small_pill(ui, Some(Icon::Copy), "Salin tautan", "Salin tautan", PillLook::Quiet).clicked() {
+        if widgets::small_pill(ui, Some(Icon::Copy), COPY, COPY, PillLook::Quiet).clicked() {
             cx.actions.push(Action::Copy { text: video.address(), note: "Tautan disalin" });
         }
     };
@@ -1219,8 +1248,6 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx<'_>, watching: &Watching, details: Optio
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
     let mut left = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
     left.spacing_mut().item_spacing.x = 0.0;
-    // Nama kanal mengambil sisa setelah tombol-tombolnya.
-    let room = if one_row { (row.width() - 480.0).max(150.0) } else { (row.width() - 180.0).max(120.0) };
     let texts = {
         let painter = left.painter();
         let width = |text: &str, font| painter.layout_no_wrap(text.to_owned(), font, theme::TEXT).size().x;
@@ -1248,19 +1275,19 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx<'_>, watching: &Watching, details: Optio
         cx.actions.push(Action::Go(Route::Channel(id.to_owned())));
     }
     if let Some(channel) = channel {
-        left.add_space(16.0);
+        left.add_space(APART);
         parts::follow_button(&mut left, cx, channel);
     }
     if one_row {
         let mut right = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
-        right.spacing_mut().item_spacing.x = 8.0;
+        right.spacing_mut().item_spacing.x = BETWEEN;
         // Disusun dari kanan.
         copy(&mut right, cx);
         later(&mut right, cx);
         like(&mut right, cx);
     } else {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = BETWEEN;
             like(ui, cx);
             later(ui, cx);
             copy(ui, cx);
@@ -1951,7 +1978,11 @@ mod tests {
     fn pictures_keep_their_shape() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0));
         assert_eq!(fitted(rect, vec2(1920.0, 1080.0)), rect);
-        assert_eq!(fitted(rect, vec2(1918.0, 1080.0)), rect, "selisih sehalus ini tidak memberi garis di tepi");
+        for near in [vec2(1918.0, 1080.0), vec2(426.0, 240.0), vec2(846.0, 480.0)] {
+            assert_eq!(fitted(rect, near), rect, "{near} tidak memberi garis di tepi");
+        }
+        let cinema = fitted(rect, vec2(1998.0, 1080.0));
+        assert!((cinema.width() - 1600.0).abs() < 0.01 && (cinema.height() - 864.86).abs() < 0.01, "{cinema}");
         let upright = fitted(rect, vec2(1080.0, 1920.0));
         assert!((upright.height() - 900.0).abs() < 0.01 && (upright.width() - 506.25).abs() < 0.01);
         assert_eq!(upright.center(), rect.center());
