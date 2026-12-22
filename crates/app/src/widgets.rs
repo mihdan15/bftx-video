@@ -5,12 +5,13 @@ use std::f32::consts::{PI, TAU};
 use eframe::egui::epaint::Mesh;
 use eframe::egui::{
     Align2, Color32, CornerRadius, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, lerp, pos2, vec2,
 };
 
 use bftx_video_core::model::Video;
 
-use crate::images::Images;
+use crate::gerak;
+use crate::images::{Images, Shown};
 use crate::paint;
 use crate::theme;
 
@@ -123,72 +124,63 @@ pub fn icon_button(
     let radius = rect.width().min(rect.height()) / 2.0;
     let pressed = enabled && response.is_pointer_button_down_on();
     let hovered = enabled && response.hovered();
+    let lit = gerak::toward(ui.ctx(), id.with("terang"), hovered || pressed, gerak::HOVER);
     let window = matches!(look, ButtonLook::Window | ButtonLook::Close);
+    // Lingkaran tembus pandang di belakang ikon yang ditunjuk.
+    let halo = |resting: f32, hovered: f32, held: u8| {
+        let alpha = if pressed { held } else { (resting + (hovered - resting) * lit) as u8 };
+        if alpha > 0 {
+            painter.circle_filled(center, radius, Color32::from_white_alpha(alpha));
+        }
+    };
 
     let ink = match look {
         ButtonLook::Primary => {
             let size = if pressed { radius - 1.5 } else { radius };
             let circle = Rect::from_center_size(center, Vec2::splat(2.0 * size));
             if enabled {
-                let glow = if hovered { 0.6 } else { 0.4 };
-                paint::glow(painter, circle, size, theme::PINK.gamma_multiply(glow), 22);
+                paint::glow(painter, circle, size, theme::PINK.gamma_multiply(0.4 + 0.2 * lit), 22);
             }
             paint::accent(painter, circle, size, if enabled { 1.0 } else { 0.4 });
-            if hovered {
-                painter.circle_filled(center, size, Color32::from_white_alpha(24));
-            }
+            painter.circle_filled(center, size, Color32::from_white_alpha((24.0 * lit) as u8));
             theme::WHITE
         }
         ButtonLook::Ghost => {
-            if hovered || pressed {
-                painter.circle_filled(center, radius, Color32::from_white_alpha(if pressed { 30 } else { 18 }));
-            }
+            halo(0.0, 18.0, 30);
             if enabled { theme::WHITE } else { theme::MUTED.gamma_multiply(0.4) }
         }
         ButtonLook::Switch(on) => {
-            if hovered || pressed {
-                painter.circle_filled(center, radius, Color32::from_white_alpha(if pressed { 30 } else { 18 }));
-            }
+            halo(0.0, 18.0, 30);
             if on {
                 painter.circle_filled(pos2(center.x, rect.bottom() - 1.0), 2.0, theme::PINK);
                 theme::PINK
-            } else if hovered {
-                theme::WHITE
             } else {
-                theme::MUTED
+                theme::mix(theme::MUTED, theme::WHITE, lit)
             }
+        }
+        ButtonLook::Soft if enabled => {
+            halo(16.0, 34.0, 34);
+            theme::TEXT
         }
         ButtonLook::Soft => {
-            let alpha = match (enabled, hovered || pressed) {
-                (false, _) => 6,
-                (true, false) => 16,
-                (true, true) => 34,
-            };
-            painter.circle_filled(center, radius, Color32::from_white_alpha(alpha));
-            if enabled { theme::TEXT } else { theme::FAINT.gamma_multiply(0.6) }
+            halo(6.0, 6.0, 6);
+            theme::FAINT.gamma_multiply(0.6)
         }
         ButtonLook::Clear => {
-            if hovered || pressed {
-                painter.circle_filled(center, radius, Color32::from_white_alpha(if pressed { 40 } else { 26 }));
-            }
-            if hovered { theme::WHITE } else { theme::MUTED }
+            halo(0.0, 26.0, 40);
+            theme::mix(theme::MUTED, theme::WHITE, lit)
         }
         ButtonLook::Over => {
-            painter.circle_filled(
-                center,
-                radius,
-                Color32::from_black_alpha(if hovered || pressed { 215 } else { 165 }),
-            );
+            painter.circle_filled(center, radius, Color32::from_black_alpha((165.0 + 50.0 * lit) as u8));
             theme::WHITE
         }
-        ButtonLook::Window | ButtonLook::Close => {
-            let fill = match (look, hovered || pressed) {
-                (ButtonLook::Close, true) => theme::DANGER,
-                (_, true) => Color32::from_white_alpha(if pressed { 26 } else { 16 }),
-                (_, false) => Color32::TRANSPARENT,
-            };
-            painter.rect_filled(rect, 0, fill);
-            if look == ButtonLook::Close && hovered { theme::WHITE } else { theme::TEXT }
+        ButtonLook::Close => {
+            painter.rect_filled(rect, 0, theme::DANGER.gamma_multiply(lit));
+            theme::mix(theme::TEXT, theme::WHITE, lit)
+        }
+        ButtonLook::Window => {
+            painter.rect_filled(rect, 0, Color32::from_white_alpha(if pressed { 26 } else { (16.0 * lit) as u8 }));
+            theme::TEXT
         }
     };
     if response.has_focus() {
@@ -576,23 +568,23 @@ fn pill(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, look: PillLook
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
 
+    // Ikon pilihan yang baru dinyalakan membesar sesaat.
+    let swell = gerak::pop(ui.ctx(), response.id.with("nyala"), look == PillLook::On);
     if ui.is_rect_visible(rect) {
-        let lit = response.hovered() || response.is_pointer_button_down_on();
+        let lit = lit(ui, &response);
         let painter = ui.painter();
         let radius = height / 2.0;
         match look {
             PillLook::Primary => {
                 paint::accent(painter, rect, radius, 1.0);
-                if lit {
-                    painter.rect_filled(rect, radius, Color32::from_white_alpha(26));
-                }
+                painter.rect_filled(rect, radius, Color32::from_white_alpha((26.0 * lit) as u8));
             }
             PillLook::Quiet | PillLook::On => {
-                painter.rect_filled(rect, radius, Color32::from_white_alpha(if lit { 38 } else { 20 }));
+                painter.rect_filled(rect, radius, Color32::from_white_alpha((20.0 + 18.0 * lit) as u8));
             }
             PillLook::Outline => {
-                painter.rect_filled(rect, radius, Color32::from_black_alpha(if lit { 60 } else { 110 }));
-                let edge = Stroke::new(1.5, Color32::from_white_alpha(if lit { 200 } else { 110 }));
+                painter.rect_filled(rect, radius, Color32::from_black_alpha((110.0 - 50.0 * lit) as u8));
+                let edge = Stroke::new(1.5, Color32::from_white_alpha((110.0 + 90.0 * lit) as u8));
                 painter.rect_stroke(rect, radius, edge, StrokeKind::Inside);
             }
         }
@@ -601,12 +593,18 @@ fn pill(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, look: PillLook
         if let Some(icon) = icon {
             let area = Rect::from_min_size(pos2(left, rect.center().y - icon_side / 2.0), Vec2::splat(icon_side));
             let color = if look == PillLook::On { theme::PINK } else { ink };
-            paint_icon(ui.painter(), area, icon, color);
+            paint_icon(ui.painter(), area.scale_from_center(swell), icon, color);
             left += icon_side + gap;
         }
         ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, ink);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Seberapa terang latar kendali yang ditunjuk atau ditekan, 0 sampai 1.
+pub fn lit(ui: &Ui, response: &Response) -> f32 {
+    let on = response.hovered() || response.has_focus() || response.is_pointer_button_down_on();
+    gerak::toward(ui.ctx(), response.id.with("terang"), on, gerak::HOVER)
 }
 
 /// Garis putih di sekeliling kendali yang sedang dipakai papan ketik.
@@ -621,20 +619,16 @@ pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
 /// dipakai putih dengan tulisan gelap.
 pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     const HEIGHT: f32 = 34.0;
-    let color = if selected { theme::BG } else { theme::TEXT };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), color);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), theme::TEXT);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, HEIGHT), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     if ui.is_rect_visible(rect) {
-        let lit = response.hovered() || response.is_pointer_button_down_on();
-        let fill = match (selected, lit) {
-            (true, _) => theme::TEXT,
-            (false, true) => Color32::from_white_alpha(36),
-            (false, false) => Color32::from_white_alpha(18),
-        };
-        ui.painter().rect_filled(rect, 10, fill);
+        let on = gerak::toward(ui.ctx(), response.id.with("dipakai"), selected, gerak::SHIFT);
+        let resting = Color32::from_white_alpha((18.0 + 18.0 * lit(ui, &response)) as u8);
+        ui.painter().rect_filled(rect, 10, theme::mix(resting, theme::TEXT, on));
         focus_ring(ui, &response, rect, 10.0);
-        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+        let at = rect.center() - galley.size() / 2.0;
+        ui.painter().galley_with_override_text_color(at, galley, theme::mix(theme::TEXT, theme::BG, on));
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -645,11 +639,8 @@ pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, label: &str, detail: Option<&st
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, label));
     if ui.is_rect_visible(rect) {
-        let lit = response.hovered() || response.has_focus();
         let painter = ui.painter();
-        if lit {
-            painter.rect_filled(rect, 8, Color32::from_white_alpha(20));
-        }
+        painter.rect_filled(rect, 8, Color32::from_white_alpha((20.0 * lit(ui, &response)) as u8));
         let mut left = rect.left() + 12.0;
         if let Some(icon) = icon {
             let area = Rect::from_min_size(pos2(left, rect.center().y - 8.0), Vec2::splat(16.0));
@@ -674,9 +665,7 @@ pub fn option_row(ui: &mut Ui, label: &str, detail: Option<&str>, on: bool) -> R
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, label));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        if response.hovered() || response.has_focus() {
-            painter.rect_filled(rect, 8, Color32::from_white_alpha(20));
-        }
+        painter.rect_filled(rect, 8, Color32::from_white_alpha((20.0 * lit(ui, &response)) as u8));
         if on {
             let area = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 8.0), Vec2::splat(16.0));
             paint_icon(painter, area, Icon::Check, theme::PINK);
@@ -692,8 +681,10 @@ pub fn option_row(ui: &mut Ui, label: &str, detail: Option<&str>, on: bool) -> R
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Satu tujuan di sisi kiri. `active` benar untuk halaman yang sedang dibuka.
-/// `narrow` hanya menggambar ikonnya, dengan nama yang muncul saat ditunjuk.
+/// Satu tujuan di sisi kiri. `active` benar untuk halaman yang sedang dibuka,
+/// yang sorotannya digambar pemanggil karena bergeser dari satu tujuan ke
+/// tujuan lain. `narrow` hanya menggambar ikonnya, dengan nama yang muncul saat
+/// ditunjuk.
 pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool, narrow: bool) -> Response {
     const HEIGHT: f32 = 42.0;
     const ICON: f32 = 19.0;
@@ -702,20 +693,15 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool, narrow: bool
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
 
     let painter = ui.painter();
-    let lit = response.hovered() || response.has_focus();
-    if active {
-        // Bidang pink samar, dengan garis pink di tepi kirinya.
-        paint::accent(painter, rect, 12, 0.2);
-        let mark = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 20.0));
-        painter.rect_filled(mark, 1.5, theme::PINK);
-    } else if lit {
-        painter.rect_filled(rect, 12, Color32::from_white_alpha(12));
+    let lit = lit(ui, &response);
+    if !active {
+        painter.rect_filled(rect, 12, Color32::from_white_alpha((12.0 * lit) as u8));
     }
     if response.has_focus() {
         painter.rect_stroke(rect, 12, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
     }
 
-    let color = if active || lit { theme::WHITE } else { theme::MUTED };
+    let color = if active { theme::WHITE } else { theme::mix(theme::MUTED, theme::WHITE, lit) };
     let left = if narrow { rect.center().x - ICON / 2.0 } else { rect.left() + 16.0 };
     let area = Rect::from_min_size(pos2(left, rect.center().y - ICON / 2.0), Vec2::splat(ICON));
     paint_icon(painter, area, icon, color);
@@ -745,8 +731,7 @@ pub fn switch_row(ui: &mut Ui, title: &str, detail: &str, on: bool) -> Response 
         return response;
     }
 
-    let lit = response.hovered() || response.has_focus();
-    painter.rect_filled(rect, 14, Color32::from_white_alpha(if lit { 14 } else { 8 }));
+    painter.rect_filled(rect, 14, Color32::from_white_alpha((8.0 + 6.0 * lit(ui, &response)) as u8));
     if response.has_focus() {
         painter.rect_stroke(rect, 14, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
     }
@@ -755,16 +740,20 @@ pub fn switch_row(ui: &mut Ui, title: &str, detail: &str, on: bool) -> Response 
     painter.galley(pos2(rect.left() + SIDE, texts_top), heading, theme::WHITE);
     painter.galley(pos2(rect.left() + SIDE, note_top), note, theme::MUTED);
 
-    let switch = Rect::from_center_size(pos2(rect.right() - SIDE - SWITCH.x / 2.0, rect.center().y), SWITCH);
-    let radius = SWITCH.y / 2.0;
-    if on {
-        painter.rect_filled(switch, radius, theme::PINK);
-    } else {
-        painter.rect_filled(switch, radius, Color32::from_white_alpha(40));
-    }
-    let knob_x = if on { switch.right() - radius } else { switch.left() + radius };
-    painter.circle_filled(pos2(knob_x, switch.center().y), radius - 3.0, theme::WHITE);
+    let area = Rect::from_center_size(pos2(rect.right() - SIDE - SWITCH.x / 2.0, rect.center().y), SWITCH);
+    paint_switch(ui, area, response.id, on, 40.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Sakelar di `area`. Bulatannya bergeser dan warnanya berganti pelan-pelan.
+/// `resting` terangnya selama mati.
+fn paint_switch(ui: &Ui, area: Rect, id: Id, on: bool, resting: f32) {
+    let on = gerak::toward(ui.ctx(), id.with("sakelar"), on, gerak::SHIFT);
+    let radius = area.height() / 2.0;
+    let fill = theme::mix(Color32::from_white_alpha(resting as u8), theme::PINK, on);
+    ui.painter().rect_filled(area, radius, fill);
+    let knob = lerp(area.left() + radius..=area.right() - radius, gerak::ease_in_out(on));
+    ui.painter().circle_filled(pos2(knob, area.center().y), radius - 3.0, theme::WHITE);
 }
 
 /// Sakelar kecil dengan namanya di kiri, selebar ruang yang ada.
@@ -777,17 +766,8 @@ pub fn switch(ui: &mut Ui, label: &str, on: bool) -> Response {
         let at = pos2(rect.left() + 7.0, rect.center().y);
         painter.text(at, Align2::LEFT_CENTER, label, theme::semibold(14.5), theme::TEXT);
         let area = Rect::from_center_size(pos2(rect.right() - 7.0 - SWITCH.x / 2.0, rect.center().y), SWITCH);
-        let radius = SWITCH.y / 2.0;
-        let lit = response.hovered() || response.has_focus();
-        let fill = match (on, lit) {
-            (true, _) => theme::PINK,
-            (false, true) => Color32::from_white_alpha(60),
-            (false, false) => Color32::from_white_alpha(40),
-        };
-        painter.rect_filled(area, radius, fill);
-        let knob = if on { area.right() - radius } else { area.left() + radius };
-        painter.circle_filled(pos2(knob, area.center().y), radius - 3.0, theme::WHITE);
-        focus_ring(ui, &response, area, radius);
+        paint_switch(ui, area, response.id, on, 40.0 + 20.0 * lit(ui, &response));
+        focus_ring(ui, &response, area, SWITCH.y / 2.0);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -798,20 +778,44 @@ pub const PICTURE_RADIUS: f32 = 12.0;
 /// Gambar di `url` yang mengisi `rect` tanpa gepeng. Selama belum ada, yang
 /// tampil bidang polos.
 pub fn picture(ui: &Ui, images: &mut Images, rect: Rect, url: Option<&str>, radius: impl Into<CornerRadius>) {
+    zoomed_picture(ui, images, rect, url, radius, 0.0);
+}
+
+/// Seperti [`picture`], dengan isi yang membesar sedikit di dalam bidangnya
+/// sejauh `zoom`, dari 0 sampai 1.
+pub fn zoomed_picture(
+    ui: &Ui,
+    images: &mut Images,
+    rect: Rect,
+    url: Option<&str>,
+    radius: impl Into<CornerRadius>,
+    zoom: f32,
+) {
     if !ui.is_rect_visible(rect) {
         return;
     }
     let radius = radius.into();
-    // Sisi terpendek gambar cukup untuk tinggi bidang, atau untuk lebarnya
-    // kalau gambarnya 16:9.
-    let shown = url.and_then(|url| images.whole(url, rect.height().max(rect.width() * 9.0 / 16.0)));
+    let shown = url.and_then(|url| images.whole(url, picture_points(rect.size())));
     if shown.is_none_or(|shown| shown.opacity < 1.0) {
         ui.painter().rect_filled(rect, radius, theme::SURFACE);
     }
     if let Some(shown) = shown {
-        let uv = paint::covering_uv(shown.size, rect.size());
-        paint::texture(ui.painter(), rect, radius, shown.id, uv, Color32::WHITE.gamma_multiply(shown.opacity));
+        paint_picture(ui.painter(), rect, shown, radius, zoom);
     }
+}
+
+/// Sisi terpendek gambar untuk bidang berukuran `size`: cukup untuk tingginya,
+/// atau untuk lebarnya kalau gambarnya 16:9.
+pub fn picture_points(size: Vec2) -> f32 {
+    size.y.max(size.x * 9.0 / 16.0)
+}
+
+/// Menggambar `shown` yang mengisi `rect` tanpa gepeng. `zoom` seperti di
+/// [`zoomed_picture`].
+pub fn paint_picture(painter: &Painter, rect: Rect, shown: Shown, radius: CornerRadius, zoom: f32) {
+    const ZOOM: f32 = 0.05;
+    let uv = paint::covering_uv(shown.size, rect.size()).scale_from_center(1.0 / (1.0 + ZOOM * zoom));
+    paint::texture(painter, rect, radius, shown.id, uv, Color32::WHITE.gamma_multiply(shown.opacity));
 }
 
 /// Alamat gambar `video` untuk bidang selebar `width` titik di layar ini.
@@ -925,8 +929,9 @@ impl Bar<'_> {
 
         let shown = held.unwrap_or(value);
         let active = held.is_some() || response.hovered() || response.has_focus();
+        let grown = gerak::toward(ui.ctx(), self.id.with("tebal"), active, 0.1);
         let painter = ui.painter();
-        let track = if active { track.expand2(vec2(0.0, 1.0)) } else { track };
+        let track = track.expand2(vec2(0.0, grown));
         let radius = track.height() / 2.0;
         let x_at = |value: f32| track.left() + value * track.width();
         let part = |upto: f32| Rect::from_min_max(track.min, pos2(x_at(upto).max(track.left() + 0.01), track.bottom()));
@@ -942,10 +947,11 @@ impl Bar<'_> {
         } else if shown > 0.0 {
             paint::accent(painter, part(shown), radius, 1.0);
         }
-        if self.enabled && active {
+        if self.enabled && grown > 0.01 {
             let knob = pos2(x_at(shown), track.center().y);
-            paint::glow(painter, Rect::from_center_size(knob, Vec2::splat(2.0 * KNOB)), KNOB, theme::PINK, 12);
-            painter.circle_filled(knob, KNOB, theme::WHITE);
+            let radius = KNOB * grown;
+            paint::glow(painter, Rect::from_center_size(knob, Vec2::splat(2.0 * radius)), radius, theme::PINK, 12);
+            painter.circle_filled(knob, radius, theme::WHITE);
             if response.has_focus() {
                 painter.circle_stroke(knob, KNOB + 3.5, Stroke::new(2.0, theme::WHITE));
             }

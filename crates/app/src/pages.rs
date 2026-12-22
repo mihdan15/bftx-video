@@ -10,6 +10,7 @@ use eframe::egui::{
     Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use crate::gerak;
 use crate::paint::{self, Side};
 use crate::parts::{self, Credit, Cx, INSET, LineLook};
 use crate::view::{Action, ChannelView, Content, Load, PlaylistView, Route, Search, TabView, ViewState, topic_icon};
@@ -298,11 +299,9 @@ fn hero(ui: &mut Ui, hero: &mut Hero, cx: &mut Cx<'_>, videos: &[Video]) {
             ui.ctx().request_repaint_after(Duration::from_secs_f64(HERO_TURN - elapsed));
         }
     }
-    let shown = ((now - hero.since.unwrap_or(now)) / HERO_FADE).clamp(0.0, 1.0) as f32;
+    let shown = gerak::linear(ui.ctx(), hero.since.unwrap_or(now), HERO_FADE);
     if shown >= 1.0 {
         hero.previous = None;
-    } else {
-        ui.ctx().request_repaint();
     }
 
     let opacity = match hero.previous.and_then(|index| videos.get(index)) {
@@ -313,14 +312,11 @@ fn hero(ui: &mut Ui, hero: &mut Hero, cx: &mut Cx<'_>, videos: &[Video]) {
         None => 1.0,
     };
     let video = &videos[hero.index];
-    hero_art(ui, cx, rect, video, opacity);
+    let (picture, url) = hero_art(ui, cx, rect, video, opacity);
 
     // Mengeklik gambarnya sama dengan menekan Tonton.
     let art = ui.interact(rect, Id::unique("video-besar"), Sense::click());
-    let watch = Action::Watch { video: video.clone(), from: None };
-    if art.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-        cx.actions.push(watch.clone());
-    }
+    let mut watch = art.on_hover_cursor(CursorIcon::PointingHand).clicked();
 
     // Gambar kecil di kanan untuk memilih.
     let mut right = rect.right() - 30.0;
@@ -362,19 +358,21 @@ fn hero(ui: &mut Ui, hero: &mut Hero, cx: &mut Cx<'_>, videos: &[Video]) {
         pos2((left + rect.width() * 0.56).min(right), rect.bottom() - 22.0),
     );
     let mut lines = ui.new_child(UiBuilder::new().max_rect(texts).layout(Layout::bottom_up(Align::Min)));
-    lines.set_opacity(shown.max(0.35));
+    lines.multiply_opacity(shown.max(0.35));
     lines.spacing_mut().item_spacing = vec2(12.0, 6.0);
-    lines.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        let name = format!("Tonton {}", video.title);
-        if widgets::pill_button(ui, Some(Icon::Play), "Tonton", &name, PillLook::Primary).clicked() {
-            cx.actions.push(watch);
-        }
-        let later = cx.library.is_later(&video.id);
-        let (icon, look) = if later { (Icon::Check, PillLook::On) } else { (Icon::Clock, PillLook::Outline) };
-        if widgets::pill_button(ui, Some(icon), "Tonton nanti", "Tonton nanti", look).clicked() {
-            cx.actions.push(Action::ToggleLater(video.clone()));
-        }
+    // ID tombolnya mengikuti videonya, supaya yang sudah disimpan tidak tampak
+    // baru dinyalakan tiap kali gilirannya datang.
+    lines.push_id(&video.id, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let name = format!("Tonton {}", video.title);
+            watch |= widgets::pill_button(ui, Some(Icon::Play), "Tonton", &name, PillLook::Primary).clicked();
+            let later = cx.library.is_later(&video.id);
+            let (icon, look) = if later { (Icon::Check, PillLook::On) } else { (Icon::Clock, PillLook::Outline) };
+            if widgets::pill_button(ui, Some(icon), "Tonton nanti", "Tonton nanti", look).clicked() {
+                cx.actions.push(Action::ToggleLater(video.clone()));
+            }
+        });
     });
     lines.add_space(12.0);
     let mut facts = video.facts();
@@ -385,13 +383,17 @@ fn hero(ui: &mut Ui, hero: &mut Hero, cx: &mut Cx<'_>, videos: &[Video]) {
     lines.add(parts::plain_label(RichText::new(facts).font(theme::regular(14.5)).color(soft)));
     let size = if rect.width() > 1000.0 { 36.0 } else { 31.0 };
     lines.add(parts::clamped_label(&video.title, theme::bold(size), theme::WHITE, 2));
+    if watch {
+        cx.open(video, picture, 0.0, url);
+    }
 }
 
 /// Gambar satu video di atas beranda: di sisi kanan, memudar ke warna lembar
-/// isi di kiri dan bawahnya supaya tulisannya terbaca.
-fn hero_art(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, video: &Video, opacity: f32) {
+/// isi di kiri dan bawahnya supaya tulisannya terbaca. Mengembalikan bidang dan
+/// alamat gambarnya.
+fn hero_art(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, video: &Video, opacity: f32) -> (Rect, String) {
     let mut layer = ui.new_child(UiBuilder::new().max_rect(rect));
-    layer.set_opacity(opacity);
+    layer.multiply_opacity(opacity);
     layer.painter().rect_filled(rect, 0, theme::PANEL);
     let width = (rect.height() * 16.0 / 9.0 * 1.12).max(rect.width() * 0.72).min(rect.width());
     let picture = Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max);
@@ -405,6 +407,7 @@ fn hero_art(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, video: &Video, opacity: f3
     // Sela setipis rambut antara gambar dan bidang di kirinya ditutup.
     let seam = Rect::from_min_max(pos2(picture.left() - 1.0, rect.top()), pos2(picture.left() + 1.0, rect.bottom()));
     painter.rect_filled(seam, 0, theme::PANEL);
+    (picture, url)
 }
 
 /// Bidang kosong selama video besarnya belum ada.
@@ -474,6 +477,8 @@ fn lines_waiting(ui: &mut Ui) {
 
 /// Halaman topik: judul di atas deretan gambarnya, lalu rak-raknya.
 fn topic_page(ui: &mut Ui, cx: &mut Cx<'_>, topic: Topic, shelves: Option<&Load<Vec<Shelf>>>) {
+    let ready = shelves.is_some_and(|shelves| !shelves.is_loading());
+    let shown = gerak::arrival(ui.ctx(), Id::unique("isi-topik"), (topic, ready));
     let shelves = match shelves {
         Some(Load::Ready(shelves)) if shelves.is_empty() => {
             return parts::failure(ui, cx, "YouTube tidak mengirim isi topik ini.", false, "");
@@ -500,6 +505,7 @@ fn topic_page(ui: &mut Ui, cx: &mut Cx<'_>, topic: Topic, shelves: Option<&Load<
             shelves.iter().flat_map(plain_videos).filter(|video| seen.insert(video.id.as_str())).take(4).collect();
         topic_header(ui, cx, topic, &pictures);
         padded(ui, 8, |ui| {
+            ui.multiply_opacity(shown);
             let mut gap = Gap::default();
             for (index, shelf) in shelves.iter().enumerate() {
                 if shelf.items.is_empty() {
@@ -608,47 +614,53 @@ fn search(ui: &mut Ui, cx: &mut Cx<'_>, search: Option<&Search>) {
                 }
             });
             ui.add_space(4.0);
-            let page = match &search.page {
-                Load::Loading => return lines_waiting(ui),
-                Load::Failed { offline, detail } => {
-                    return parts::failure(ui, cx, "Pencarian tidak berhasil.", *offline, detail);
-                }
-                Load::Ready(page) => page,
-            };
-            if let Some(corrected) = &page.corrected {
-                parts::section_note(ui, &format!("Yang ditampilkan hasil untuk \"{corrected}\"."), false);
-            }
-            if page.feed.items.is_empty() && page.shorts.is_empty() {
-                let text = if search.filter == Filter::All {
-                    format!("Tidak ada hasil untuk \"{}\".", search.query)
-                } else {
-                    format!("Tidak ada hasil untuk \"{}\" di pilihan {}.", search.query, search.filter.name())
-                };
-                return parts::notice(ui, &text, None, false);
-            }
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let shorts: Vec<&Video> = page.shorts.iter().collect();
-            let place = page.feed.items.len().min(4);
-            for (index, item) in page.feed.items.iter().enumerate() {
-                if index == place && !shorts.is_empty() {
-                    ui.add_space(12.0);
-                    parts::shorts_strip(ui, cx, ("cari-shorts", search.id), "Shorts", &shorts);
-                    ui.add_space(12.0);
-                }
-                line_of(ui, cx, item);
-            }
-            if place == page.feed.items.len() && !shorts.is_empty() {
-                ui.add_space(12.0);
-                parts::shorts_strip(ui, cx, ("cari-shorts", search.id), "Shorts", &shorts);
-            }
-            if search.loading_more {
-                parts::loading_more(ui);
-            }
+            let shown = gerak::arrival(ui.ctx(), Id::unique("hasil-cari"), (search.id, search.page.is_loading()));
+            parts::arriving(ui, shown, 10.0, |ui| found(ui, cx, search));
         });
     });
     let more = search.page.ready().is_some_and(|page| page.feed.more.is_some());
     if near_end && more && !search.loading_more {
         cx.actions.push(Action::More);
+    }
+}
+
+/// Isi hasil pencarian di bawah penyaringnya.
+fn found(ui: &mut Ui, cx: &mut Cx<'_>, search: &Search) {
+    let page = match &search.page {
+        Load::Loading => return lines_waiting(ui),
+        Load::Failed { offline, detail } => {
+            return parts::failure(ui, cx, "Pencarian tidak berhasil.", *offline, detail);
+        }
+        Load::Ready(page) => page,
+    };
+    if let Some(corrected) = &page.corrected {
+        parts::section_note(ui, &format!("Yang ditampilkan hasil untuk \"{corrected}\"."), false);
+    }
+    if page.feed.items.is_empty() && page.shorts.is_empty() {
+        let text = if search.filter == Filter::All {
+            format!("Tidak ada hasil untuk \"{}\".", search.query)
+        } else {
+            format!("Tidak ada hasil untuk \"{}\" di pilihan {}.", search.query, search.filter.name())
+        };
+        return parts::notice(ui, &text, None, false);
+    }
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let shorts: Vec<&Video> = page.shorts.iter().collect();
+    let place = page.feed.items.len().min(4);
+    for (index, item) in page.feed.items.iter().enumerate() {
+        if index == place && !shorts.is_empty() {
+            ui.add_space(12.0);
+            parts::shorts_strip(ui, cx, ("cari-shorts", search.id), "Shorts", &shorts);
+            ui.add_space(12.0);
+        }
+        line_of(ui, cx, item);
+    }
+    if place == page.feed.items.len() && !shorts.is_empty() {
+        ui.add_space(12.0);
+        parts::shorts_strip(ui, cx, ("cari-shorts", search.id), "Shorts", &shorts);
+    }
+    if search.loading_more {
+        parts::loading_more(ui);
     }
 }
 
@@ -688,10 +700,12 @@ fn channel(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, view: Option<&ChannelView>) {
                 }
             });
             ui.add_space(8.0);
-            if view.tab == ChannelTab::Home {
-                return channel_home(ui, cx, id, page);
-            }
-            channel_tab(ui, cx, view.tab, tab);
+            let ready = tab.is_some_and(|tab| !tab.feed.is_loading());
+            let shown = gerak::arrival(ui.ctx(), Id::unique("isi-tab"), (id, view.tab, ready));
+            parts::arriving(ui, shown, 10.0, |ui| match view.tab {
+                ChannelTab::Home => channel_home(ui, cx, id, page),
+                other => channel_tab(ui, cx, other, tab),
+            });
         });
     });
     let more =

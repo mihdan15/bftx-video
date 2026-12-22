@@ -12,6 +12,7 @@
 // Pemutarnya bagian dari Windows, jadi seluruh jendelanya hanya ada di sana.
 #![cfg(windows)]
 
+mod gerak;
 pub mod identity;
 pub mod images;
 pub mod media;
@@ -687,6 +688,11 @@ impl App {
         self.player.as_ref().map(|player| player.snapshot()).unwrap_or_default()
     }
 
+    /// Letak gambar video di jendela, di halamannya atau di video kecil.
+    pub fn picture_rect(&self) -> Option<egui::Rect> {
+        self.view.deck.picture_rect()
+    }
+
     /// Jendelanya sudah terdaftar di kontrol media Windows.
     pub fn media_attached(&self) -> bool {
         self.media.is_some()
@@ -1262,6 +1268,10 @@ impl App {
                 self.settings_changed = Some(Instant::now());
                 self.view.deck.to_top = true;
             }
+            Action::PlaceMini(place) => {
+                self.settings.mini = place;
+                self.settings_changed = Some(Instant::now());
+            }
             Action::SetFullscreen(on) => self.set_fullscreen(on),
             Action::Shrink => {
                 self.set_fullscreen(false);
@@ -1756,10 +1766,13 @@ impl App {
         }
     }
 
-    /// Mendaftarkan jendela ke kontrol media Windows, sekali saja.
+    /// Mendaftarkan jendela ke kontrol media Windows, sekali saja. Windows
+    /// menahan jendelanya sekitar 40 milidetik untuk ini, jadi ditunggu sampai
+    /// video pertama berjalan. Saat dibuka, gambarnya masih berpindah dari
+    /// kartunya dan akan tersendat.
     fn attach_media(&mut self, frame: &eframe::Frame) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if self.media_tried || self.watching.is_none() {
+        if self.media_tried || !matches!(self.snapshot().state, State::Playing | State::Paused) {
             return;
         }
         self.media_tried = true;

@@ -5,7 +5,7 @@
 //! Jendelanya tanpa bilah judul Windows. Susunannya: bilah atas dengan nama
 //! aplikasi, tombol kembali dan maju, kolom cari, dan tombol jendela; sisi kiri
 //! untuk berpindah halaman; dan lembar isi. Video yang masih diputar saat
-//! halaman lain dibuka mengecil ke pojok kanan bawah.
+//! halaman lain dibuka mengecil, dan bisa digeser ke mana saja di lembar isi.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -18,8 +18,8 @@ use bftx_video_core::youtube::{CaptionTrack, Cue, Storyboard};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Area, Color32, CursorIcon, Event, Frame, Id, Key, Label, Layout, Margin, Modifiers, Order,
-    PointerButton, Popup, Rect, ResizeDirection, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
-    pos2, vec2,
+    PointerButton, Popup, Rect, ResizeDirection, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder,
+    Vec2, layers::ShapeIdx, pos2, vec2,
 };
 
 use crate::images::Images;
@@ -28,7 +28,7 @@ use crate::player::{Picture, Snapshot, State};
 use crate::queue::Queue;
 use crate::store::{Library, Settings};
 use crate::widgets::{self, ButtonLook, Icon};
-use crate::{pages, paint, theme, watch};
+use crate::{gerak, pages, paint, theme, watch};
 
 /// Halaman yang bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -275,6 +275,9 @@ pub enum Action {
     SetFullscreen(bool),
     /// Tinggalkan halaman tonton, videonya mengecil ke pojok.
     Shrink,
+    /// Ingat letak baru video kecil, dengan ukuran seperti di
+    /// [`Settings::mini`].
+    PlaceMini([f32; 2]),
     /// Hentikan dan tutup video.
     CloseVideo,
     RetryVideo,
@@ -325,6 +328,7 @@ pub struct ViewState {
     suggest: Suggest,
     /// Letak kolom cari, tempat daftar sarannya menempel.
     search_rect: Option<Rect>,
+    highlight: Highlight,
     pub(crate) hero: pages::Hero,
     /// Kendali di atas gambar video.
     pub deck: watch::Deck,
@@ -346,9 +350,58 @@ impl ViewState {
     }
 }
 
+/// Sorotan di sisi kiri, yang bergeser ke tujuan yang sedang dibuka.
+#[derive(Default)]
+struct Highlight {
+    /// Tujuan yang disorot dan kapan mulai disorot.
+    item: Option<(Id, f64)>,
+    /// Tempat sorotannya saat tujuannya berganti, dan tempatnya di bingkai
+    /// lalu.
+    from: Option<Rect>,
+    at: Option<Rect>,
+}
+
+impl Highlight {
+    /// Memindahkan sorotannya ke `active` dan menggambarnya di `slot`, di bawah
+    /// ikon dan namanya. Kalau tidak ada tujuan yang sedang dibuka, misalnya di
+    /// halaman tonton, sorotannya memudar di tempat terakhirnya.
+    fn show(&mut self, ui: &Ui, slot: ShapeIdx, column: Rect, active: Option<(Id, Rect)>) {
+        let ctx = ui.ctx();
+        let shown = gerak::toward(ctx, Id::unique("sorotan-sisi"), active.is_some(), gerak::SHIFT);
+        if let Some((item, target)) = active {
+            let since = match self.item {
+                Some((current, since)) if current == item => since,
+                _ => {
+                    self.from = self.at;
+                    let now = gerak::now(ctx);
+                    self.item = Some((item, now));
+                    now
+                }
+            };
+            let t = gerak::progress(ctx, since, f64::from(gerak::SHIFT));
+            self.at = Some(self.from.map_or(target, |from| from.lerp_towards(&target, t)));
+        } else {
+            self.item = None;
+        }
+        let Some(at) = self.at else { return };
+        if shown <= 0.0 {
+            // Berikutnya langsung muncul di tujuannya.
+            self.at = None;
+            return;
+        }
+        let rect = Rect::from_x_y_ranges(column.x_range(), at.y_range());
+        let mark = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 20.0));
+        let pink = |opacity: f32| theme::PINK.gamma_multiply(opacity * shown);
+        let shapes = vec![Shape::rect_filled(rect, 12, pink(0.2)), Shape::rect_filled(mark, 1.5, pink(1.0))];
+        ui.painter().set(slot, Shape::Vec(shapes));
+    }
+}
+
 /// Daftar saran di bawah kolom cari.
 #[derive(Default)]
 struct Suggest {
+    /// Kapan daftarnya mulai tampil.
+    since: Option<f64>,
     /// Baris yang dipilih dengan tombol panah.
     chosen: Option<usize>,
     /// Letak daftarnya di bingkai lalu, supaya klik padanya tidak dianggap
@@ -393,6 +446,14 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     let window = ui.max_rect();
     let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
     shortcuts(ui, state, content, &mut actions);
+    // Halaman yang baru dibuka, atau yang isinya baru datang, memudar masuk
+    // sambil naik sedikit.
+    let ready = match content.route {
+        Route::Channel(_) => content.channel.is_some_and(|channel| !channel.page.is_loading()),
+        Route::Playlist(_) => content.playlist.is_some_and(|playlist| !playlist.page.is_loading()),
+        _ => true,
+    };
+    let shown = gerak::arrival(ui.ctx(), Id::unique("halaman"), (content.route, ready));
 
     if content.fullscreen && content.watching.is_some() {
         let mut cx = Cx::new(images, content, &mut actions);
@@ -420,7 +481,7 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         .show_separator_line(false)
         .exact_size(if rail { RAIL_WIDTH } else { SIDE_WIDTH })
         .frame(Frame::new().fill(theme::BG).inner_margin(margin))
-        .show(ui, |ui| sidebar(ui, images, content, rail, &mut actions));
+        .show(ui, |ui| sidebar(ui, &mut state.highlight, images, content, rail, &mut actions));
 
     let margin = Margin { left: 0, right: SHEET_MARGIN, top: 0, bottom: SHEET_MARGIN };
     let sheet = egui::CentralPanel::default()
@@ -428,12 +489,17 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         .show(ui, |ui| {
             let sheet = ui.max_rect();
             ui.painter().rect_filled(sheet, SHEET_RADIUS, theme::PANEL);
-            let mut page = ui.new_child(UiBuilder::new().max_rect(sheet).layout(Layout::top_down(Align::Min)));
+            let rising = sheet.translate(vec2(0.0, 14.0 * (1.0 - shown)));
+            let mut page = ui.new_child(UiBuilder::new().max_rect(rising).layout(Layout::top_down(Align::Min)));
             page.set_clip_rect(sheet);
+            page.multiply_opacity(shown);
             state.deck.on_page = false;
             state.deck.can_widen = false;
             let mut cx = Cx::new(images, content, &mut actions);
             pages::show(&mut page, state, &mut cx, content);
+            if let Some(launch) = cx.launch.take() {
+                state.deck.launched(page.ctx(), launch);
+            }
             // Gambar yang digambar sampai ke tepi ikut membulat di sudutnya.
             paint::round_off(ui.painter(), sheet, SHEET_RADIUS, theme::BG);
             sheet
@@ -590,11 +656,12 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, content: &Conten
         state.suggest.dismissed |= escape;
     }
 
-    if focused {
-        paint::glow(ui.painter(), rect, 20, theme::PINK.gamma_multiply(0.45), 18);
+    let warm = gerak::toward(ui.ctx(), id.with("dipakai"), focused, gerak::SHIFT);
+    if warm > 0.0 {
+        paint::glow(ui.painter(), rect, 20, theme::PINK.gamma_multiply(0.45 * warm), 18);
     }
     let mut area = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-    let fill = if focused { theme::SURFACE_HIGH } else { theme::SURFACE };
+    let fill = theme::mix(theme::SURFACE, theme::SURFACE_HIGH, warm);
     let frame =
         Frame::new().fill(fill).corner_radius(20).inner_margin(Margin { left: 44, right: 40, top: 10, bottom: 10 });
     let field = area.add(
@@ -605,11 +672,12 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut ViewState, content: &Conten
             .frame(frame),
     );
     let painter = ui.painter();
-    if focused {
-        painter.rect_stroke(field.rect, 20, Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.8)), StrokeKind::Inside);
+    if warm > 0.0 {
+        let edge = Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.8 * warm));
+        painter.rect_stroke(field.rect, 20, edge, StrokeKind::Inside);
     }
     let glass = Rect::from_center_size(pos2(field.rect.left() + 24.0, field.rect.center().y), Vec2::splat(16.0));
-    widgets::paint_icon(painter, glass, Icon::Search, if focused { theme::TEXT } else { theme::MUTED });
+    widgets::paint_icon(painter, glass, Icon::Search, theme::mix(theme::MUTED, theme::TEXT, warm));
 
     let mut changed = field.changed();
     if !state.query.is_empty() {
@@ -667,15 +735,20 @@ fn suggestions(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, action
     let offers = offered(state, content);
     if offers.is_empty() || state.suggest.dismissed || !(focused || pressed_here) {
         state.suggest.area = None;
+        state.suggest.since = None;
         return;
     }
     let recent = state.query.trim().is_empty();
     let Some(field) = state.search_rect else { return };
+    let since = *state.suggest.since.get_or_insert_with(|| gerak::now(ui.ctx()));
+    let opened = gerak::progress(ui.ctx(), since, f64::from(gerak::SHIFT));
     let mut picked = None;
     let shown = Area::new(id.with("saran"))
         .order(Order::Foreground)
-        .fixed_pos(pos2(field.left(), field.bottom() + 8.0))
+        .fixed_pos(pos2(field.left(), field.bottom() + 8.0 - 6.0 * (1.0 - opened)))
+        .fade_in(false)
         .show(ui.ctx(), |ui| {
+            ui.multiply_opacity(opened);
             menu_frame().show(ui, |ui| {
                 ui.set_width(field.width() - 12.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -735,12 +808,25 @@ pub fn menu_frame() -> Frame {
 
 /// Sisi kiri: tempat tujuan, topik, dan kanal langganan. `rail` hanya
 /// menampilkan ikonnya.
-fn sidebar(ui: &mut Ui, images: &mut Images, content: &Content<'_>, rail: bool, actions: &mut Vec<Action>) {
+fn sidebar(
+    ui: &mut Ui,
+    highlight: &mut Highlight,
+    images: &mut Images,
+    content: &Content<'_>,
+    rail: bool,
+    actions: &mut Vec<Action>,
+) {
     const ROW: f32 = 42.0;
     ui.spacing_mut().item_spacing.y = 4.0;
     let whole = ui.max_rect();
+    let slot = ui.painter().add(Shape::Noop);
+    let mut active: Option<(Id, Rect)> = None;
     let mut go = |ui: &mut Ui, icon: Icon, label: &str, route: Route| {
-        let response = widgets::nav_item(ui, icon, label, *content.route == route, rail);
+        let current = *content.route == route;
+        let response = widgets::nav_item(ui, icon, label, current, rail);
+        if current {
+            active = Some((Id::unique(label), response.rect));
+        }
         if response.clicked() {
             actions.push(Action::Go(route));
         }
@@ -769,7 +855,7 @@ fn sidebar(ui: &mut Ui, images: &mut Images, content: &Content<'_>, rail: bool, 
     let room = bottom.top() - ui.cursor().top() - if rail { 24.0 } else { 52.0 };
     let rows = (room / (CHANNEL + 2.0)).floor().max(0.0) as usize;
     if content.library.channels.is_empty() || rows == 0 {
-        return;
+        return highlight.show(ui, slot, whole, active);
     }
     ui.add_space(12.0);
     if !rail {
@@ -783,19 +869,21 @@ fn sidebar(ui: &mut Ui, images: &mut Images, content: &Content<'_>, rail: bool, 
     ui.spacing_mut().item_spacing.y = 2.0;
     for channel in content.library.channels.iter().take(rows) {
         let route = Route::Channel(channel.id.clone());
-        let active = *content.route == route;
+        let current = *content.route == route;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), CHANNEL), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &channel.name));
-        let lit = response.hovered() || response.has_focus();
-        if active || lit {
-            ui.painter().rect_filled(rect, 12, Color32::from_white_alpha(if active { 18 } else { 12 }));
+        if current {
+            active = Some((Id::unique(&channel.id), rect));
+        } else {
+            let lit = widgets::lit(ui, &response);
+            ui.painter().rect_filled(rect, 12, Color32::from_white_alpha((12.0 * lit) as u8));
         }
         let center = if rail { rect.center().x } else { rect.left() + 25.0 };
         let photo = Rect::from_center_size(pos2(center, rect.center().y), Vec2::splat(26.0));
         widgets::avatar(ui, images, photo, channel.avatar.as_deref(), &channel.name);
         if !rail {
             let name = Rect::from_min_max(pos2(photo.right() + 12.0, rect.top()), rect.max - vec2(8.0, 0.0));
-            let color = if active { theme::WHITE } else { theme::TEXT };
+            let color = if current { theme::WHITE } else { theme::TEXT };
             parts::text_in(ui, name, Align::Min, RichText::new(&channel.name).font(theme::regular(14.0)).color(color));
         }
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
@@ -804,6 +892,7 @@ fn sidebar(ui: &mut Ui, images: &mut Images, content: &Content<'_>, rail: bool, 
             actions.push(Action::Go(route));
         }
     }
+    highlight.show(ui, slot, whole, active);
 }
 
 /// Pemberitahuan singkat di bawah jendela, misalnya "Tautan disalin".
@@ -815,6 +904,7 @@ fn toast(ui: &Ui, state: &mut ViewState, window: Rect) {
         return;
     }
     let opacity = ((age / 0.14).min((TOAST - age) / 0.25)).clamp(0.0, 1.0) as f32;
+    let opacity = if gerak::enabled() { opacity } else { 1.0 };
     if opacity < 1.0 {
         ui.ctx().request_repaint();
     } else {

@@ -13,6 +13,7 @@ use eframe::egui::{
     layers::ShapeIdx, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
 
+use crate::gerak;
 use crate::images::Images;
 use crate::paint::{self, Side};
 use crate::player::State;
@@ -31,6 +32,25 @@ pub struct Cx<'a> {
     /// Video itu sedang berjalan, bukan dijeda.
     pub moving: bool,
     pub actions: &'a mut Vec<Action>,
+    /// Gambar yang baru saja diklik untuk membuka videonya.
+    pub launch: Option<Launch>,
+}
+
+/// Gambar sebuah video yang diklik. Dari tempatnya gambar itu berpindah ke
+/// halaman tonton.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub rect: Rect,
+    pub radius: u8,
+    /// Alamat gambarnya, yang sudah dimuat karena sedang tampil.
+    pub url: String,
+}
+
+impl Launch {
+    /// Ukuran gambar yang diminta kartunya.
+    pub fn points(&self) -> f32 {
+        widgets::picture_points(self.rect.size())
+    }
 }
 
 impl<'a> Cx<'a> {
@@ -41,8 +61,26 @@ impl<'a> Cx<'a> {
             watching: content.watching.map(|watching| watching.video.id.as_str()),
             moving: content.player.state == State::Playing,
             actions,
+            launch: None,
         }
     }
+
+    /// Membuka `video` dari kartunya, yang gambarnya ada di `picture`.
+    pub fn open(&mut self, video: &Video, picture: Rect, radius: f32, url: String) {
+        self.launch = Some(Launch { rect: picture, radius: radius as u8, url });
+        self.actions.push(Action::Watch { video: video.clone(), from: None });
+    }
+}
+
+/// Isi yang sedang memudar masuk sambil naik `rise` titik. `shown` dari 0
+/// sampai 1.
+pub fn arriving<R>(ui: &mut Ui, shown: f32, rise: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let area = ui.available_rect_before_wrap().translate(vec2(0.0, rise * (1.0 - shown)));
+    let contents = |ui: &mut Ui| {
+        ui.multiply_opacity(shown);
+        add_contents(ui)
+    };
+    ui.scope_builder(UiBuilder::new().max_rect(area), contents).inner
 }
 
 /// Jarak dari tepi latar kartu ke isinya. Judul bagian dimasukkan sejauh ini
@@ -273,7 +311,7 @@ fn with_menu(
 /// kliknya mengenai tombol itu.
 fn video_picture(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, video: &Video, id: Id, lit: f32, radius: f32) -> bool {
     let url = widgets::thumbnail(ui, video, rect.width());
-    widgets::picture(ui, cx.images, rect, Some(&url), radius);
+    widgets::zoomed_picture(ui, cx.images, rect, Some(&url), radius, lit);
     let playing = cx.watching == Some(video.id.as_str());
     if playing {
         let painter = ui.painter();
@@ -349,7 +387,7 @@ fn close_backdrop(ui: &Ui, slot: ShapeIdx, card: Rect, lines: &Ui, lit: f32) {
 /// Seberapa terang sebuah kartu, 0 sampai 1, mengikuti penunjuk.
 fn light(ui: &Ui, response: &Response) -> f32 {
     let hovered = response.contains_pointer() || response.has_focus();
-    ui.ctx().animate_bool_with_time(response.id.with("terang"), hovered, 0.15)
+    gerak::toward(ui.ctx(), response.id.with("terang"), hovered, 0.15)
 }
 
 /// Yang ditulis di bawah gambar sebuah kartu.
@@ -411,7 +449,7 @@ pub fn video_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, width: f32, credi
     taken |= with_menu(ui, cx, &response, (dots, ButtonLook::Clear), lit > 0.01, video);
 
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !taken {
-        cx.actions.push(Action::Watch { video: video.clone(), from: None });
+        cx.open(video, picture, widgets::PICTURE_RADIUS, url);
     }
 }
 
@@ -514,6 +552,8 @@ pub fn video_line(
     taken |= with_menu(ui, cx, &response, (dots, ButtonLook::Clear), lit > 0.01, video);
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if response.clicked() && !taken {
+        let url = widgets::thumbnail(ui, video, picture.width());
+        cx.launch = Some(Launch { rect: picture, radius: radius as u8, url });
         cx.actions.push(on_click());
     }
     response
@@ -768,7 +808,7 @@ fn ranked_card(ui: &mut Ui, cx: &mut Cx<'_>, number: usize, video: &Video, width
     close_backdrop(ui, slot, rect, &lines, lit);
     taken |= with_menu(ui, cx, &response, (dots, ButtonLook::Clear), lit > 0.01, video);
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !taken {
-        cx.actions.push(Action::Watch { video: video.clone(), from: None });
+        cx.open(video, picture, widgets::PICTURE_RADIUS, url);
     }
 }
 
@@ -849,7 +889,7 @@ fn big_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, size: Vec2) {
     let url = widgets::thumbnail(ui, video, rect.width());
     let color = cx.images.color(&url).unwrap_or(theme::PINK);
     paint::glow(ui.painter(), rect, RADIUS, color.gamma_multiply(0.15 + 0.3 * lit), 30);
-    widgets::picture(ui, cx.images, rect, Some(&url), f32::from(RADIUS));
+    widgets::zoomed_picture(ui, cx.images, rect, Some(&url), f32::from(RADIUS), lit);
     let lower = Rect::from_min_max(pos2(rect.left(), rect.top() + rect.height() * 0.32), rect.max);
     let corners = CornerRadius { nw: 0, ne: 0, sw: RADIUS, se: RADIUS };
     paint::fade(ui.painter(), lower, corners, Color32::from_black_alpha(225), Side::Bottom);
@@ -874,7 +914,7 @@ fn big_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, size: Vec2) {
     }
     let taken = with_menu(ui, cx, &response, (dots, ButtonLook::Over), lit > 0.01, video);
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !taken {
-        cx.actions.push(Action::Watch { video: video.clone(), from: None });
+        cx.open(video, rect, f32::from(RADIUS), url);
     }
 }
 
@@ -921,7 +961,7 @@ fn short_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, width: f32) {
         let color = cx.images.color(&url).unwrap_or(theme::PINK);
         paint::glow(ui.painter(), picture, RADIUS, color.gamma_multiply(0.5 * lit), 26);
     }
-    widgets::picture(ui, cx.images, picture, Some(&url), f32::from(RADIUS));
+    widgets::zoomed_picture(ui, cx.images, picture, Some(&url), f32::from(RADIUS), lit);
     let lower = Rect::from_min_max(pos2(picture.left(), picture.top() + picture.height() * 0.5), picture.max);
     let corners = CornerRadius { nw: 0, ne: 0, sw: RADIUS, se: RADIUS };
     paint::fade(ui.painter(), lower, corners, Color32::from_black_alpha(220), Side::Bottom);
@@ -945,8 +985,9 @@ fn short_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, width: f32) {
 const STACK: f32 = 12.0;
 
 /// Gambar playlist yang tampak bertumpuk, dengan jumlah isinya di pojok.
-/// `rect` termasuk lembar-lembar yang mengintip di atasnya.
-fn playlist_picture(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, playlist: &Playlist, radius: f32) {
+/// `rect` termasuk lembar-lembar yang mengintip di atasnya. `lit` 1 selama
+/// kartunya ditunjuk.
+fn playlist_picture(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, playlist: &Playlist, radius: f32, lit: f32) {
     let picture = Rect::from_min_max(pos2(rect.left(), rect.top() + STACK), rect.max);
     let color = playlist.thumbnail.as_deref().and_then(|url| cx.images.color(url)).unwrap_or(theme::FAINT);
     for (inset, lift, strength) in [(26.0, 0.0, 0.28), (12.0, 6.0, 0.5)] {
@@ -958,7 +999,7 @@ fn playlist_picture(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, playlist: &Playlist, r
     }
     // Celah tipis yang memisahkan gambar dari lembar di belakangnya.
     ui.painter().rect_filled(picture.expand(2.0), radius + 2.0, theme::PANEL);
-    widgets::picture(ui, cx.images, picture, playlist.thumbnail.as_deref(), radius);
+    widgets::zoomed_picture(ui, cx.images, picture, playlist.thumbnail.as_deref(), radius, lit);
     if let Some(size) = &playlist.size {
         widgets::tag(ui.painter(), picture.right_bottom() - vec2(8.0, 8.0), size, Color32::from_black_alpha(200));
     }
@@ -1015,7 +1056,7 @@ fn playlist_card(ui: &mut Ui, cx: &mut Cx<'_>, playlist: &Playlist, width: f32) 
     if lit > 0.01 {
         ui.painter().rect_filled(rect, 18, Color32::from_white_alpha((16.0 * lit) as u8));
     }
-    playlist_picture(ui, cx, picture, playlist, widgets::PICTURE_RADIUS);
+    playlist_picture(ui, cx, picture, playlist, widgets::PICTURE_RADIUS, lit);
     let mut taken = false;
     if lit > 0.01 {
         let center = pos2(picture.center().x, picture.center().y + STACK / 2.0);
@@ -1052,7 +1093,7 @@ pub fn playlist_line(ui: &mut Ui, cx: &mut Cx<'_>, playlist: &Playlist) {
         ui.painter().rect_filled(rect, 14, Color32::from_white_alpha((16.0 * lit) as u8));
     }
     let picture = Rect::from_min_size(rect.min + Vec2::splat(INSET), size);
-    playlist_picture(ui, cx, picture, playlist, 14.0);
+    playlist_picture(ui, cx, picture, playlist, 14.0, lit);
     let texts = Rect::from_min_max(pos2(picture.right() + 18.0, picture.top() + STACK), rect.max - Vec2::splat(INSET));
     let mut lines = column(ui, texts, Align::Min);
     lines.spacing_mut().item_spacing.y = 5.0;

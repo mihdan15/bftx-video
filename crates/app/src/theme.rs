@@ -168,6 +168,10 @@ fn style(style: &mut egui::Style) {
     };
     // Teks tidak bisa diblok, supaya klik pada judul sampai ke kartunya.
     style.interaction.selectable_labels = false;
+    if !crate::gerak::enabled() {
+        style.animation_time = 0.0;
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    }
 
     style.visuals = Visuals::dark();
     let visuals = &mut style.visuals;

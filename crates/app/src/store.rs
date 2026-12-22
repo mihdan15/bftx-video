@@ -61,6 +61,9 @@ pub struct Settings {
     pub rate: f64,
     /// Video selebar jendela di halaman tonton.
     pub wide: bool,
+    /// Letak video kecil di lembar isi: dari kiri ke kanan dan dari atas ke
+    /// bawah, masing-masing 0 sampai 1.
+    pub mini: [f32; 2],
     /// Video yang ditonton dicatat di riwayat.
     pub keep_history: bool,
     /// Kecepatan unduh yang terakhir terukur, dalam bit per detik. Dipakai
@@ -84,6 +87,7 @@ impl Default for Settings {
             caption_language: None,
             rate: 1.0,
             wide: false,
+            mini: [1.0, 1.0],
             keep_history: true,
             speed: 0,
             start_menu: None,
@@ -510,7 +514,14 @@ mod tests {
         assert_eq!(store.load_settings(), Settings::default());
         assert_eq!(store.load_library(), Library::default());
 
-        let settings = Settings { volume: 0.25, quality: Some(720), rate: 1.5, wide: true, ..Settings::default() };
+        let settings = Settings {
+            volume: 0.25,
+            quality: Some(720),
+            rate: 1.5,
+            wide: true,
+            mini: [0.0, 0.25],
+            ..Settings::default()
+        };
         let mut library = Library::default();
         library.watched(&video("a"), 30, 600, 1);
         library.toggle_later(&video("b"));

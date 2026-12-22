@@ -11,7 +11,7 @@ Versi 0.1.0, 22 Desember 2026.
 - Pencarian video, kanal, dan playlist dengan saran, riwayat cari, dan saringan. Tautan YouTube yang ditempel di kolom cari langsung dibuka.
 - Halaman tonton dengan bab, pratinjau di batang posisi, subtitle, keterangan, komentar, dan video terkait. Kualitasnya sampai 1080p, dipilih otomatis atau dikunci, dan kecepatan putarnya bisa diubah.
 - Antrean, playlist yang bisa diputar berurutan atau diacak, dan video berikutnya yang terputar sendiri.
-- Video mengecil ke pojok saat halaman lain dibuka, dan tetap jalan saat jendela dikecilkan ke bilah tugas.
+- Video mengecil ke pojok saat halaman lain dibuka, bisa digeser ke mana saja di dalam jendela, dan tetap jalan saat jendela dikecilkan ke bilah tugas.
 - Langganan, Tonton nanti, video disukai, playlist tersimpan, dan riwayat disimpan di komputer. Video dilanjutkan dari posisi terakhirnya.
 - Tombol media di papan ketik, kontrol media Windows, dan pintasan papan ketik seperti di situs YouTube. Daftar pintasannya ada di Pengaturan.
 

@@ -19,6 +19,10 @@
 //!   `tombol:<nama>`, `ketik:<tulisan>`
 //! - `layarpenuh` dan `layarpenuh:mati`, yang hanya mengubah isi jendela
 //! - `kecilkan` dan `kecilkan:mati`, seperti tombol kecilkan jendela
+//! - `kecil` untuk mengecilkan video ke pojok, lalu `geser:<x>,<y>` untuk
+//!   menggesernya sejauh itu dengan tetikus
+//! - `jejak` lalu `jejak:mati`, untuk menulis semulus apa gambar videonya
+//!   berpindah di antaranya
 //! - `ukuran:<lebar>x<tinggi>`, `tunggu:<detik>`, `ukur:<detik>`, dan
 //!   `keadaan` untuk menulis keadaan video, subtitle, dan antrean
 //! - `potret:<nama>`
@@ -37,7 +41,8 @@ use bftx_video_app::{App, NAME};
 use bftx_video_core::model::{ChannelTab, Topic, Video};
 use bftx_video_core::youtube;
 use eframe::egui::{
-    self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, pos2, vec2,
+    self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2, pos2,
+    vec2,
 };
 
 /// Setelah sebuah langkah, tunggu sampai isinya selesai dimuat, paling cepat
@@ -46,6 +51,10 @@ const AT_LEAST: Duration = Duration::from_millis(700);
 const AT_MOST: Duration = Duration::from_secs(9);
 /// Batas waktu seluruh pemeriksaan.
 const LIMIT: Duration = Duration::from_secs(150);
+/// Lama penunjuk bergerak saat menggeser video kecil, lalu diam sebelum
+/// dilepas.
+const DRAG: f32 = 0.6;
+const HOLD: f32 = 0.2;
 
 const TABS: [ChannelTab; 5] =
     [ChannelTab::Home, ChannelTab::Videos, ChannelTab::Shorts, ChannelTab::Live, ChannelTab::Playlists];
@@ -61,6 +70,8 @@ enum Step {
     Write(String),
     Size(f32, f32),
     Minimize(bool),
+    Drag(Vec2),
+    Trace(bool),
     Wait(f32),
     Measure(f32),
     Report,
@@ -104,6 +115,8 @@ fn parse(word: &str) -> Result<Step, String> {
         "layarpenuh" => Step::Do(Box::new(Action::SetFullscreen(value != "mati"))),
         "lebar" => Step::Do(Box::new(Action::SetWide(value != "mati"))),
         "kecil" => Step::Do(Box::new(Action::Shrink)),
+        "geser" => Step::Drag(place()?.to_vec2()),
+        "jejak" => Step::Trace(value != "mati"),
         "kembali" => Step::Do(Box::new(Action::Back)),
         "kualitas" => Step::Do(Box::new(Action::SetQuality(value.parse().ok()))),
         "subtitle" => Step::Do(Box::new(Action::ToggleCaptions)),
@@ -145,6 +158,59 @@ struct Probe {
     counted: Option<(Instant, u32, f64, f64)>,
     /// Alasan tiap bingkai digambar selama pengukuran, dan berapa kali.
     causes: BTreeMap<String, u32>,
+    /// Dari mana ke mana video kecilnya sedang digeser.
+    drag: Option<(Pos2, Pos2)>,
+    /// Letak gambar video di tiap bingkai, kalau sedang dicatat.
+    trace: Option<Vec<Mark>>,
+    /// Lama pekerjaan aplikasi di bingkai ini.
+    logic: Duration,
+}
+
+/// Letak gambar video dan penunjuk di sebuah bingkai, dan lama aplikasinya
+/// menyiapkan bingkai itu: pekerjaannya lalu gambarnya.
+struct Mark {
+    at: Instant,
+    logic: Duration,
+    ui: Duration,
+    rect: Option<Rect>,
+    pointer: Option<Pos2>,
+    held: bool,
+}
+
+/// Menulis semulus apa gambarnya berpindah selama dicatat.
+fn describe(marks: &[Mark]) {
+    let moved = |pair: &&[Mark]| pair[0].rect != pair[1].rect;
+    let steps: Vec<&[Mark]> = marks.windows(2).filter(moved).collect();
+    let mut gaps: Vec<f64> = steps.iter().map(|pair| (pair[1].at - pair[0].at).as_secs_f64() * 1000.0).collect();
+    gaps.sort_by(f64::total_cmp);
+    let jumps = steps.iter().filter_map(|pair| Some((pair[1].rect?.center() - pair[0].rect?.center()).length()));
+    println!(
+        "  jejak: {} bingkai, gambarnya bergerak di {} bingkai selama {:.0} ms, jarak antar bingkai {:.1} ms, paling lama {:.1} ms, langkah terjauh {:.0} titik",
+        marks.len(),
+        gaps.len(),
+        gaps.iter().sum::<f64>(),
+        gaps.get(gaps.len() / 2).copied().unwrap_or_default(),
+        gaps.last().copied().unwrap_or_default(),
+        jumps.fold(0.0, f32::max),
+    );
+    let slowest = steps.iter().max_by_key(|pair| pair[1].at - pair[0].at);
+    if let Some([before, after]) = slowest {
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        println!(
+            "  bingkai terlama: pekerjaan {:.1} ms, isi jendela {:.1} ms, sebelumnya {:.1} dan {:.1} ms",
+            ms(after.logic),
+            ms(after.ui),
+            ms(before.logic),
+            ms(before.ui),
+        );
+    }
+    // Selisih antara gambar dan penunjuk harus tetap selama digeser.
+    let grips: Vec<Vec2> =
+        marks.iter().filter(|mark| mark.held).filter_map(|mark| Some(mark.pointer? - mark.rect?.min)).collect();
+    if let Some(first) = grips.first() {
+        let late = grips.iter().map(|grip| (*grip - *first).length()).fold(0.0, f32::max);
+        println!("  digeser {} bingkai, paling jauh {late:.1} titik dari penunjuknya", grips.len());
+    }
 }
 
 /// RAM aplikasi dalam MB: yang dipakai sendiri dan yang terlihat di Pengelola
@@ -257,6 +323,15 @@ impl Probe {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(*width, *height)));
             }
             Step::Minimize(on) => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(*on)),
+            Step::Drag(by) => {
+                let Some(from) = self.app.picture_rect().map(|rect| rect.center()) else { return };
+                self.pointer = from;
+                self.drag = Some((from, from + *by));
+                self.events.push(Event::PointerMoved(from));
+                self.events.push(click(from, PointerButton::Primary, true));
+            }
+            Step::Trace(true) => self.trace = Some(Vec::new()),
+            Step::Trace(false) => describe(&self.trace.take().unwrap_or_default()),
             Step::Wait(_) => {}
             Step::Report => self.report(),
             Step::Measure(_) => {
@@ -280,6 +355,7 @@ impl Probe {
         let (snapshot, queue) = (self.app.snapshot(), self.app.queue());
         println!("  {:?} di detik {:.1} dari {:.1}", snapshot.state, snapshot.position, snapshot.length);
         println!("  antrean: {} video, sekarang nomor {}", queue.videos.len(), queue.index + 1);
+        println!("  gambar di {:?}, video kecil di {:?}", self.app.picture_rect(), self.app.settings().mini);
         let Some(watching) = self.app.watching() else { return };
         println!("  video: {} ({})", watching.video.title, watching.video.id);
         let names: Vec<_> = watching.tracks.iter().map(|track| track.name.as_str()).collect();
@@ -300,7 +376,27 @@ impl Probe {
         let waited = self.since.elapsed();
         match step {
             Step::Wait(seconds) => waited.as_secs_f32() >= *seconds,
-            Step::Report => true,
+            Step::Report | Step::Trace(_) => true,
+            Step::Drag(_) => {
+                let Some((from, to)) = self.drag else { return true };
+                let share = waited.as_secs_f32() / DRAG;
+                let at = from.lerp(to, share.min(1.0));
+                if at != self.pointer {
+                    self.pointer = at;
+                    self.events.push(Event::PointerMoved(at));
+                }
+                if waited.as_secs_f32() < DRAG + HOLD {
+                    return false;
+                }
+                self.drag = None;
+                self.events.push(Event::PointerButton {
+                    pos: to,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                });
+                true
+            }
             Step::Measure(seconds) => {
                 if waited.as_secs_f32() < *seconds {
                     return false;
@@ -363,7 +459,9 @@ impl eframe::App for Probe {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let started = Instant::now();
         eframe::App::logic(&mut self.app, ctx, frame);
+        self.logic = started.elapsed();
         // Tidak boleh terlihat di monitor pengguna.
         let place = ctx.input(|input| input.viewport().outer_rect);
         let trouble = if place.is_some_and(|place| place.right() > -1000.0) {
@@ -407,7 +505,9 @@ impl eframe::App for Probe {
                 }
             }
         }
-        if !matches!(self.now, Some(Step::Measure(_))) {
+        if self.drag.is_some() {
+            ctx.request_repaint();
+        } else if !matches!(self.now, Some(Step::Measure(_))) {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
     }
@@ -420,7 +520,14 @@ impl eframe::App for Probe {
                 *self.causes.entry(format!("{file}:{} {}", cause.line, cause.reason)).or_default() += 1;
             }
         }
+        let started = Instant::now();
         eframe::App::ui(&mut self.app, ui, frame);
+        let spent = started.elapsed();
+        if let Some(trace) = &mut self.trace {
+            let (pointer, held) = ui.input(|input| (input.pointer.latest_pos(), input.pointer.is_decidedly_dragging()));
+            let rect = self.app.picture_rect();
+            trace.push(Mark { at: Instant::now(), logic: self.logic, ui: spent, rect, pointer, held });
+        }
     }
 }
 
@@ -475,6 +582,9 @@ fn main() -> ExitCode {
                 frames: 0,
                 counted: None,
                 causes: BTreeMap::new(),
+                drag: None,
+                trace: None,
+                logic: Duration::ZERO,
             }))
         }),
     );

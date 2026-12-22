@@ -34,7 +34,7 @@ use eframe::egui::{
     self, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, TextureHandle,
     TextureOptions, Vec2, pos2, vec2,
 };
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, HarnessBuilder};
 
 const WINDOW: Vec2 = vec2(1240.0, 800.0);
@@ -1041,6 +1041,269 @@ fn a_small_player_follows_to_other_pages() {
     assert!(!has_button(&harness, "Tutup video") && !has_button(&harness, "Sembunyikan video kecil"));
 }
 
+/// Beranda dengan video kecil di atasnya.
+fn in_the_corner() -> Setup {
+    Setup { home: bahan::home(), topics: bahan::topics(), route: Route::Home, ..on_watch_page() }
+}
+
+/// Adegan yang berjalan 60 bingkai sedetik, untuk melihat tengah animasinya.
+fn in_motion(setup: Setup, size: Vec2) -> Harness<'static, Scene> {
+    let mut harness = build(builder(size).with_step_dt(1.0 / 60.0), setup);
+    harness.run_steps(40);
+    harness
+}
+
+/// Kartu video kecilnya.
+fn small_player(harness: &Harness<'_, Scene>) -> Rect {
+    harness.get_by_role_and_label(Role::Button, &format!("Kembali ke {}", watching().video.title)).rect()
+}
+
+/// Menekan di `from` lalu bergerak ke `to` dalam `steps` bingkai, tanpa
+/// melepasnya. Kartunya harus selalu tepat di bawah penunjuk, kecuali
+/// tertahan tepi lembar isi.
+fn drag_small_player(harness: &mut Harness<'_, Scene>, from: Pos2, to: Pos2, steps: usize) {
+    let grip = from - small_player(harness).min;
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.step();
+    for step in 1..=steps {
+        let at = from.lerp(to, step as f32 / steps as f32);
+        harness.hover_at(at);
+        harness.step();
+        let card = small_player(harness);
+        let sheet = sheet(harness);
+        assert!(sheet.expand(0.5).contains_rect(card), "{card:?} keluar dari {sheet:?}");
+        // Geseran baru dianggap geseran setelah 6 titik.
+        if (at - from).length() > 8.0 {
+            let expected = at - grip;
+            let inside = Rect::from_min_max(sheet.min, sheet.max - card.size()).shrink(18.0);
+            let expected = inside.clamp(expected);
+            // Letaknya dibulatkan ke piksel utuh.
+            assert!((card.min - expected).abs().max_elem() < 0.51, "{:?} seharusnya {expected:?}", card.min);
+        }
+    }
+}
+
+/// Lembar isi: seluruh jendela di bawah bilah atas dan di kanan sisi kiri,
+/// dengan tepi tipis.
+fn sheet(harness: &Harness<'_, Scene>) -> Rect {
+    let window = harness.ctx.content_rect();
+    let side = harness.get_by_role_and_label(Role::Button, "Beranda").rect();
+    // Sisi kirinya 232 titik, atau 68 kalau diringkas menjadi ikon saja.
+    let left = if side.width() > 100.0 { 232.0 } else { 68.0 };
+    Rect::from_min_max(pos2(left, 56.0), window.max - Vec2::splat(8.0))
+}
+
+/// Melepas video kecil di `at` dan menjalankan permintaannya seperti
+/// aplikasinya. Mengembalikan tempat yang disimpan.
+fn drop_small_player(harness: &mut Harness<'_, Scene>, at: Pos2) -> [f32; 2] {
+    harness.drop_at(at);
+    // Permintaannya dijalankan setelah bingkai saat dilepas, sebelum bingkai
+    // berikutnya.
+    harness.step();
+    let actions = taken(harness);
+    let [Action::PlaceMini(place)] = actions.as_slice() else { panic!("{actions:?}") };
+    harness.state_mut().setup.settings.mini = *place;
+    *place
+}
+
+#[test]
+fn the_small_player_can_be_dragged_anywhere() {
+    let mut harness = in_motion(in_the_corner(), WINDOW);
+    let first = small_player(&harness);
+    let sheet = sheet(&harness);
+    assert!((sheet.max - first.max - Vec2::splat(18.0)).length() < 0.6, "awalnya di pojok kanan bawah: {first:?}");
+
+    // Dipegang di gambarnya, digeser ke tengah, ditahan, lalu dilepas.
+    let grab = first.min + vec2(120.0, 90.0);
+    let to = grab + vec2(-300.0, -200.0);
+    drag_small_player(&mut harness, grab, to, 12);
+    harness.run_steps(10);
+    assert!(taken(&mut harness).is_empty(), "belum dilepas");
+    drop_small_player(&mut harness, to);
+    harness.run_steps(30);
+    let rest = small_player(&harness);
+    assert!((rest.min - (first.min + (to - grab))).length() < 1.0, "{rest:?}");
+    assert!(taken(&mut harness).is_empty(), "sekali geser sekali simpan");
+    assert!(harness.run_ok().is_some(), "setelah diam tidak ada yang meminta bingkai baru");
+
+    // Kliknya tetap membuka videonya, juga di tempat barunya.
+    let picture = rest.center() - vec2(0.0, 40.0);
+    harness.hover_at(picture);
+    harness.drag_at(picture);
+    harness.drop_at(picture);
+    harness.run_ok();
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Watch(watching().video.id))]);
+}
+
+#[test]
+fn the_small_player_sticks_to_edges_and_corners() {
+    let mut harness = in_motion(in_the_corner(), WINDOW);
+    let sheet = sheet(&harness);
+    let first = small_player(&harness);
+    let grab = first.min + vec2(60.0, first.height() - 20.0);
+    // Dilepas 30 titik dari batas kiri dan atas.
+    let to = sheet.min + Vec2::splat(18.0 + 30.0) + (grab - first.min);
+    drag_small_player(&mut harness, grab, to, 20);
+    harness.run_steps(10);
+    assert_eq!(drop_small_player(&mut harness, to), [0.0, 0.0]);
+    harness.step();
+    let gliding = small_player(&harness);
+    harness.run_steps(30);
+    let rest = small_player(&harness);
+    assert!((rest.min - sheet.min - Vec2::splat(18.0)).length() < 0.6, "{rest:?}");
+    assert!(gliding.min.x > rest.min.x + 4.0, "meluncur, tidak melompat: {gliding:?}");
+
+    // Di bagian bawahnya juga bisa dipegang, dan jauh di luar jendela kartunya
+    // tertahan di pojok.
+    let grab = rest.center_bottom() - vec2(80.0, 15.0);
+    let far = pos2(WINDOW.x + 400.0, WINDOW.y + 300.0);
+    drag_small_player(&mut harness, grab, far, 16);
+    harness.run_steps(10);
+    assert_eq!(drop_small_player(&mut harness, far), [1.0, 1.0]);
+}
+
+#[test]
+fn the_small_player_keeps_moving_a_little_when_thrown() {
+    let mut harness = in_motion(in_the_corner(), WINDOW);
+    let sheet = sheet(&harness);
+    let first = small_player(&harness);
+    let grab = first.center();
+    // Dilepas selagi bergerak ke kiri 20 titik per bingkai, 1200 sedetik.
+    let to = grab - vec2(300.0, 0.0);
+    drag_small_player(&mut harness, grab, to, 15);
+    let left_at = small_player(&harness).min.x;
+    let place = drop_small_player(&mut harness, to);
+    harness.run_steps(30);
+    let rest = small_player(&harness);
+    assert!((80.0..160.0).contains(&(left_at - rest.min.x)), "dari {left_at} ke {rest:?}");
+    assert_eq!(place[1], 1.0, "tetap di tepi bawah");
+    assert!(sheet.contains_rect(rest));
+}
+
+#[test]
+fn small_player_buttons_work_and_can_start_a_drag() {
+    let mut harness = in_motion(in_the_corner(), SMALLEST);
+    let close = harness.get_by_role_and_label(Role::Button, "Tutup video").rect().center();
+    let to = close - vec2(200.0, 120.0);
+    drag_small_player(&mut harness, close, to, 10);
+    harness.run_steps(10);
+    drop_small_player(&mut harness, to);
+    harness.run_steps(30);
+    assert!(taken(&mut harness).is_empty(), "menggeser dari tombol tidak menutup videonya");
+    press(&mut harness, "Jeda");
+    press(&mut harness, "Tutup video");
+    assert_eq!(taken(&mut harness), [Action::TogglePause, Action::CloseVideo]);
+}
+
+/// Letak gambar videonya di tiap bingkai selama `steps` bingkai.
+fn follow_picture(harness: &mut Harness<'_, Scene>, steps: usize) -> Vec<Rect> {
+    let mut path = Vec::new();
+    for _ in 0..steps {
+        harness.step();
+        path.push(harness.state().state.deck.picture_rect().expect("videonya digambar"));
+    }
+    path
+}
+
+/// Gambarnya bergerak dari `from` ke `to` tanpa melompat, dan selesai dalam
+/// sepertiga detik.
+fn assert_flies(path: &[Rect], from: Rect, to: Rect) {
+    let whole = (to.center() - from.center()).length();
+    assert!(whole > 60.0, "jaraknya cukup jauh untuk diuji: {whole}");
+    let mut last = from;
+    for (index, rect) in path.iter().enumerate() {
+        let step = (rect.center() - last.center()).length();
+        assert!(step < whole * 0.2, "bingkai {index} melompat {step} dari {whole}: {last:?} ke {rect:?}");
+        let (gone, left) = ((rect.center() - from.center()).length(), (to.center() - rect.center()).length());
+        assert!(gone + left < whole + 1.0, "bingkai {index} tetap di garis lurusnya");
+        last = *rect;
+    }
+    let near = |a: Rect, b: Rect| (a.min - b.min).length() < 0.6 && (a.max - b.max).length() < 0.6;
+    assert!(near(path[20], to), "sudah sampai: {:?} seharusnya {to:?}", path[20]);
+}
+
+#[test]
+fn the_picture_flies_between_the_page_and_the_corner() {
+    let mut harness = in_motion(Setup { route: Route::Home, ..in_the_corner() }, WINDOW);
+    let small = harness.state().state.deck.picture_rect().unwrap();
+    assert_eq!(small.size(), vec2(336.0, 189.0));
+
+    // Ke halaman tonton.
+    let watch = Route::Watch(watching().video.id);
+    harness.state_mut().setup.route = watch.clone();
+    let path = follow_picture(&mut harness, 24);
+    let large = *path.last().unwrap();
+    assert!(large.width() > 700.0, "{large:?}");
+    assert_flies(&path, small, large);
+    assert!(!has_button(&harness, "Tutup video"), "video kecilnya tidak ikut tampil");
+
+    // Dan kembali ke pojok.
+    harness.state_mut().setup.route = Route::Home;
+    let path = follow_picture(&mut harness, 24);
+    assert_flies(&path, large, small);
+    assert!(harness.run_ok().is_some(), "setelah sampai tidak ada yang meminta bingkai baru");
+
+    // Berbalik di tengah jalan melanjutkan dari tempatnya sekarang.
+    harness.state_mut().setup.route = watch;
+    let half = *follow_picture(&mut harness, 9).last().unwrap();
+    assert!(half.width() > small.width() + 60.0 && half.width() < large.width() - 60.0, "{half:?}");
+    harness.state_mut().setup.route = Route::Home;
+    let path = follow_picture(&mut harness, 24);
+    assert_flies(&path, half, small);
+}
+
+#[test]
+fn a_clicked_card_grows_into_the_player() {
+    let setup = Setup { route: Route::Topic(Topic::News), ..at_home() };
+    let mut harness = in_motion(setup, TALL);
+    let video = bahan::more_videos("Kabar")[0].clone();
+    let card = harness.get_by_role_and_label(Role::Button, "Kabar nomor 1, Kanal Kabar, 5:01");
+    let area = card.rect();
+    card.click();
+    harness.step();
+    assert_eq!(taken(&mut harness), [watch(&video)]);
+
+    // Yang dikerjakan aplikasinya saat sebuah video dibuka.
+    let scene = harness.state_mut();
+    scene.state.deck.reset();
+    scene.setup.route = Route::Watch(video.id.clone());
+    scene.setup.watching = Some(Watching::started(video));
+    let path = follow_picture(&mut harness, 24);
+    let first = path[0];
+    assert!(area.expand(24.0).contains(first.center()), "mulai dari kartunya {area:?}: {first:?}");
+    assert!(first.width() < area.width() + 40.0, "{first:?}");
+    let large = *path.last().unwrap();
+    assert!(large.width() > 700.0, "{large:?}");
+    assert_flies(&path, first, large);
+}
+
+#[test]
+fn a_scrolled_video_shrinks_in_place_of_flying() {
+    // Di halamannya sendiri video kecil hanya memudar masuk, karena yang besar
+    // sudah tergulung ke luar layar.
+    let mut harness = in_motion(on_watch_page(), WINDOW);
+    let large = harness.state().state.deck.picture_rect().unwrap();
+    harness.hover_at(large.center());
+    harness.step();
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    };
+    harness.event(wheel);
+    let path = follow_picture(&mut harness, 60);
+    let small = *path.last().unwrap();
+    assert_eq!(small.size(), vec2(336.0, 189.0), "{small:?}");
+    assert!(
+        path.iter().all(|rect| rect.width() > 700.0 || rect.width() == 336.0),
+        "tidak ada ukuran di antaranya: {path:?}"
+    );
+    assert!(has_button(&harness, "Sembunyikan video kecil"));
+}
+
 #[test]
 fn a_finished_video_counts_down_to_the_next() {
     let next = bahan::videos()[1].clone();
@@ -1215,13 +1478,7 @@ fn potret() {
         player: Snapshot { state: State::Ended, position: 1437.0, ..playing() },
         ..on_watch_page()
     };
-    let corner = Setup {
-        library: used_library(),
-        home: bahan::home(),
-        topics: bahan::topics(),
-        route: Route::Home,
-        ..on_watch_page()
-    };
+    let corner = || Setup { library: used_library(), ..in_the_corner() };
 
     let scenes: Vec<(&str, Vec2, Setup)> = vec![
         ("01-beranda", WINDOW, at_home()),
@@ -1256,13 +1513,16 @@ fn potret() {
             setup
         }),
         ("24-layar-penuh", vec2(1536.0, 864.0), captioned(Setup { fullscreen: true, ..on_watch_page() })),
-        ("25-video-kecil", WINDOW, corner),
+        ("25-video-kecil", WINDOW, corner()),
         ("26-terkecil-tonton", SMALLEST, on_watch_page()),
         ("27-terkecil-beranda", SMALLEST, at_home()),
         ("28-besar-beranda", vec2(1900.0, 1000.0), at_home()),
     ];
-    for (name, size, setup) in scenes {
-        let mut harness = build(builder(size).wgpu(), setup);
+    // Misalnya "16,17" untuk menggambar dua saja.
+    let only = std::env::var("BFTX_VIDEO_POTRET_HANYA").unwrap_or_default();
+    let wanted = |name: &str| only.is_empty() || only.split(',').any(|start| name.starts_with(start));
+    for (name, size, setup) in scenes.into_iter().filter(|(name, _, _)| wanted(name)) {
+        let mut harness = build(painted(builder(size)), setup);
         if name.contains("cari") {
             harness.state_mut().state.query = "kereta".to_owned();
         }
@@ -1274,9 +1534,91 @@ fn potret() {
             _ => harness.remove_cursor(),
         }
         harness.run_steps(3);
-        let image = harness.render().expect("bingkai bisa digambar");
-        image.save(folder.join(format!("{name}.png"))).expect("PNG bisa disimpan");
+        save(&mut harness, name);
     }
+}
+
+/// Potret digambar kartu grafis. Penggambar bawaan alat ujinya memakai
+/// prosesor dan jauh lebih lama.
+fn painted(builder: HarnessBuilder<Scene>) -> HarnessBuilder<Scene> {
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+    setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
+    builder.wgpu_setup(eframe::egui_wgpu::WgpuSetup::CreateNew(setup))
+}
+
+/// Seperti `potret`, untuk gambar yang diambil di tengah animasinya.
+#[test]
+#[ignore = "butuh penggambar wgpu dan folder tujuan di BFTX_VIDEO_POTRET"]
+fn potret_gerak() {
+    let corner = || Setup { library: used_library(), ..in_the_corner() };
+    let moving = |setup: Setup| {
+        let mut harness = build(painted(builder(WINDOW).with_step_dt(1.0 / 60.0)), setup);
+        harness.hover_at(pos2(WINDOW.x * 0.55, 200.0));
+        settle(&mut harness);
+        harness.run_steps(20);
+        harness
+    };
+    let mut elsewhere = corner();
+    elsewhere.settings.mini = [0.42, 0.55];
+    let mut harness = moving(elsewhere);
+    let card = small_player(&harness);
+    harness.hover_at(card.left_bottom() + vec2(120.0, -20.0));
+    harness.run_steps(20);
+    save(&mut harness, "29-video-kecil-digeser");
+
+    let mut harness = moving(Setup { route: Route::Watch(watching().video.id), ..corner() });
+    harness.state_mut().setup.route = Route::Home;
+    for name in ["30-berpindah-a", "30-berpindah-b", "30-berpindah-c", "30-berpindah-d"] {
+        harness.run_steps(4);
+        save(&mut harness, name);
+    }
+
+    let mut harness = moving(Setup { library: used_library(), ..at_home() });
+    // Kartu pertama yang terlihat di bawah video besarnya.
+    let videos = bahan::videos();
+    let cards = harness.get_all_by_role(Role::Button).filter(|node| {
+        let rect = node.rect();
+        rect.width() > 200.0 && rect.height() > 160.0 && (460.0..700.0).contains(&rect.top())
+    });
+    let (card, video) = cards
+        .filter_map(|node| {
+            let name = node.accesskit_node().label()?;
+            let video = videos.iter().find(|video| name.starts_with(&video.title))?;
+            Some((node, video.clone()))
+        })
+        .next()
+        .expect("ada kartu di layar");
+    let at = card.rect().min + vec2(150.0, 60.0);
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.step();
+    harness.event(Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.step();
+    let scene = harness.state_mut();
+    scene.state.deck.reset();
+    scene.setup.route = Route::Watch(video.id.clone());
+    scene.setup.watching = Some(Watching::started(video));
+    for name in ["31-dibuka-a", "31-dibuka-b", "31-dibuka-c", "31-dibuka-d"] {
+        harness.run_steps(4);
+        save(&mut harness, name);
+    }
+
+    let mut harness = moving(Setup { route: Route::Topic(Topic::News), can_go_back: true, ..at_home() });
+    harness.state_mut().setup.route = Route::Topic(Topic::Music);
+    harness.run_steps(4);
+    save(&mut harness, "32-halaman-berganti");
+}
+
+fn save(harness: &mut Harness<'_, Scene>, name: &str) {
+    let folder = PathBuf::from(std::env::var("BFTX_VIDEO_POTRET").unwrap());
+    let image = harness.render().expect("bingkai bisa digambar");
+    image.save(folder.join(format!("{name}.png"))).expect("PNG bisa disimpan");
 }
 
 /// Keterangan video tanpa isi tidak menyisakan kotak kosong yang aneh.

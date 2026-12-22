@@ -1,21 +1,22 @@
 //! Halaman tonton: gambar video dengan kendalinya, keterangan, komentar,
-//! antrean, dan video terkait. Juga video kecil di pojok jendela yang tetap
-//! tampil saat halaman lain dibuka.
+//! antrean, dan video terkait. Juga video kecil yang tetap tampil saat halaman
+//! lain dibuka, dan yang bisa digeser ke mana saja di lembar isi.
 
 use bftx_video_core::model::{Chapter, Comment, Comments, Details, Video, clock};
 use bftx_video_core::youtube::{Storyboard, showing};
 use eframe::egui::{
-    self, Align, Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Layout, Margin, Modifiers, Order,
-    Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, Align2, Area, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Key, LayerId, Layout, Margin,
+    Modifiers, Order, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, RichText, Role, ScrollArea, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, lerp, pos2, vec2,
 };
 
+use crate::gerak;
 use crate::images::Images;
 use crate::paint::{self, Side};
-use crate::parts::{self, Cx, Lane, LineLook, Spot};
-use crate::player::{LIVE_EDGE, State};
+use crate::parts::{self, Cx, Lane, Launch, LineLook, Spot};
+use crate::player::{LIVE_EDGE, Picture, State};
 use crate::theme;
-use crate::view::{Action, Content, Load, Replies, Route, ViewState, Watching, is_active, menu_frame};
+use crate::view::{Action, Content, Load, Replies, Route, SHEET_RADIUS, ViewState, Watching, is_active, menu_frame};
 use crate::widgets::{self, Bar, ButtonLook, Icon, PillLook};
 
 /// Kecepatan putar yang ditawarkan.
@@ -34,6 +35,17 @@ const PAD: f32 = 20.0;
 /// Lembar isi yang lebih sempit dari ini memakai satu lajur.
 const TWO_COLUMNS: f32 = 860.0;
 
+/// Ukuran gambar video kecil, tinggi bagian judul di bawahnya, dan jaraknya
+/// dari tepi lembar isi.
+const MINI_PICTURE: Vec2 = vec2(336.0, 189.0);
+const MINI_FOOT: f32 = 58.0;
+const MINI_MARGIN: f32 = 18.0;
+/// Video kecil yang dilepas sedekat ini dari batasnya menempel ke sana.
+const MINI_SNAP: f32 = 40.0;
+/// Setelah dilepas, video kecil masih terbawa gerakan penunjuk selama ini,
+/// dalam detik.
+const MINI_THROW: f32 = 0.1;
+
 /// Tempat gambar videonya.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Place {
@@ -43,8 +55,59 @@ pub enum Place {
     Wide,
     /// Seluruh layar.
     Full,
-    /// Kecil di pojok jendela.
+    /// Kecil di atas halaman lain.
     Mini,
+}
+
+impl Place {
+    fn corners(self) -> CornerRadius {
+        match self {
+            Place::Page => CornerRadius::same(16),
+            // Bagian bawahnya menyambung dengan judul videonya.
+            Place::Mini => CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
+            Place::Wide | Place::Full => CornerRadius::ZERO,
+        }
+    }
+}
+
+/// Gambar video yang digambar di sebuah tempat.
+#[derive(Clone, Copy)]
+struct Seen {
+    place: Place,
+    rect: Rect,
+    corners: CornerRadius,
+    /// Bingkai saat digambar, dan nomor urut videonya di [`Deck::turn`].
+    frame: u64,
+    turn: u64,
+}
+
+impl Seen {
+    /// Digambar di bingkai `frame` atau sebelumnya persis, untuk video yang
+    /// sama.
+    fn is_fresh(&self, frame: u64, turn: u64) -> bool {
+        self.frame + 1 >= frame && self.turn == turn
+    }
+}
+
+/// Gambar video yang sedang berpindah tempat.
+struct Flight {
+    from: Rect,
+    corners: CornerRadius,
+    to: Place,
+    since: f64,
+    /// Bidang jendela yang boleh dilewatinya.
+    clip: Rect,
+}
+
+/// Video kecil yang sedang digeser atau meluncur ke tempatnya.
+#[derive(Default)]
+struct Mini {
+    /// Jarak dari sudut kiri atasnya ke tempat penunjuk memegangnya.
+    grip: Option<Vec2>,
+    /// Dari mana dan sejak kapan meluncurnya.
+    glide: Option<(Pos2, f64)>,
+    /// Sejak kapan tampil, untuk memudar masuk.
+    since: f64,
 }
 
 /// Halaman di menu roda gigi.
@@ -86,6 +149,17 @@ pub struct Deck {
     pub put_away: bool,
     /// Video di antrean yang terakhir digulung ke tempat terlihat.
     queue_at: Option<usize>,
+    /// Bertambah tiap kali video lain dibuka.
+    turn: u64,
+    /// Gambarnya di halaman tonton dan di video kecil, terakhir kali digambar.
+    page_seen: Option<Seen>,
+    mini_seen: Option<Seen>,
+    flight: Option<Flight>,
+    /// Gambar yang diklik untuk membuka videonya, dan bingkai saat diklik.
+    launch: Option<(Launch, u64)>,
+    /// Gambar itu, dipakai selama gambar sampul yang besar belum dimuat.
+    cover: Option<Launch>,
+    mini: Mini,
 }
 
 impl Deck {
@@ -96,6 +170,74 @@ impl Deck {
         self.menu = Menu::Main;
         self.to_top = true;
         self.queue_at = None;
+        self.turn += 1;
+        self.flight = None;
+        self.cover = None;
+    }
+
+    /// Mencatat gambar yang diklik di bingkai ini untuk membuka videonya.
+    pub(crate) fn launched(&mut self, ctx: &Context, launch: Launch) {
+        self.launch = Some((launch, ctx.cumulative_frame_nr()));
+    }
+
+    /// Letak gambar videonya di bingkai terakhir, termasuk selagi berpindah.
+    pub fn picture_rect(&self) -> Option<Rect> {
+        let seen = [self.page_seen, self.mini_seen].into_iter().flatten().max_by_key(|seen| seen.frame);
+        seen.map(|seen| seen.rect)
+    }
+
+    /// Memulai perpindahan gambar ke halaman tonton, kalau di bingkai lalu
+    /// gambarnya masih di tempat lain atau baru saja diklik di sebuah kartu.
+    fn enter_page(&mut self, ctx: &Context, place: Place, clip: Rect) {
+        let frame = ctx.cumulative_frame_nr();
+        let launch = self.launch.take().filter(|(_, at)| at + 1 >= frame).map(|(launch, _)| launch);
+        let page = self.page_seen.filter(|seen| seen.is_fresh(frame, self.turn));
+        if page.is_some_and(|seen| seen.place == place) {
+            return;
+        }
+        let mini = self.mini_seen.filter(|seen| seen.is_fresh(frame, self.turn));
+        let from = match (page.or(mini), launch) {
+            (Some(seen), _) => Some((seen.rect, seen.corners)),
+            (None, Some(launch)) => {
+                let from = (covering(launch.rect), CornerRadius::same(launch.radius));
+                self.cover = Some(launch);
+                Some(from)
+            }
+            (None, None) => None,
+        };
+        self.flight = from.map(|(from, corners)| Flight { from, corners, to: place, since: gerak::now(ctx), clip });
+    }
+
+    /// Memulai munculnya video kecil. Gambarnya berpindah dari halaman tonton
+    /// yang baru saja ditinggalkan. Kalau halamannya hanya tergulung
+    /// (`reading`), video kecilnya memudar masuk.
+    fn enter_mini(&mut self, ctx: &Context, reading: bool, clip: Rect) {
+        let (frame, now) = (ctx.cumulative_frame_nr(), gerak::now(ctx));
+        if self.mini_seen.is_some_and(|seen| seen.frame + 1 >= frame) {
+            return;
+        }
+        let page = self.page_seen.filter(|seen| !reading && seen.is_fresh(frame, self.turn));
+        self.mini = Mini { since: now, ..Mini::default() };
+        self.flight =
+            page.map(|seen| Flight { from: seen.rect, corners: seen.corners, to: Place::Mini, since: now, clip });
+    }
+
+    /// Letak, lengkung sudut, dan kemajuan gambar yang sedang berpindah ke
+    /// `rect`. Kosong kalau gambarnya sudah di tempatnya.
+    fn flying(&mut self, ctx: &Context, place: Place, rect: Rect) -> Option<(Rect, CornerRadius, f32)> {
+        let flight = self.flight.as_ref().filter(|flight| flight.to == place)?;
+        let t = gerak::linear(ctx, flight.since, gerak::FLIGHT);
+        if t >= 1.0 {
+            self.flight = None;
+            return None;
+        }
+        let t = gerak::ease_in_out(t);
+        // Sudut atas gambar selebar lembar isi ikut lengkung lembarnya.
+        let corners = match place {
+            Place::Wide => CornerRadius { nw: SHEET_RADIUS, ne: SHEET_RADIUS, sw: 0, se: 0 },
+            _ => place.corners(),
+        };
+        Some((flight.from.lerp_towards(&rect, t), mix_corners(flight.corners, corners, t), t))
     }
 
     fn signal(&mut self, icon: Option<Icon>, text: impl Into<String>, now: f64) {
@@ -121,6 +263,46 @@ impl Deck {
     }
 }
 
+/// Lengkung sudut di antara `from` dan `to`.
+fn mix_corners(from: CornerRadius, to: CornerRadius, t: f32) -> CornerRadius {
+    let mix = |from: u8, to: u8| lerp(f32::from(from)..=f32::from(to), t).round() as u8;
+    CornerRadius { nw: mix(from.nw, to.nw), ne: mix(from.ne, to.ne), sw: mix(from.sw, to.sw), se: mix(from.se, to.se) }
+}
+
+/// Bidang 16:9 terkecil yang menutupi `rect`, untuk gambar yang di kartunya
+/// terpotong.
+fn covering(rect: Rect) -> Rect {
+    let scale = (rect.width() / 16.0).max(rect.height() / 9.0);
+    Rect::from_center_size(rect.center(), vec2(16.0, 9.0) * scale)
+}
+
+/// Bidang yang boleh ditempati sudut kiri atas video kecil berukuran `size`.
+fn mini_room(sheet: Rect, size: Vec2) -> Rect {
+    let min = sheet.min + Vec2::splat(MINI_MARGIN);
+    Rect::from_min_max(min, (sheet.max - size - Vec2::splat(MINI_MARGIN)).max(min))
+}
+
+/// Letak video kecil menurut pengaturannya.
+fn mini_rest(room: Rect, place: [f32; 2]) -> Pos2 {
+    let at = |from: f32, to: f32, share: f32| lerp(from..=to, share.clamp(0.0, 1.0));
+    pos2(at(room.left(), room.right(), place[0]), at(room.top(), room.bottom(), place[1]))
+}
+
+/// Pengaturan untuk video kecil yang dilepas di `at`. Yang dekat dengan
+/// batasnya menempel ke sana, supaya mudah ditaruh rapi di tepi atau pojok.
+fn mini_share(room: Rect, at: Pos2) -> [f32; 2] {
+    let share = |at: f32, from: f32, to: f32| {
+        if at - from < MINI_SNAP.min((to - from) / 2.0) {
+            0.0
+        } else if to - at < MINI_SNAP {
+            1.0
+        } else {
+            (at - from) / (to - from)
+        }
+    };
+    [share(at.x, room.left(), room.right()), share(at.y, room.top(), room.bottom())]
+}
+
 /// Bidang terbesar berbandingan `size` yang muat di tengah `rect`.
 fn fitted(rect: Rect, size: Vec2) -> Rect {
     if size.x <= 0.0 || size.y <= 0.0 {
@@ -131,45 +313,106 @@ fn fitted(rect: Rect, size: Vec2) -> Rect {
     // Selisih sehalus ini, misalnya video 1918 x 1080 atau 426 x 240, dianggap
     // pas, supaya tidak ada garis hitam tipis di tepinya.
     let snap = |inner: f32, outer: f32| if outer - inner < (outer * 0.003).max(1.5) { outer } else { inner };
-    Rect::from_center_size(rect.center(), vec2(snap(shown.x, rect.width()), snap(shown.y, rect.height())))
+    let shown = vec2(snap(shown.x, rect.width()), snap(shown.y, rect.height()));
+    // Yang pas dikembalikan apa adanya. Dihitung ulang dari tengahnya, angkanya
+    // bisa bergeser sedikit dan gambarnya dikira tidak memenuhi bidangnya.
+    if shown == rect.size() { rect } else { Rect::from_center_size(rect.center(), shown) }
+}
+
+/// Gambar videonya, atau gambar sampulnya selama videonya belum datang.
+struct Art<'a> {
+    video: &'a Video,
+    picture: Option<Picture>,
+    /// Gambar kecil yang sudah dimuat, pengganti sampul besar yang belum.
+    cover: Option<&'a Launch>,
+    /// Ukuran gambarnya setelah sampai di tempatnya. Gambar sampul dimuat
+    /// untuk ukuran ini, juga selagi berpindah.
+    size: Vec2,
+    /// Seberapa redup sampulnya, 0 sampai 1.
+    dim: f32,
+    /// Sisi yang tidak terisi gambar diberi latar kabur.
+    backdrop: bool,
+}
+
+impl Art<'_> {
+    fn paint(&self, ui: &Ui, images: &mut Images, rect: Rect, radius: CornerRadius) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, Color32::BLACK);
+        let inside = fitted(rect, self.picture.map_or(vec2(16.0, 9.0), |picture| picture.size));
+        let corners = if inside == rect { radius } else { CornerRadius::ZERO };
+        if self.backdrop && inside.width() < rect.width() - 24.0 {
+            backdrop(ui, images, rect, self.video, radius);
+        }
+        if let Some(picture) = self.picture {
+            paint::texture(painter, inside, corners, picture.id, paint::WHOLE, Color32::WHITE);
+            return;
+        }
+        let url = widgets::thumbnail(ui, self.video, self.size.x);
+        let large = images.whole(&url, self.size.x * 9.0 / 16.0);
+        if large.is_none_or(|large| large.opacity < 1.0) {
+            let small = self.cover.and_then(|cover| images.whole(&cover.url, cover.points()));
+            match small {
+                Some(small) => widgets::paint_picture(painter, inside, small, corners, 0.0),
+                None => {
+                    painter.rect_filled(inside, corners, theme::SURFACE);
+                }
+            }
+        }
+        if let Some(large) = large {
+            widgets::paint_picture(painter, inside, large, corners, 0.0);
+        }
+        painter.rect_filled(inside, corners, Color32::from_black_alpha((120.0 * self.dim) as u8));
+    }
 }
 
 /// Menggambar video dan kendalinya di `rect`.
 pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>, place: Place) {
     let Some(watching) = content.watching else { return };
-    let now = ui.input(|input| input.time);
-    let radius = match place {
-        Place::Page => CornerRadius::same(16),
-        // Bagian bawahnya menyambung dengan judul videonya.
-        Place::Mini => CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
-        Place::Wide | Place::Full => CornerRadius::ZERO,
-    };
-    ui.painter().rect_filled(rect, radius, Color32::BLACK);
+    let ctx = ui.ctx().clone();
+    let now = gerak::now(&ctx);
+    let radius = place.corners();
+    let shown = fitted(rect, content.picture.map_or(vec2(16.0, 9.0), |picture| picture.size));
+    state.deck.height = (shown.height() * ctx.pixels_per_point()).round() as u32;
 
-    // Gambar videonya, atau gambar sampulnya selama videonya belum datang.
-    let shown = match content.picture {
-        Some(picture) => {
-            let inside = fitted(rect, picture.size);
-            if inside.width() < rect.width() - 24.0 && place != Place::Full {
-                backdrop(ui, cx.images, rect, &watching.video, radius);
-            }
-            let corners = if inside == rect { radius } else { CornerRadius::ZERO };
-            paint::texture(ui.painter(), inside, corners, picture.id, paint::WHOLE, Color32::WHITE);
-            inside
+    // Gambar yang sedang berpindah digambar di lapis atas, melewati isi
+    // halamannya. Kendalinya baru muncul setelah gambarnya sampai.
+    let clip = state.deck.flight.as_ref().map_or(Rect::EVERYTHING, |flight| flight.clip);
+    let flying = state.deck.flying(&ctx, place, rect).filter(|_| watching.failure.is_none());
+    let art = Art {
+        video: &watching.video,
+        picture: content.picture,
+        cover: state.deck.cover.as_ref(),
+        size: shown.size(),
+        dim: flying.map_or(1.0, |(_, _, t)| t),
+        backdrop: place != Place::Full,
+    };
+    let (at, corners) = match flying {
+        Some((at, corners, t)) => {
+            let layer = LayerId::new(Order::Middle, Id::unique("video-berpindah"));
+            let mut above = ui.new_child(UiBuilder::new().max_rect(at).layer_id(layer));
+            above.set_opacity(1.0);
+            above.set_clip_rect(clip.intersect(ctx.content_rect()));
+            let shade = Color32::from_black_alpha((150.0 * (std::f32::consts::PI * t).sin()) as u8);
+            paint::glow(above.painter(), at, corners, shade, 36);
+            art.paint(&above, cx.images, at, corners);
+            (at, corners)
         }
         None => {
-            let inside = fitted(rect, vec2(16.0, 9.0));
-            let url = widgets::thumbnail(ui, &watching.video, inside.width());
-            let corners = if inside == rect { radius } else { CornerRadius::ZERO };
-            widgets::picture(ui, cx.images, inside, Some(&url), corners);
-            ui.painter().rect_filled(inside, corners, Color32::from_black_alpha(120));
-            inside
+            art.paint(ui, cx.images, rect, radius);
+            (rect, radius)
         }
     };
-    state.deck.height = (shown.height() * ui.ctx().pixels_per_point()).round() as u32;
+    let seen = Some(Seen { place, rect: at, corners, frame: ctx.cumulative_frame_nr(), turn: state.deck.turn });
+    match place {
+        Place::Page | Place::Wide => state.deck.page_seen = seen,
+        Place::Mini => state.deck.mini_seen = seen,
+        Place::Full => {}
+    }
 
+    // Klik pada video kecil diurus kartunya, yang juga bisa digeser.
     let id = Id::unique(("layar-video", place));
-    let response = ui.interact(rect, id, Sense::click());
+    let small = place == Place::Mini;
+    let response = ui.interact(rect, id, if small { Sense::hover() } else { Sense::click() });
     if response.contains_pointer() && ui.input(|input| input.pointer.delta() != Vec2::ZERO || input.pointer.any_down())
     {
         state.deck.moved = now;
@@ -177,8 +420,18 @@ pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, c
     if let Some(failure) = &watching.failure {
         return failed(ui, rect, radius, cx, watching, failure, place);
     }
-    captions(ui, rect, state, content, now, id);
-    if place == Place::Mini {
+
+    let gear = id.with("setelan");
+    let menu_open = Popup::is_id_open(&ctx, gear.with("menu"));
+    let resting = content.player.state != State::Playing;
+    let idle = now - state.deck.moved;
+    let awake = resting || menu_open || idle < IDLE;
+    let opacity = gerak::toward(&ctx, id.with("kendali"), awake && flying.is_none(), 0.18);
+    if flying.is_some() {
+        return;
+    }
+    captions(ui, rect, state, content, now, opacity);
+    if small {
         return;
     }
 
@@ -191,17 +444,11 @@ pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, c
         cx.actions.push(Action::TogglePause);
     }
 
-    let gear = id.with("setelan");
-    let menu_open = Popup::is_id_open(ui.ctx(), gear.with("menu"));
-    let resting = content.player.state != State::Playing;
-    let idle = now - state.deck.moved;
-    let shown = resting || menu_open || idle < IDLE;
-    if shown && !resting && !menu_open {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((IDLE - idle).max(0.01)));
+    if awake && !resting && !menu_open {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((IDLE - idle).max(0.01)));
     }
-    let opacity = ui.ctx().animate_bool_with_time(id.with("kendali"), shown, 0.18);
-    if !shown && place == Place::Full {
-        ui.ctx().set_cursor_icon(CursorIcon::None);
+    if !awake && place == Place::Full {
+        ctx.set_cursor_icon(CursorIcon::None);
     }
 
     if let Some((next, left)) = content.countdown {
@@ -213,12 +460,12 @@ pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, c
         let turn = now as f32 * 0.9;
         ui.painter().circle_filled(rect.center(), 34.0, Color32::from_black_alpha(130));
         widgets::paint_spinner(ui.painter(), rect.center(), 18.0, turn, theme::WHITE);
-        ui.ctx().request_repaint();
+        ctx.request_repaint();
     }
     flash(ui, rect, &mut state.deck, now);
     if opacity > 0.01 {
         let mut layer = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(id.with("lapis")));
-        layer.set_opacity(opacity);
+        layer.multiply_opacity(opacity);
         controls(&mut layer, rect, state, cx, content, watching, place, id, now);
     }
 }
@@ -264,8 +511,8 @@ fn flash(ui: &Ui, rect: Rect, deck: &mut Deck, now: f64) {
 }
 
 /// Subtitle yang sedang diucapkan, di bawah gambar. Naik selama kendalinya
-/// tampil.
-fn captions(ui: &Ui, rect: Rect, state: &mut ViewState, content: &Content<'_>, now: f64, id: Id) {
+/// tampil, sejauh `raised` dari 0 sampai 1.
+fn captions(ui: &Ui, rect: Rect, state: &mut ViewState, content: &Content<'_>, now: f64, raised: f32) {
     let Some(watching) = content.watching else { return };
     let (Some(_), Load::Ready(cues)) = (watching.track, &watching.cues) else { return };
     if !content.settings.captions || cues.is_empty() {
@@ -279,11 +526,6 @@ fn captions(ui: &Ui, rect: Rect, state: &mut ViewState, content: &Content<'_>, n
         return;
     }
     let size = (rect.height() * 0.041).clamp(12.0, 36.0);
-    let raised = ui.ctx().animate_bool_with_time(
-        id.with("kendali"),
-        content.player.state != State::Playing || now - state.deck.moved < IDLE,
-        0.18,
-    );
     let small = rect.width() < 420.0;
     let mut bottom = rect.bottom() - if small { 12.0 } else { 26.0 + 62.0 * raised };
     let painter = ui.painter();
@@ -545,9 +787,8 @@ fn volume(ui: &mut Ui, at: Pos2, button: f32, cx: &mut Cx<'_>, content: &Content
     let response = ui.interact(speaker, id.with("bisu"), Sense::click());
     let label = if settings.muted { "Bunyikan" } else { "Bisukan" };
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    if response.hovered() || response.has_focus() {
-        ui.painter().circle_filled(speaker.center(), button / 2.0, Color32::from_white_alpha(18));
-    }
+    let halo = Color32::from_white_alpha((18.0 * widgets::lit(ui, &response)) as u8);
+    ui.painter().circle_filled(speaker.center(), button / 2.0, halo);
     let level = if settings.muted { 0.0 } else { settings.volume };
     widgets::paint_speaker(ui.painter(), speaker.shrink(button * 0.23), level, theme::WHITE);
     if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label).clicked() {
@@ -609,7 +850,7 @@ fn timeline(
     }
     let shown = held.unwrap_or(position);
     let lit = held.is_some() || response.hovered() || response.has_focus();
-    let grown = ui.ctx().animate_bool_with_time(id.with("posisi-tebal"), lit, 0.1);
+    let grown = gerak::toward(ui.ctx(), id.with("posisi-tebal"), lit, 0.1);
     let thickness = 3.5 + 2.5 * grown;
     let track = Rect::from_center_size(bar.center(), vec2(bar.width(), thickness));
     let painter = ui.painter();
@@ -894,6 +1135,9 @@ fn on_page(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, cont
     }
     let enough = visible.height() > rect.height() * 0.3;
     let height = state.deck.height;
+    if enough {
+        state.deck.enter_page(ui.ctx(), place, ui.clip_rect());
+    }
     screen(ui, rect, state, cx, content, place);
     state.deck.on_page = enough;
     if !enough {
@@ -912,6 +1156,8 @@ fn about(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<
     ui.add_space(4.0);
     channel_row(ui, cx, watching, details);
     ui.add_space(8.0);
+    let key = (&video.id, watching.details.is_loading());
+    let shown = gerak::arrival(ui.ctx(), Id::unique("keterangan-video"), key);
     match &watching.details {
         Load::Loading => {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
@@ -926,10 +1172,12 @@ fn about(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<
             parts::section_note(ui, text, false);
         }
         Load::Ready(details) => {
-            description(ui, state, cx, content, watching, details);
+            description(ui, state, cx, content, watching, details, shown);
             if !details.chapters.is_empty() {
                 ui.add_space(14.0);
-                chapter_strip(ui, state, cx, content, watching, &details.chapters);
+                parts::arriving(ui, shown, 0.0, |ui| {
+                    chapter_strip(ui, state, cx, content, watching, &details.chapters);
+                });
             }
         }
     }
@@ -1020,7 +1268,8 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx<'_>, watching: &Watching, details: Optio
     }
 }
 
-/// Kotak keterangan video. Yang panjang dilipat sampai diminta.
+/// Kotak keterangan video. Yang panjang dilipat sampai diminta. `shown` naik
+/// dari 0 ke 1 setelah keterangannya datang.
 fn description(
     ui: &mut Ui,
     state: &mut ViewState,
@@ -1028,11 +1277,13 @@ fn description(
     content: &Content<'_>,
     watching: &Watching,
     details: &Details,
+    shown: f32,
 ) {
     let open = state.description.as_deref() == Some(watching.video.id.as_str());
     Frame::new().fill(Color32::from_white_alpha(10)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).show(
         ui,
         |ui| {
+            ui.multiply_opacity(shown);
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
             let when = if open { details.date.as_deref() } else { details.age.as_deref().or(details.date.as_deref()) };
@@ -1136,6 +1387,9 @@ fn nearly_visible(ui: &Ui) -> bool {
 }
 
 fn comments(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, watching: &Watching, live: bool) {
+    let ready = matches!(watching.comments, Some(Load::Ready(_)));
+    let key = (&watching.video.id, watching.comment_sort, ready);
+    let arrived = gerak::arrival(ui.ctx(), Id::unique("isi-komentar"), key);
     let Some(details) = watching.details.ready() else { return };
     let title = |ui: &mut Ui, total: Option<&str>| {
         // Dari YouTube totalnya sudah berupa "5.284 Komentar".
@@ -1196,7 +1450,7 @@ fn comments(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, watching: &Watc
         ui.label(RichText::new("Belum ada komentar.").font(theme::regular(14.0)).color(theme::MUTED));
         return;
     }
-    comment_list(ui, state, cx, watching, shown, "komentar");
+    parts::arriving(ui, arrived, 10.0, |ui| comment_list(ui, state, cx, watching, shown, "komentar"));
     if watching.loading_comments {
         parts::loading_more(ui);
     } else if shown.more.is_some() && nearly_visible(ui) {
@@ -1367,6 +1621,8 @@ fn beside(
         cx.actions.push(Action::SetAutoplay(!on));
     }
     ui.add_space(2.0);
+    let key = (&watching.video.id, watching.details.is_loading());
+    let arrived = gerak::arrival(ui.ctx(), Id::unique("video-terkait"), key);
     let Some(details) = watching.details.ready() else {
         if watching.details.is_loading() {
             parts::loading_more(ui);
@@ -1375,9 +1631,14 @@ fn beside(
     };
     ui.spacing_mut().item_spacing.y = 0.0;
     let shown = if endless { details.related.len() } else { details.related.len().min(6) };
-    for video in details.related.iter().take(shown) {
-        parts::video_line(ui, cx, video, LineLook::Medium, None, || Action::Watch { video: video.clone(), from: None });
-    }
+    parts::arriving(ui, arrived, 10.0, |ui| {
+        for video in details.related.iter().take(shown) {
+            parts::video_line(ui, cx, video, LineLook::Medium, None, || Action::Watch {
+                video: video.clone(),
+                from: None,
+            });
+        }
+    });
     if endless {
         if watching.loading_related {
             parts::loading_more(ui);
@@ -1440,29 +1701,89 @@ fn queue(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<
         });
 }
 
-/// Video kecil di pojok kanan bawah, saat halaman lain dibuka atau saat
-/// videonya sudah tergulung ke atas.
+/// Letak sudut kiri atas video kecil di bingkai ini: di bawah penunjuk yang
+/// sedang menggesernya, di perjalanan ke tempatnya setelah dilepas, atau diam
+/// di tempatnya. `card` ID kartunya.
+fn mini_corner(ctx: &Context, card: Id, room: Rect, deck: &mut Deck, cx: &mut Cx<'_>, place: [f32; 2]) -> Pos2 {
+    let rest = mini_rest(room, place);
+    // Dibaca sebelum kartunya digambar, supaya kartunya tidak tertinggal satu
+    // bingkai dari penunjuk.
+    let touch = ctx.read_response(card);
+    let (dragged, dropped) = touch.as_ref().map_or((false, false), |touch| (touch.dragged(), touch.drag_stopped()));
+    let (pointer, pressed_at, velocity) =
+        ctx.input(|input| (input.pointer.interact_pos(), input.pointer.press_origin(), input.pointer.velocity()));
+    if !dragged && !dropped {
+        deck.mini.grip = None;
+    } else if deck.mini.grip.is_none()
+        && let (Some(touch), Some(at)) = (&touch, pressed_at)
+    {
+        deck.mini.grip = Some(at - touch.rect.min);
+        deck.mini.glide = None;
+        deck.mini.since = f64::NEG_INFINITY;
+        deck.flight = None;
+    }
+
+    if let (Some(grip), Some(pointer)) = (deck.mini.grip, pointer) {
+        let at = room.clamp(pointer - grip);
+        if dropped {
+            let place = mini_share(room, room.clamp(at + velocity * MINI_THROW));
+            cx.actions.push(Action::PlaceMini(place));
+            deck.mini.grip = None;
+            deck.mini.glide = Some((at, gerak::now(ctx)));
+        }
+        return at;
+    }
+    let Some((from, since)) = deck.mini.glide else { return rest };
+    let t = gerak::progress(ctx, since, gerak::GLIDE);
+    if t >= 1.0 {
+        deck.mini.glide = None;
+    }
+    from.lerp(rest, t)
+}
+
+/// Video kecil di atas halaman lain, atau di halaman tonton yang videonya sudah
+/// tergulung ke atas. Awalnya di pojok kanan bawah, dan bisa digeser ke mana
+/// saja di lembar isi.
 pub fn mini(ui: &mut Ui, sheet: Rect, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>) {
-    const WIDTH: f32 = 336.0;
-    const FOOT: f32 = 58.0;
     let Some(watching) = content.watching else { return };
-    let picture = vec2(WIDTH, WIDTH * 9.0 / 16.0);
-    let size = picture + vec2(0.0, FOOT);
-    let corner = sheet.right_bottom() - size - vec2(18.0, 18.0);
+    let ctx = ui.ctx().clone();
     let id = Id::unique("video-kecil");
-    Area::new(id).order(Order::Middle).fixed_pos(corner).show(ui.ctx(), |ui| {
-        let (whole, card) = ui.allocate_exact_size(size, Sense::click());
+    let card_id = id.with("kartu");
+    // Di halaman tonton videonya tetap jalan, hanya yang kecil ini yang bisa
+    // disembunyikan.
+    let reading = matches!(content.route, Route::Watch(_));
+    state.deck.enter_mini(&ctx, reading, Rect::everything_below(sheet.top()));
+
+    let size = MINI_PICTURE + vec2(0.0, MINI_FOOT);
+    let room = mini_room(sheet, size);
+    let mut corner = mini_corner(&ctx, card_id, room, &mut state.deck, cx, content.settings.mini);
+    let held = state.deck.mini.grip.is_some();
+    // Kartunya memudar masuk selagi gambarnya datang dari halaman tonton, atau
+    // sambil naik sedikit.
+    let opacity = match &state.deck.flight {
+        Some(flight) if flight.to == Place::Mini => {
+            gerak::ease_in_out(gerak::linear(&ctx, flight.since, gerak::FLIGHT))
+        }
+        _ => {
+            let shown = gerak::progress(&ctx, state.deck.mini.since, gerak::PAGE);
+            corner.y += 16.0 * (1.0 - shown);
+            shown
+        }
+    };
+
+    Area::new(id).order(Order::Middle).fixed_pos(corner).fade_in(false).show(&ctx, |ui| {
+        ui.multiply_opacity(opacity);
+        let (whole, _) = ui.allocate_exact_size(size, Sense::hover());
+        let card = ui.interact(whole, card_id, Sense::click_and_drag());
         card.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Kembali ke {}", watching.video.title)));
         paint::glow(ui.painter(), whole, 16, Color32::from_black_alpha(170), 36);
         ui.painter().rect_filled(whole, 14, theme::SURFACE);
-        let top = Rect::from_min_size(whole.min, picture);
+        let top = Rect::from_min_size(whole.min, MINI_PICTURE);
         screen(ui, top, state, cx, content, Place::Mini);
-        let hovered = ui.rect_contains_pointer(whole);
-        let lit = ui.ctx().animate_bool_with_time(id.with("terang"), hovered, 0.12);
 
         let player = content.player;
         let foot = Rect::from_min_max(pos2(whole.left(), top.bottom()), whole.max);
-        let now = ui.input(|input| input.time);
+        let now = gerak::now(&ctx);
         let position = state.deck.position(player.position, now);
         let span = player.length - player.start;
         let share = if span > 0.0 { ((position - player.start) / span).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -1470,12 +1791,30 @@ pub fn mini(ui: &mut Ui, sheet: Rect, state: &mut ViewState, cx: &mut Cx<'_>, co
         ui.painter().rect_filled(line, 0, Color32::from_white_alpha(40));
         ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width() * share, 3.0)), 0, theme::PINK);
 
+        // Dibuka lagi dengan mengeklik gambarnya, dan digeser dari mana saja.
+        let settled = !held && opacity >= 1.0;
+        let hovered = settled && ui.rect_contains_pointer(whole);
+        let lit = gerak::toward(&ctx, id.with("terang"), hovered, gerak::HOVER);
+        if held {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+        } else if hovered {
+            let on_picture = ui.rect_contains_pointer(top);
+            ctx.set_cursor_icon(if on_picture { CursorIcon::PointingHand } else { CursorIcon::Grab });
+        }
+        if lit > 0.01 && watching.failure.is_none() {
+            let mut layer = ui.new_child(UiBuilder::new().max_rect(top).id_salt("lapis"));
+            layer.multiply_opacity(lit);
+            let painter = layer.painter();
+            painter.rect_filled(top, Place::Mini.corners(), Color32::from_black_alpha(110));
+            let glyph = Rect::from_center_size(top.center(), Vec2::splat(30.0));
+            widgets::paint_icon(painter, glyph, Icon::Fullscreen, theme::WHITE);
+            // Garis pegangan di tepi atas, tanda kartunya bisa digeser.
+            let grip = Rect::from_center_size(top.center_top() + vec2(0.0, 11.0), vec2(38.0, 4.0));
+            painter.rect_filled(grip, 2, theme::WHITE.gamma_multiply(0.75));
+        }
+
         let button = |x: f32| Rect::from_center_size(pos2(x, foot.center().y + 1.0), Vec2::splat(36.0));
-        let mut taken = false;
         let close = button(whole.right() - 26.0);
-        // Di halaman tonton videonya tetap jalan, hanya yang kecil ini yang
-        // hilang.
-        let reading = matches!(content.route, Route::Watch(_));
         let label = if reading { "Sembunyikan video kecil" } else { "Tutup video" };
         if widgets::icon_button(ui, close, id.with("tutup"), Icon::Close, label, ButtonLook::Clear, true).clicked() {
             if reading {
@@ -1483,7 +1822,6 @@ pub fn mini(ui: &mut Ui, sheet: Rect, state: &mut ViewState, cx: &mut Cx<'_>, co
             } else {
                 cx.actions.push(Action::CloseVideo);
             }
-            taken = true;
         }
         let (icon, label) = match player.state {
             State::Playing => (Icon::Pause, "Jeda"),
@@ -1495,7 +1833,6 @@ pub fn mini(ui: &mut Ui, sheet: Rect, state: &mut ViewState, cx: &mut Cx<'_>, co
         let active = is_active(player) && icon != Icon::Loading;
         if widgets::icon_button(ui, toggle, id.with("putar"), icon, label, ButtonLook::Ghost, active).clicked() {
             cx.actions.push(Action::TogglePause);
-            taken = true;
         }
         let texts = Rect::from_min_max(foot.min + vec2(14.0, 12.0), pos2(toggle.left() - 8.0, foot.bottom()));
         let mut lines = parts::column(ui, texts, Align::Min);
@@ -1505,21 +1842,9 @@ pub fn mini(ui: &mut Ui, sheet: Rect, state: &mut ViewState, cx: &mut Cx<'_>, co
         ));
         let owner = &watching.video.owner.name;
         lines.add(parts::plain_label(RichText::new(owner).font(theme::regular(12.0)).color(theme::MUTED)));
+        widgets::focus_ring(ui, &card, whole, 14.0);
 
-        if lit > 0.01 && watching.failure.is_none() {
-            let mut layer = ui.new_child(UiBuilder::new().max_rect(top).id_salt("lapis"));
-            layer.set_opacity(lit);
-            layer.painter().rect_filled(
-                top,
-                CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
-                Color32::from_black_alpha(110),
-            );
-            let glyph = Rect::from_center_size(top.center(), Vec2::splat(30.0));
-            widgets::paint_icon(layer.painter(), glyph, Icon::Fullscreen, theme::WHITE);
-        }
-        let layer_click =
-            ui.interact(top, id.with("kembali"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        if (layer_click.clicked() || card.clicked()) && !taken {
+        if card.clicked() {
             let route = Route::Watch(watching.video.id.clone());
             if *content.route == route {
                 state.deck.to_top = true;
@@ -1631,6 +1956,45 @@ mod tests {
         assert!((upright.height() - 900.0).abs() < 0.01 && (upright.width() - 506.25).abs() < 0.01);
         assert_eq!(upright.center(), rect.center());
         assert_eq!(fitted(rect, Vec2::ZERO), rect);
+        // Juga di letak pecahan, seperti saat gambarnya berpindah tempat.
+        for step in 0..50 {
+            let away = Rect::from_min_size(pos2(878.3, 527.7), vec2(336.0, 189.0));
+            let between = rect.lerp_towards(&away, step as f32 / 49.0);
+            assert_eq!(fitted(between, vec2(1280.0, 720.0)), between);
+        }
+    }
+
+    #[test]
+    fn the_small_player_rests_where_it_was_dropped() {
+        let sheet = Rect::from_min_max(pos2(232.0, 56.0), pos2(1232.0, 792.0));
+        let size = MINI_PICTURE + vec2(0.0, MINI_FOOT);
+        let room = mini_room(sheet, size);
+        assert_eq!(room.max + size + Vec2::splat(MINI_MARGIN), sheet.max);
+        assert_eq!(mini_rest(room, [1.0, 1.0]), room.max, "awalnya di pojok kanan bawah");
+
+        // Dekat dengan batasnya menempel, selebihnya tetap di tempat.
+        let near = room.left_top() + vec2(MINI_SNAP - 1.0, 0.0);
+        assert_eq!(mini_share(room, near), [0.0, 0.0]);
+        assert_eq!(mini_share(room, room.right_bottom() - vec2(3.0, MINI_SNAP - 1.0)), [1.0, 1.0]);
+        let free = room.center() + vec2(30.0, -60.0);
+        let back = mini_rest(room, mini_share(room, free));
+        assert!((back - free).length() < 0.01, "{back:?} seharusnya {free:?}");
+
+        // Pengaturan yang rusak dan lembar yang terlalu sempit tetap memberi
+        // tempat di dalam lembarnya.
+        assert_eq!(mini_rest(room, [7.0, -3.0]), room.right_top());
+        let tight = mini_room(Rect::from_min_size(pos2(68.0, 56.0), vec2(300.0, 200.0)), size);
+        assert_eq!(tight.min, tight.max);
+        assert_eq!(mini_rest(tight, mini_share(tight, tight.min)), tight.min);
+    }
+
+    #[test]
+    fn cropped_pictures_take_off_whole() {
+        let hero = Rect::from_min_size(pos2(100.0, 50.0), vec2(1600.0, 400.0));
+        let whole = covering(hero);
+        assert_eq!((whole.center(), whole.width(), whole.height()), (hero.center(), 1600.0, 900.0));
+        let card = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, 180.0));
+        assert_eq!(covering(card), card);
     }
 
     #[test]
