@@ -27,16 +27,26 @@ Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memp
 
 ## Membangun
 
-Butuh Rust stable untuk `x86_64-pc-windows-msvc` dan Microsoft C++ Build Tools. Hasilnya `target\release\bftx-video.exe`, satu berkas yang bisa disalin ke komputer lain tanpa memasang apa pun.
+Versi Windows butuh Rust stable untuk `x86_64-pc-windows-msvc` dan Microsoft C++ Build Tools. Hasilnya `target\release\bftx-video.exe`, satu berkas yang bisa disalin ke komputer lain tanpa memasang apa pun.
 
 ```powershell
 cargo build --release -p bftx-video-app
+```
+
+Versi Android (8.0 ke atas) butuh JDK 17, Android SDK 36 dengan NDK r29, Gradle 8.14, dan Rust dengan target Android serta cargo-ndk. Skrip `android\bangun.ps1` mencari alat itu di folder `.tools` di sebelah folder repo, lalu membangun satu APK rilis per jenis prosesor ke `android\app\build\outputs\apk\release`. APK ditandatangani dengan kunci yang disebut di `android\keystore.properties`, yang tidak masuk git. Tanpa berkas itu dipakai kunci debug.
+
+```powershell
+cd android; .\bangun.ps1
 ```
 
 Uji otomatis, tanpa jaringan dan tanpa suara:
 
 ```powershell
 cargo test --workspace
+```
+
+```powershell
+cd android; .\bangun.ps1 ":app:testDebugUnitTest"
 ```
 
 Tiga program kecil memeriksa bagian yang butuh YouTube, juga tanpa suara. `intip` menulis apa yang terbaca dari halaman YouTube, `putar` memeriksa pemutarnya, dan `jendela` menjalankan aplikasi lengkap di luar layar lalu memotretnya. Cara pakainya tertulis di awal berkas masing-masing.
@@ -48,8 +58,9 @@ cargo run -p bftx-video-core --example intip -- topik
 ## Cara kerja
 
 - `crates/core` membaca halaman, pencarian, dan komentar dari API yang juga dipakai situs YouTube, dan meminta alamat video sebagai klien visionOS, atau klien YouTube Create untuk video anak. Jawabannya berupa daftar HLS, yang ditulis ulang supaya diterima pemutar bawaan Windows.
-- `crates/app` adalah jendelanya, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
-- Masuknya di halaman Google sendiri, di jendela terpisah yang memakai WebView2 bawaan Windows. Yang disimpan hanya kuki sesi YouTube, dienkripsi untuk akun Windows yang sedang dipakai dan dihapus saat keluar. Pencarian dan pemutaran video selalu tanpa akun.
+- `crates/app` adalah jendela Windows, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
+- `android/` adalah aplikasi Android dengan Jetpack Compose dan Media3. Ia memakai mesin yang sama lewat `crates/android`.
+- Masuknya di halaman Google sendiri, lewat WebView2 di Windows dan WebView di Android. Yang disimpan hanya kuki sesi YouTube, dan dihapus saat keluar. Di Windows kukinya dienkripsi untuk akun yang sedang dipakai, di Android dengan kunci dari Android Keystore. Pencarian dan pemutaran video selalu tanpa akun.
 - `web` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret_situs`.
 
 ## Lisensi

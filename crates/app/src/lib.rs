@@ -33,9 +33,8 @@ mod widgets;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -155,8 +154,6 @@ const COUNTDOWN: Duration = Duration::from_secs(6);
 const STALLED: Duration = Duration::from_secs(25);
 /// Video yang terputus disambung sendiri paling banyak sekian kali.
 const RETRIES: u32 = 2;
-/// Permintaan unggahan langganan yang jalan bersamaan.
-const CHECKERS: usize = 6;
 /// Jeda permintaan gambar ulang untuk tiap gambar video. Permintaan tanpa jeda
 /// membuat egui menggambar dua kali, jadi separuhnya terbuang.
 const NEXT_PICTURE: Duration = Duration::from_millis(1);
@@ -402,7 +399,7 @@ impl Request {
             Request::Captions { ticket, index, track } => {
                 Arrival::Captions { ticket, index, cues: loaded(youtube.captions(&track, None)) }
             }
-            Request::Latest(channels) => Arrival::Latest(latest(engine, &channels)),
+            Request::Latest(channels) => Arrival::Latest(engine.youtube.latest_from(&channels)),
             Request::Resolve(handle) => Arrival::Resolve(youtube.resolve(&handle).map_err(|err| err.to_string())),
             Request::SignIn { turn, window } => Arrival::SignIn { turn, outcome: login::sign_in(&window) },
             Request::Welcome { turn, session } => Arrival::Welcome { turn, session, outcome: youtube.account() },
@@ -481,26 +478,6 @@ fn failure(err: &Error) -> Failure {
     let bare = |reason: &str| reason.is_empty() || reason.trim_end_matches('.').ends_with("tidak tersedia");
     let unexplained = matches!(err, Error::Unplayable { status, reason } if status == "UNPLAYABLE" && bare(reason));
     Failure { reason, unexplained }
-}
-
-/// Unggahan terbaru dari semua kanal, ditanyakan beberapa sekaligus.
-fn latest(engine: &Engine, channels: &[Channel]) -> Vec<Video> {
-    let next = AtomicUsize::new(0);
-    let found = Mutex::new(Vec::new());
-    thread::scope(|scope| {
-        for _ in 0..channels.len().min(CHECKERS) {
-            scope.spawn(|| {
-                while let Some(channel) = channels.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let Ok(mut videos) = engine.youtube.latest(&channel.id) else { continue };
-                    for video in &mut videos {
-                        video.owner = channel.as_owner();
-                    }
-                    found.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).append(&mut videos);
-                }
-            });
-        }
-    });
-    found.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn loaded<T>(outcome: Result<T, Error>) -> Load<T> {

@@ -93,10 +93,10 @@ pub fn prepare(master: &str, base: &str) -> Option<Master> {
         Some(tracks.find(|(_, default, _)| *default).unwrap_or(first))
     });
 
-    let mut kept: Vec<(Variant, String, String)> = Vec::new();
+    let mut kept: Vec<(Variant, Codec, String)> = Vec::new();
     for (list, url) in &streams {
         let Some((variant, codec)) = h264(list) else { continue };
-        let same = |(found, ..): &(Variant, String, String)| {
+        let same = |(found, ..): &(Variant, Codec, String)| {
             found.quality == variant.quality && (found.fps - variant.fps).abs() < 1.0
         };
         match kept.iter_mut().find(|entry| same(entry)) {
@@ -121,8 +121,8 @@ pub fn prepare(master: &str, base: &str) -> Option<Master> {
     for (variant, codec, url) in &kept {
         let Variant { bandwidth, width, height, fps, .. } = variant;
         let (codecs, audio) = match sound {
-            Some(_) => (format!("{codec},mp4a.40.2"), ",AUDIO=\"suara\""),
-            None => (codec.clone(), ""),
+            Some(_) => (format!("{},mp4a.40.2", codec.picture), ",AUDIO=\"suara\""),
+            None => (codec.muxed(), ""),
         };
         playlist.push_str(&format!(
             "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},CODECS=\"{codecs}\",RESOLUTION={width}x{height},FRAME-RATE={fps}{audio}\n{url}\n"
@@ -153,10 +153,29 @@ pub fn segments(media: &str, base: &str) -> Vec<(String, f64)> {
     list
 }
 
+/// Kodek satu varian: gambarnya, dan suara yang menyatu dengannya.
+struct Codec {
+    picture: String,
+    sound: Option<String>,
+}
+
+impl Codec {
+    /// Untuk varian yang suaranya menyatu dengan gambar, seperti siaran
+    /// langsung. Suaranya ikut disebut, karena pemutar Android percaya pada
+    /// keterangan ini dan tidak akan mencari suara yang tidak tertulis.
+    fn muxed(&self) -> String {
+        match &self.sound {
+            Some(sound) => format!("{},{sound}", self.picture),
+            None => self.picture.clone(),
+        }
+    }
+}
+
 /// Varian H.264 yang dijelaskan `list`, dengan kodeknya.
-fn h264(list: &str) -> Option<(Variant, String)> {
+fn h264(list: &str) -> Option<(Variant, Codec)> {
     let codecs = attribute(list, "CODECS")?;
-    let codec = codecs.split(',').map(str::trim).find(|codec| codec.starts_with("avc1"))?.to_owned();
+    let codec = |name: &str| codecs.split(',').map(str::trim).find(|codec| codec.starts_with(name)).map(str::to_owned);
+    let codec = Codec { picture: codec("avc1")?, sound: codec("mp4a") };
     let resolution = attribute(list, "RESOLUTION")?;
     let (width, height) = resolution.split_once('x')?;
     let (width, height) = (width.parse().ok()?, height.parse().ok()?);
@@ -263,6 +282,14 @@ https://m.contoh.test/itag/628.m3u8
         assert_eq!(master.variants[0].fps, 30.0);
         let vp9 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"vp09.00\",RESOLUTION=640x360\nhttps://a.test/v\n";
         assert!(prepare(vp9, BASE).is_none());
+    }
+
+    #[test]
+    fn a_broadcast_keeps_the_sound_inside_its_picture() {
+        let live = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp4a.40.2,avc1.4D401E\",RESOLUTION=640x360\nhttps://a.test/v\n";
+        let master = prepare(live, BASE).unwrap();
+        assert!(master.playlist.contains("CODECS=\"avc1.4D401E,mp4a.40.2\""), "{}", master.playlist);
+        assert!(!master.playlist.contains("AUDIO="));
     }
 
     #[test]

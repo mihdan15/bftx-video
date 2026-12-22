@@ -19,7 +19,8 @@ mod player;
 mod rss;
 mod watch;
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread;
 
 use serde_json::{Value, json};
@@ -29,8 +30,8 @@ use crate::account::ORIGIN;
 use crate::error::{Error, Result};
 use crate::http::{self, UA_WEB};
 use crate::model::{
-    ChannelFeed, ChannelPage, Comments, Details, Feed, Filter, LATER, LIKED, More, PlaylistPage, SearchPage, Shelf,
-    Topic, Video, is_video_id,
+    Channel, ChannelFeed, ChannelPage, Comments, Details, Feed, Filter, LATER, LIKED, More, PlaylistPage, SearchPage,
+    Shelf, Topic, Video, is_video_id,
 };
 use crate::time;
 use captions::parse_tracks;
@@ -42,6 +43,8 @@ pub use link::{Link, parse_link};
 pub use player::{Storyboard, Stream, Tile, parse_player};
 
 const SUGGEST: &str = "https://suggestqueries-clients6.youtube.com/complete/search";
+/// Kanal yang ditanyai unggahan terbarunya sekaligus.
+const CHECKERS: usize = 6;
 
 /// Aplikasi YouTube yang dipakai namanya saat meminta alamat video.
 struct Identity {
@@ -284,6 +287,27 @@ impl Client {
         let url = format!("{}/feeds/videos.xml?channel_id={}", self.server, http::encode(id));
         let text = http::fetch_text(&self.agent, &url, UA_WEB, 4 * 1024 * 1024, "unggahan kanal")?;
         Ok(rss::parse_feed(&text))
+    }
+
+    /// Unggahan terakhir dari semua kanal di `channels`, ditanyakan beberapa
+    /// sekaligus. Kanal yang tidak menjawab dilewati.
+    pub fn latest_from(&self, channels: &[Channel]) -> Vec<Video> {
+        let next = AtomicUsize::new(0);
+        let found = Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            for _ in 0..channels.len().min(CHECKERS) {
+                scope.spawn(|| {
+                    while let Some(channel) = channels.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let Ok(mut videos) = self.latest(&channel.id) else { continue };
+                        for video in &mut videos {
+                            video.owner = channel.as_owner();
+                        }
+                        found.lock().unwrap_or_else(PoisonError::into_inner).append(&mut videos);
+                    }
+                });
+            }
+        });
+        found.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// ID kanal dari nama pengenalnya, misalnya `@BlenderOfficial`.

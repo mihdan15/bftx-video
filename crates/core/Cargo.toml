@@ -12,3 +12,8 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+
+# Di Android, sertifikat dibaca dari daftar Mozilla yang ikut di program,
+# karena pemeriksa sertifikat sistem butuh bagian Java tersendiri.
+[target.'cfg(target_os = "android")'.dependencies]
+ureq = { workspace = true, features = ["rustls-webpki-roots"] }

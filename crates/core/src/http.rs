@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ureq::Agent;
+use ureq::config::IpFamily;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::error::{Error, Result};
@@ -32,12 +33,13 @@ pub(crate) fn agent(https_only: bool) -> Agent {
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
-        .root_certs(RootCerts::PlatformVerifier)
+        .root_certs(root_certs())
         .unversioned_rustls_crypto_provider(crypto)
         .build();
 
     Agent::config_builder()
         .tls_config(tls)
+        .ip_family(ip_family())
         .https_only(https_only)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -45,6 +47,20 @@ pub(crate) fn agent(https_only: bool) -> Agent {
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .build()
         .new_agent()
+}
+
+/// Pemeriksa sertifikat: milik sistem operasi, kecuali di Android, yang
+/// pemeriksanya butuh bagian Java tersendiri.
+fn root_certs() -> RootCerts {
+    if cfg!(target_os = "android") { RootCerts::WebPki } else { RootCerts::PlatformVerifier }
+}
+
+/// Di Android hanya IPv4. Alamat video dari YouTube terikat ke alamat IP
+/// peminta, sedangkan videonya diunduh pemutar Android lewat jalur jaringan
+/// Java. Kalau yang satu lewat IPv6 dan yang lain lewat IPv4, server menolak
+/// unduhannya. Pemutarnya juga dibatasi ke IPv4, jadi alamatnya selalu sama.
+fn ip_family() -> IpFamily {
+    if cfg!(target_os = "android") { IpFamily::Ipv4Only } else { IpFamily::Any }
 }
 
 /// Mengambil isi `url` dengan User-Agent `user_agent`, paling besar `limit`
