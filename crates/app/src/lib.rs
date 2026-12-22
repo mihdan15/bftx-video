@@ -12,9 +12,11 @@
 // Pemutarnya bagian dari Windows, jadi seluruh jendelanya hanya ada di sana.
 #![cfg(windows)]
 
+pub mod account;
 mod gerak;
 pub mod identity;
 pub mod images;
+pub mod login;
 pub mod media;
 mod pages;
 mod paint;
@@ -24,6 +26,7 @@ pub mod queue;
 pub mod store;
 mod system;
 pub mod theme;
+mod vault;
 pub mod view;
 pub mod watch;
 mod widgets;
@@ -36,20 +39,23 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bftx_video_core::account::Session;
 use bftx_video_core::model::{
-    Channel, ChannelFeed, ChannelPage, ChannelTab, Comments, Details, Feed, Filter, Item, More, PlaylistPage,
-    SearchPage, Shelf, Topic, Video, credit, short_views,
+    Account, Channel, ChannelFeed, ChannelPage, ChannelTab, Comments, Details, Feed, Filter, Item, LATER, LIKED, More,
+    PlaylistPage, SearchPage, Shelf, Topic, Video, credit, short_views,
 };
-use bftx_video_core::youtube::{CaptionTrack, Cue, Link, parse_link};
+use bftx_video_core::youtube::{CaptionTrack, Client, Cue, Link, parse_link};
 use bftx_video_core::{Engine, Error, Playable, time};
 use eframe::egui_wgpu::{RenderState, WgpuSetup, WgpuSetupCreateNew};
 use eframe::{egui, wgpu};
 
+use crate::account::{AccountState, Mark, Personal, Portion, Pressed, Section};
 use crate::images::{Fetcher, Images};
+use crate::login::SignIn;
 use crate::media::{Command, MediaControls, Now};
 use crate::player::{Pace, Player, Screen, Snapshot, Source, State};
 use crate::queue::Queue;
-use crate::store::{Library, Settings, Store};
+use crate::store::{Library, Lists, SavedAccount, Settings, Store};
 use crate::view::{
     Action, ChannelView, Content, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState, Watching,
     WindowAction,
@@ -103,6 +109,7 @@ fn graphics() -> WgpuSetup {
 /// memastikan pintasannya ada di menu Start, kalau pintasan itu dipakai. Dari
 /// situ Windows membaca namanya untuk kontrol media.
 pub fn run() -> eframe::Result {
+    login::clean_leftovers();
     let store = Store::locate();
     if store.wants_start_menu(&store.load_settings()) {
         identity::prepare();
@@ -131,9 +138,17 @@ const RECORD_EVERY: Duration = Duration::from_secs(5);
 const WRITE_EVERY: Duration = Duration::from_secs(30);
 /// Beranda dan topik dimuat ulang kalau sudah lebih lama dari ini.
 const TOPICS_AGE: Duration = Duration::from_secs(40 * 60);
-/// Unggahan langganan diperiksa lagi kalau sudah lebih lama dari ini, dalam
-/// detik.
-const LATEST_AGE: u64 = 15 * 60;
+/// Unggahan langganan diperiksa lagi kalau sudah lebih lama dari ini.
+const LATEST_AGE: Duration = Duration::from_secs(15 * 60);
+/// Bagian Koleksi milik akun dimuat ulang saat halamannya dibuka, kalau sudah
+/// lebih lama dari ini. Isinya bisa berubah dari ponsel.
+const COLLECTION_AGE: Duration = Duration::from_secs(60);
+/// Bagian akun yang dipakai di luar halamannya sendiri: di sisi kiri, di
+/// beranda, dan untuk menandai tombol.
+const BASICS: [Section; 5] =
+    [Section::Identity, Section::Latest, Section::Channels, Section::Later, Section::Playlists];
+/// Bagian akun di halaman Koleksi.
+const COLLECTION: [Section; 4] = [Section::History, Section::Later, Section::Liked, Section::Playlists];
 /// Hitungan mundur sebelum video berikutnya diputar.
 const COUNTDOWN: Duration = Duration::from_secs(6);
 /// Video yang menunggu unduhan selama ini tanpa maju dianggap terputus.
@@ -171,6 +186,11 @@ enum List {
     },
     Playlist(String),
     Related(u64),
+    /// Deretan di halaman milik akun.
+    Account {
+        turn: u64,
+        section: Section,
+    },
 }
 
 /// Yang diminta ke mesin. Dijalankan di utas tersendiri.
@@ -208,8 +228,10 @@ enum Request {
         ticket: u64,
         playable: Arc<Playable>,
     },
+    /// `signed` benar kalau dibaca selama masuk dengan akun.
     Details {
         ticket: u64,
+        signed: bool,
         id: String,
     },
     Comments {
@@ -226,6 +248,28 @@ enum Request {
     Latest(Vec<Channel>),
     /// ID kanal dari nama pengenalnya.
     Resolve(String),
+    /// Buka jendela masuk Google dan tunggu sampai selesai. `turn` membedakan
+    /// jawaban untuk akun yang sudah ditinggalkan.
+    SignIn {
+        turn: u64,
+        window: login::Handle,
+    },
+    /// Coba sesi yang baru ke YouTube.
+    Welcome {
+        turn: u64,
+        session: Session,
+    },
+    /// Satu bagian akun.
+    Section {
+        turn: u64,
+        section: Section,
+    },
+    /// Teruskan sebuah tombol ke akun YouTube.
+    Mark {
+        turn: u64,
+        mark: Mark,
+        on: bool,
+    },
 }
 
 /// Video yang siap dipasang ke pemutar.
@@ -272,6 +316,7 @@ enum Arrival {
     },
     Details {
         ticket: u64,
+        signed: bool,
         details: Load<Details>,
     },
     Comments {
@@ -286,6 +331,26 @@ enum Arrival {
     },
     Latest(Vec<Video>),
     Resolve(Result<String, String>),
+    SignIn {
+        turn: u64,
+        outcome: SignIn,
+    },
+    Welcome {
+        turn: u64,
+        session: Session,
+        outcome: Result<Account, Error>,
+    },
+    Section {
+        turn: u64,
+        section: Section,
+        portion: Load<Portion>,
+    },
+    Mark {
+        turn: u64,
+        mark: Mark,
+        on: bool,
+        done: bool,
+    },
     /// Pemutar Windows selesai dibuka.
     Player(Result<Box<Player>, String>),
 }
@@ -318,7 +383,9 @@ impl Request {
                 let from = match list {
                     List::Search(_) => More::Search,
                     List::Related(_) => More::Related,
-                    List::Tab { .. } | List::Playlist(_) => More::Browse,
+                    List::Tab { .. } => More::Channel,
+                    List::Playlist(_) => More::Playlist,
+                    List::Account { .. } => More::Account,
                 };
                 Arrival::More { list, feed: youtube.more(from, &token).map_err(|err| err.to_string()) }
             }
@@ -326,7 +393,9 @@ impl Request {
             Request::Rebuild { ticket, playable } => {
                 Arrival::Rebuild { ticket, source: Source::build(engine, &playable, pace).map(Box::new) }
             }
-            Request::Details { ticket, id } => Arrival::Details { ticket, details: loaded(youtube.details(&id)) },
+            Request::Details { ticket, signed, id } => {
+                Arrival::Details { ticket, signed, details: loaded(youtube.details(&id)) }
+            }
             Request::Comments { ticket, part, token } => {
                 Arrival::Comments { ticket, part, comments: loaded(youtube.comments(&token)) }
             }
@@ -335,6 +404,15 @@ impl Request {
             }
             Request::Latest(channels) => Arrival::Latest(latest(engine, &channels)),
             Request::Resolve(handle) => Arrival::Resolve(youtube.resolve(&handle).map_err(|err| err.to_string())),
+            Request::SignIn { turn, window } => Arrival::SignIn { turn, outcome: login::sign_in(&window) },
+            Request::Welcome { turn, session } => Arrival::Welcome { turn, session, outcome: youtube.account() },
+            Request::Section { turn, section } => {
+                Arrival::Section { turn, section, portion: loaded(portion(youtube, section)) }
+            }
+            Request::Mark { turn, mark, on } => {
+                let done = mark.send(youtube, on).is_ok();
+                Arrival::Mark { turn, mark, on, done }
+            }
         }
     }
 
@@ -350,13 +428,36 @@ impl Request {
             Request::More { list, .. } => Arrival::More { list, feed: Err(detail.to_owned()) },
             Request::Open { ticket, .. } => Arrival::Open { ticket, outcome: Err(detail.to_owned()) },
             Request::Rebuild { ticket, .. } => Arrival::Rebuild { ticket, source: Err(detail.to_owned()) },
-            Request::Details { ticket, .. } => Arrival::Details { ticket, details: failed(detail) },
+            Request::Details { ticket, signed, .. } => Arrival::Details { ticket, signed, details: failed(detail) },
             Request::Comments { ticket, part, .. } => Arrival::Comments { ticket, part, comments: failed(detail) },
             Request::Captions { ticket, index, .. } => Arrival::Captions { ticket, index, cues: failed(detail) },
             Request::Latest(_) => Arrival::Latest(Vec::new()),
             Request::Resolve(_) => Arrival::Resolve(Err(detail.to_owned())),
+            Request::SignIn { turn, .. } => Arrival::SignIn { turn, outcome: SignIn::Failed(detail.to_owned()) },
+            Request::Welcome { turn, session } => {
+                Arrival::Welcome { turn, session, outcome: Err(Error::Network(detail.to_owned())) }
+            }
+            Request::Section { turn, section } => Arrival::Section { turn, section, portion: failed(detail) },
+            Request::Mark { turn, mark, on } => Arrival::Mark { turn, mark, on, done: false },
         }
     }
+}
+
+/// Memuat satu bagian akun.
+fn portion(youtube: &Client, section: Section) -> Result<Portion, Error> {
+    let own = |id: &str| -> Result<Portion, Error> {
+        Ok(Portion::Videos(youtube.playlist(id)?.feed.videos().cloned().collect()))
+    };
+    Ok(match section {
+        Section::Identity => Portion::Identity(youtube.account()?),
+        Section::Home => Portion::Feed(youtube.recommendations()?),
+        Section::Latest => Portion::Feed(youtube.subscriptions()?),
+        Section::History => Portion::Feed(youtube.history()?),
+        Section::Channels => Portion::Channels(youtube.subscribed_channels()?),
+        Section::Playlists => Portion::Playlists(youtube.playlists()?),
+        Section::Later => own(LATER)?,
+        Section::Liked => own(LIKED)?,
+    })
 }
 
 fn open(engine: &Arc<Engine>, pace: &Arc<Pace>, id: &str) -> Result<Opened, String> {
@@ -370,7 +471,7 @@ fn reason(err: &Error) -> String {
     match err {
         Error::Network(_) => "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.".to_owned(),
         Error::Unplayable { status, .. } if status == "LOGIN_REQUIRED" => {
-            "YouTube meminta masuk akun untuk video ini, dan aplikasi ini memutar video tanpa akun.".to_owned()
+            "YouTube meminta masuk akun untuk video ini. Aplikasi ini selalu memutar video tanpa akun, jadi videonya hanya bisa dibuka di youtube.com.".to_owned()
         }
         Error::Unplayable { reason, .. } if !reason.is_empty() => format!("Kata YouTube: {reason}"),
         Error::NoFormat => "YouTube tidak memberi format yang bisa diputar aplikasi ini.".to_owned(),
@@ -513,8 +614,24 @@ pub struct App {
     library_changed: bool,
     library_written: Instant,
 
+    account: AccountState,
+    /// Sesi akun yang sedang dipakai, untuk disimpan.
+    session: Option<Session>,
+    /// Nomor akun yang sedang dipakai atau dicoba. Jawaban dengan nomor lain
+    /// dilewati.
+    turn: u64,
+    /// Jendela masuk Google yang sedang terbuka.
+    sign_in: Option<login::Handle>,
+    /// Kapan tiap bagian akun terakhir diminta.
+    loaded_at: HashMap<Section, Instant>,
+    pressed: Pressed,
+    /// Akun atau daftarnya berubah sejak terakhir ditulis ke berkas.
+    account_changed: bool,
+    account_written: Instant,
+
     topics: HashMap<Topic, Load<Vec<Shelf>>>,
-    topics_at: Instant,
+    /// Kapan tiap topik terakhir diminta.
+    topics_at: HashMap<Topic, Instant>,
     home: Home,
     search: Option<Search>,
     search_id: u64,
@@ -565,8 +682,15 @@ impl App {
     /// Aplikasi dengan pengaturan dan koleksi dari `store`, yang gambar
     /// videonya dipasang ke `render`.
     pub fn with_store(ctx: &egui::Context, store: Store, render: Option<RenderState>) -> App {
+        App::with_engine(ctx, Engine::new(), store, render)
+    }
+
+    /// Seperti [`App::with_store`], dengan mesin yang ditentukan. Untuk
+    /// pengujian.
+    #[doc(hidden)]
+    pub fn with_engine(ctx: &egui::Context, engine: Engine, store: Store, render: Option<RenderState>) -> App {
         theme::install(ctx);
-        let engine = Arc::new(Engine::new());
+        let engine = Arc::new(engine);
         let for_images = Arc::clone(&engine);
         let fetch: Fetcher = Arc::new(move |url: &str| for_images.image(url).map_err(|err| err.to_string()));
         let (for_arrivals, arrivals) = mpsc::channel();
@@ -596,8 +720,16 @@ impl App {
             library,
             library_changed: false,
             library_written: now,
+            account: AccountState::SignedOut,
+            session: None,
+            turn: 0,
+            sign_in: None,
+            loaded_at: HashMap::new(),
+            pressed: Pressed::default(),
+            account_changed: false,
+            account_written: now,
             topics: HashMap::new(),
-            topics_at: now,
+            topics_at: HashMap::new(),
             home: Home::default(),
             search: None,
             search_id: 0,
@@ -632,10 +764,9 @@ impl App {
             ctx: ctx.clone(),
         };
         app.home.suggested = app.library.suggested(SUGGESTED_ITEMS);
-        app.load_topics();
-        if time::now().saturating_sub(app.library.latest_at) > LATEST_AGE {
-            app.check_subscriptions();
-        }
+        app.reopen_account();
+        app.load_route();
+        app.check_if_old();
         app
     }
 
@@ -675,6 +806,16 @@ impl App {
         &self.library
     }
 
+    pub fn account(&self) -> &AccountState {
+        &self.account
+    }
+
+    /// Daftar yang sedang dipakai: milik akun selama masuk, atau yang di
+    /// komputer ini.
+    pub fn lists(&self) -> &Lists {
+        self.account.personal().map_or(&self.library.lists, |personal| &personal.lists)
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -703,6 +844,11 @@ impl App {
     pub fn tick(&mut self, ctx: &egui::Context) {
         while let Ok(arrival) = self.arrivals.try_recv() {
             self.accept(arrival);
+        }
+        // Mesinnya melepas sesi yang ditolak YouTube.
+        if self.account.personal().is_some() && !self.engine.youtube.signed_in() {
+            self.leave(AccountState::Expired);
+            self.view.say(ctx, "Sesi akun Google sudah habis");
         }
         self.suggest(ctx);
 
@@ -746,6 +892,9 @@ impl App {
         if self.library_changed && self.library_written.elapsed() >= WRITE_EVERY {
             self.save_library();
         }
+        if self.account_changed && self.account_written.elapsed() >= WRITE_EVERY {
+            self.save_account();
+        }
     }
 
     /// Menggambar satu bingkai dan menjalankan apa yang diminta pengguna.
@@ -759,6 +908,7 @@ impl App {
         let countdown = self.countdown.as_ref().map(|countdown| {
             (&countdown.video, countdown.until.saturating_duration_since(Instant::now()).as_secs_f64())
         });
+        let personal = self.account.personal();
         let content = Content {
             route: &self.route,
             can_go_back: !self.history.is_empty(),
@@ -775,7 +925,9 @@ impl App {
                 Route::Playlist(id) => self.playlists.get(id),
                 _ => None,
             },
-            checking: self.checking,
+            checking: personal.map_or(self.checking, |personal| personal.is_waiting(Section::Latest)),
+            account: &self.account,
+            lists: personal.map_or(&self.library.lists, |personal| &personal.lists),
             library: &self.library,
             settings: &self.settings,
             start_menu: self.store.wants_start_menu(&self.settings),
@@ -985,7 +1137,7 @@ impl App {
         self.watching = Some(Watching::started(video));
         self.open_player();
         self.send(Request::Open { ticket, id: id.clone() });
-        self.send(Request::Details { ticket, id: id.clone() });
+        self.load_details();
         if matches!(self.route, Route::Watch(_)) {
             self.go(Route::Watch(id));
         }
@@ -1008,10 +1160,17 @@ impl App {
         }
         let id = watching.video.id.clone();
         self.open_player();
-        self.send(Request::Open { ticket, id: id.clone() });
+        self.send(Request::Open { ticket, id });
         if missing {
-            self.send(Request::Details { ticket, id });
+            self.load_details();
         }
+    }
+
+    /// Meminta keterangan video yang sedang ditonton.
+    fn load_details(&mut self) {
+        let Some(watching) = &self.watching else { return };
+        let (id, signed) = (watching.video.id.clone(), self.account.personal().is_some());
+        self.send(Request::Details { ticket: self.ticket, signed, id });
     }
 
     /// Membuka pemutar Windows di utas lain, sekali saja.
@@ -1294,26 +1453,22 @@ impl App {
             }
 
             Action::ToggleLater(video) => {
-                let kept = self.library.toggle_later(&video);
-                self.save_library();
+                let kept = self.toggle(Mark::Later(video));
                 self.view.say(&self.ctx, if kept { "Disimpan di Tonton nanti" } else { "Dihapus dari Tonton nanti" });
             }
             Action::ToggleLike(video) => {
-                self.library.toggle_like(&video);
-                self.save_library();
+                self.toggle(Mark::Liked(video));
             }
             Action::ToggleFollow(channel) => {
-                let kept = self.library.toggle_follow(&channel);
-                if kept {
+                let kept = self.toggle(Mark::Following(channel));
+                // Selama masuk, unggahannya baru ada setelah YouTube mencatat
+                // langganannya.
+                if kept && self.account.personal().is_none() {
                     self.check_subscriptions();
-                } else {
-                    self.library.latest.retain(|video| video.owner.id.as_deref() != Some(channel.id.as_str()));
                 }
-                self.save_library();
             }
             Action::ToggleSave(playlist) => {
-                self.library.toggle_save(&playlist);
-                self.save_library();
+                self.toggle(Mark::Saved(playlist));
             }
             Action::Forget(id) => {
                 self.library.forget(&id);
@@ -1325,6 +1480,10 @@ impl App {
                 self.home.suggested.clear();
                 self.save_library();
                 self.view.say(&self.ctx, "Riwayat dihapus");
+            }
+            Action::CheckSubscriptions if self.account.personal().is_some() => {
+                self.load_section(Section::Latest);
+                self.refresh(&[Section::Channels], LATEST_AGE);
             }
             Action::CheckSubscriptions => self.check_subscriptions(),
 
@@ -1357,6 +1516,14 @@ impl App {
                 if let Some(folder) = self.store.folder() {
                     let _ = std::fs::create_dir_all(folder);
                     let _ = std::process::Command::new("explorer").arg(folder).spawn();
+                }
+            }
+            Action::SignIn => self.start_sign_in(),
+            Action::CancelSignIn => self.cancel_sign_in(),
+            Action::SignOut => {
+                if self.account.personal().is_some() {
+                    self.leave(AccountState::SignedOut);
+                    self.view.say(&self.ctx, "Sudah keluar dari akun Google");
                 }
             }
             Action::Retry => self.retry(),
@@ -1405,18 +1572,33 @@ impl App {
             }
             Route::Channel(_) | Route::Playlist(_) | Route::Watch(_) => {}
         }
+        if self.route == Route::Home {
+            self.home.suggested = self.library.suggested(SUGGESTED_ITEMS);
+        }
+        self.load_route();
+    }
+
+    /// Memuat isi halaman yang sedang dibuka kalau belum ada, tadi gagal, atau
+    /// sudah lama.
+    fn load_route(&mut self) {
+        let personal = self.account.personal();
+        let signed = personal.is_some();
+        let general = personal.is_none_or(|personal| !personal.has_home());
         match self.route.clone() {
-            Route::Home | Route::Topic(_) => {
-                self.home.suggested = self.library.suggested(SUGGESTED_ITEMS);
-                if self.topics_at.elapsed() > TOPICS_AGE {
-                    self.load_topics();
+            Route::Home => {
+                self.refresh(&[Section::Home], TOPICS_AGE);
+                // Saat aplikasi baru dibuka, yang lain menunggu berandanya.
+                if self.loaded_at.contains_key(&Section::Latest) {
+                    self.refresh(&BASICS, LATEST_AGE);
+                }
+                if general {
+                    self.need_topics(&Topic::ALL);
                 }
             }
-            Route::Subscriptions => {
-                if time::now().saturating_sub(self.library.latest_at) > LATEST_AGE {
-                    self.check_subscriptions();
-                }
-            }
+            Route::Topic(topic) => self.need_topics(&[topic]),
+            Route::Subscriptions if signed => self.refresh(&[Section::Latest, Section::Channels], LATEST_AGE),
+            Route::Library if signed => self.refresh(&COLLECTION, COLLECTION_AGE),
+            Route::Subscriptions => self.check_if_old(),
             Route::Channel(id) => {
                 let fine = self.channels.get(&id).is_some_and(|view| !matches!(view.page, Load::Failed { .. }));
                 if !fine {
@@ -1509,19 +1691,292 @@ impl App {
         self.go(Route::Watch(id));
     }
 
-    fn load_topics(&mut self) {
-        self.topics_at = Instant::now();
-        for topic in Topic::ALL {
-            self.load_topic(topic);
+    /// Memuat topik yang belum ada, kosong, tadi gagal, atau sudah lama.
+    fn need_topics(&mut self, topics: &[Topic]) {
+        for topic in topics {
+            let fine = match self.topics.get(topic) {
+                Some(Load::Ready(shelves)) => !shelves.is_empty(),
+                Some(Load::Loading) => true,
+                Some(Load::Failed { .. }) | None => false,
+            };
+            let recent = self.topics_at.get(topic).is_some_and(|at| at.elapsed() <= TOPICS_AGE);
+            if !fine || !recent {
+                self.load_topic(*topic);
+            }
         }
     }
 
     /// Memuat topik. Isi lamanya tetap tampil sampai yang baru datang.
     fn load_topic(&mut self, topic: Topic) {
-        if self.topics.get(&topic).and_then(Load::ready).is_none() {
+        self.topics_at.insert(topic, Instant::now());
+        if self.topics.get(&topic).and_then(Load::ready).is_none_or(Vec::is_empty) {
             self.topics.insert(topic, Load::Loading);
         }
         self.send(Request::Topic(topic));
+    }
+
+    /// Menyusun ulang bahan beranda: dari rekomendasi akun, atau dari topik
+    /// setelah semuanya datang, supaya gambar besarnya tidak berganti-ganti
+    /// selama dimuat.
+    fn arrange_home(&mut self) {
+        let suggested = self.library.suggested(SUGGESTED_ITEMS);
+        if let Some(personal) = self.account.personal().filter(|personal| personal.has_home()) {
+            self.home = Home { hero: personal.top(HERO_ITEMS), suggested, news: Vec::new() };
+            return;
+        }
+        let settled =
+            Topic::ALL.iter().all(|topic| self.topics.get(topic).is_some_and(|shelves| !shelves.is_loading()));
+        if settled {
+            self.home = arrange(&self.topics, suggested);
+        }
+    }
+
+    /// Memakai lagi akun dari terakhir kali aplikasi dibuka.
+    fn reopen_account(&mut self) {
+        let Some(saved) = self.store.load_account() else { return };
+        let Some(session) = Session::new(saved.cookies) else { return self.store.clear_account() };
+        self.engine.youtube.set_session(Some(session.clone()));
+        self.session = Some(session);
+        self.account = AccountState::SignedIn(Box::new(Personal::known(saved.account, saved.lists)));
+    }
+
+    /// Membuka halaman masuk Google di jendelanya sendiri.
+    fn start_sign_in(&mut self) {
+        if matches!(self.account, AccountState::SignedIn(_) | AccountState::SigningIn { .. }) {
+            return;
+        }
+        self.pause();
+        self.turn += 1;
+        let window = login::Handle::default();
+        self.sign_in = Some(window.clone());
+        self.account = AccountState::SigningIn { checking: false };
+        self.send(Request::SignIn { turn: self.turn, window });
+    }
+
+    fn cancel_sign_in(&mut self) {
+        if !matches!(self.account, AccountState::SigningIn { .. }) {
+            return;
+        }
+        self.turn += 1;
+        if let Some(window) = self.sign_in.take() {
+            window.close();
+        }
+        self.engine.youtube.set_session(None);
+        self.account = AccountState::SignedOut;
+    }
+
+    /// Jendela masuknya selesai atau ditutup.
+    fn accept_sign_in(&mut self, outcome: SignIn) {
+        self.sign_in = None;
+        self.window(egui::ViewportCommand::Focus);
+        match outcome {
+            SignIn::Signed(session) => self.welcome(session),
+            SignIn::Cancelled => self.account = AccountState::SignedOut,
+            SignIn::Failed(detail) => self.sign_in_failed(detail),
+        }
+    }
+
+    fn sign_in_failed(&mut self, detail: String) {
+        self.engine.youtube.set_session(None);
+        self.account = AccountState::Failed(detail);
+        self.view.show_account(&self.ctx);
+    }
+
+    /// Mencoba sesi yang baru ke YouTube.
+    fn welcome(&mut self, session: Session) {
+        self.engine.youtube.set_session(Some(session.clone()));
+        self.account = AccountState::SigningIn { checking: true };
+        self.send(Request::Welcome { turn: self.turn, session });
+    }
+
+    /// Masuk dengan `session` tanpa jendela Google. Untuk pengujian.
+    #[doc(hidden)]
+    pub fn sign_in_with(&mut self, session: Session) {
+        self.turn += 1;
+        self.welcome(session);
+    }
+
+    fn accept_welcome(&mut self, session: Session, outcome: Result<Account, Error>) {
+        let known = outcome.is_ok();
+        let account = match outcome {
+            Ok(account) => account,
+            Err(Error::SignedOut) => {
+                let detail =
+                    "Google menerima masuknya, tetapi YouTube tidak mengenali sesinya. Coba masuk sekali lagi.";
+                return self.sign_in_failed(detail.to_owned());
+            }
+            // Jaringan yang terputus sebentar tidak membatalkan masuknya. Nama
+            // dan fotonya ditanyakan lagi bersama bagian lain.
+            Err(_) => Account { name: "Akun Google".to_owned(), ..Account::default() },
+        };
+        self.view.say(&self.ctx, format!("Masuk sebagai {}", account.name));
+        let mut personal = Personal::known(account, Lists::default());
+        self.loaded_at.clear();
+        if known {
+            personal.progress.insert(Section::Identity, Load::Ready(()));
+            self.loaded_at.insert(Section::Identity, Instant::now());
+        }
+        self.session = Some(session);
+        self.account = AccountState::SignedIn(Box::new(personal));
+        self.save_account();
+        self.refresh(&[Section::Home], TOPICS_AGE);
+        self.refresh(&BASICS, LATEST_AGE);
+        self.account_switched();
+    }
+
+    /// Berhenti memakai akun dan menghapusnya dari komputer ini. Daftar yang di
+    /// komputer ini tampil lagi.
+    fn leave(&mut self, state: AccountState) {
+        self.turn += 1;
+        self.engine.youtube.set_session(None);
+        self.session = None;
+        self.account = state;
+        self.account_changed = false;
+        self.store.clear_account();
+        self.loaded_at.clear();
+        self.pressed.clear();
+        // Tonton nanti dan video yang disukai hanya bisa dibuka pemiliknya.
+        let private = |route: &Route| matches!(route, Route::Playlist(id) if id == LATER || id == LIKED);
+        self.history.retain(|route| !private(route));
+        self.forward.retain(|route| !private(route));
+        if private(&self.route) {
+            self.route = Route::Library;
+        }
+        self.account_switched();
+        self.check_if_old();
+    }
+
+    /// Menyesuaikan yang sedang tampil setelah akunnya berganti. Isi playlist
+    /// dan keterangan video bergantung pada siapa yang membacanya.
+    fn account_switched(&mut self) {
+        self.playlists.clear();
+        self.play_when_loaded = None;
+        if let Some(watching) = &mut self.watching {
+            watching.liked = None;
+        }
+        self.load_details();
+        self.home = Home { suggested: self.library.suggested(SUGGESTED_ITEMS), ..Home::default() };
+        self.arrange_home();
+        self.load_route();
+    }
+
+    /// Memuat satu bagian akun, kecuali sedang dimuat. Isi lamanya tetap tampil
+    /// sampai yang baru datang.
+    fn load_section(&mut self, section: Section) {
+        let turn = self.turn;
+        let Some(personal) = self.account.personal_mut() else { return };
+        if matches!(personal.progress.get(&section), Some(Load::Loading)) {
+            return;
+        }
+        personal.progress.insert(section, Load::Loading);
+        self.loaded_at.insert(section, Instant::now());
+        self.send(Request::Section { turn, section });
+    }
+
+    /// Memuat bagian akun yang belum ada, tadi gagal, atau lebih lama dari
+    /// `age`.
+    fn refresh(&mut self, sections: &[Section], age: Duration) {
+        for section in sections {
+            let Some(personal) = self.account.personal() else { return };
+            let recent = self.loaded_at.get(section).is_some_and(|at| at.elapsed() <= age);
+            if !recent || personal.failure(*section).is_some() {
+                self.load_section(*section);
+            }
+        }
+    }
+
+    fn accept_section(&mut self, section: Section, portion: Load<Portion>) {
+        let Some(personal) = self.account.personal_mut() else { return };
+        let progress = match portion {
+            Load::Ready(portion) => {
+                personal.put(section, portion, time::now());
+                self.pressed.apply(personal);
+                self.account_changed = true;
+                Load::Ready(())
+            }
+            Load::Failed { offline, detail } => Load::Failed { offline, detail },
+            Load::Loading => return,
+        };
+        personal.progress.insert(section, progress);
+        if section == Section::Home {
+            let general = !personal.has_home();
+            self.arrange_home();
+            self.refresh(&BASICS, LATEST_AGE);
+            if general && self.route == Route::Home {
+                self.need_topics(&Topic::ALL);
+            }
+        }
+        if !self.expects_account() {
+            self.pressed.caught_up();
+        }
+    }
+
+    /// Masih menunggu isi akun yang bisa jadi belum menghitung tombol yang
+    /// baru ditekan.
+    fn expects_account(&self) -> bool {
+        self.account.personal().is_some_and(Personal::is_loading)
+            || self.watching.as_ref().is_some_and(|watching| watching.details.is_loading())
+    }
+
+    /// Yang ditunjukkan sebuah tombol sekarang.
+    fn is_on(&self, mark: &Mark) -> bool {
+        let watching = self.watching.as_ref();
+        let liked = match mark {
+            Mark::Liked(video) => watching.filter(|watching| watching.video.id == video.id).and_then(|it| it.liked),
+            _ => None,
+        };
+        liked.unwrap_or_else(|| mark.is_on(self.lists()))
+    }
+
+    fn set_mark(&mut self, mark: &Mark, on: bool) {
+        if let (Mark::Liked(video), Some(watching)) = (mark, &mut self.watching)
+            && watching.video.id == video.id
+            && watching.liked.is_some()
+        {
+            watching.liked = Some(on);
+        }
+        match &mut self.account {
+            AccountState::SignedIn(personal) => {
+                personal.set(mark, on);
+                self.account_changed = true;
+            }
+            _ => mark.set(&mut self.library.lists, on),
+        }
+    }
+
+    /// Menekan sebuah tombol: memasukkan ke daftar, atau mengeluarkan. Selama
+    /// masuk, YouTube diberi tahu juga. Mengembalikan keadaan barunya.
+    fn toggle(&mut self, mark: Mark) -> bool {
+        let on = !self.is_on(&mark);
+        self.set_mark(&mark, on);
+        if self.account.personal().is_none() {
+            self.save_library();
+        } else if self.pressed.press(&mark, on) {
+            self.send(Request::Mark { turn: self.turn, mark, on });
+        }
+        on
+    }
+
+    /// Jawaban YouTube untuk sebuah tombol.
+    fn accept_mark(&mut self, mark: Mark, on: bool, done: bool) {
+        let wanted = self.pressed.answered(&mark).unwrap_or(on);
+        if done && self.expects_account() {
+            self.pressed.settle(mark.clone(), on);
+        }
+        // Tombolnya sudah ditekan lagi selama ditunggu.
+        if done && wanted != on {
+            self.pressed.press(&mark, wanted);
+            return self.send(Request::Mark { turn: self.turn, mark, on: wanted });
+        }
+        if !done && wanted == on {
+            self.set_mark(&mark, !on);
+            self.view.say(&self.ctx, "Tidak tersimpan di akun YouTube. Coba lagi.");
+        }
+        // Kanal yang baru dilanggani, atau yang batal dilepas, membawa
+        // unggahannya.
+        if matches!(mark, Mark::Following(_)) && self.is_on(&mark) {
+            self.load_section(Section::Latest);
+        }
     }
 
     fn load_channel(&mut self, id: String) {
@@ -1595,26 +2050,26 @@ impl App {
                 view.loading_more = true;
                 (List::Playlist(id.clone()), token)
             }
-            _ => return,
+            Route::Home | Route::Subscriptions | Route::Library => {
+                let section = match self.route {
+                    Route::Home => Section::Home,
+                    Route::Subscriptions => Section::Latest,
+                    _ => Section::History,
+                };
+                let stream = self.account.personal_mut().and_then(|personal| personal.stream_mut(section));
+                let Some(stream) = stream.filter(|stream| !stream.loading_more) else { return };
+                let Some(token) = stream.more.clone() else { return };
+                stream.loading_more = true;
+                (List::Account { turn: self.turn, section }, token)
+            }
+            Route::Topic(_) | Route::Settings | Route::Watch(_) => return,
         };
         self.send(Request::More { list, token });
     }
 
     fn retry(&mut self) {
         match self.route.clone() {
-            Route::Home => {
-                let broken: Vec<Topic> = Topic::ALL
-                    .into_iter()
-                    .filter(|topic| !matches!(self.topics.get(topic), Some(Load::Ready(_) | Load::Loading)))
-                    .collect();
-                for topic in broken {
-                    self.load_topic(topic);
-                }
-            }
-            Route::Topic(topic) => {
-                self.topics.insert(topic, Load::Loading);
-                self.send(Request::Topic(topic));
-            }
+            Route::Home | Route::Topic(_) | Route::Subscriptions | Route::Library => self.load_route(),
             Route::Search => {
                 if let Some((query, filter)) = self.search.as_ref().map(|search| (search.query.clone(), search.filter))
                 {
@@ -1626,16 +2081,27 @@ impl App {
                 _ => self.load_channel(id),
             },
             Route::Playlist(id) => self.load_playlist(id),
-            Route::Watch(_) | Route::Subscriptions | Route::Library | Route::Settings => {}
+            Route::Watch(_) | Route::Settings => {}
         }
     }
 
+    /// Memeriksa unggahan kanal langganan di komputer ini.
     fn check_subscriptions(&mut self) {
-        if self.library.channels.is_empty() || self.checking {
+        let channels = &self.library.lists.channels;
+        if channels.is_empty() || self.checking {
             return;
         }
         self.checking = true;
-        self.send(Request::Latest(self.library.channels.clone()));
+        self.send(Request::Latest(channels.clone()));
+    }
+
+    /// Seperti [`App::check_subscriptions`], kalau sudah lama tidak diperiksa.
+    /// Tidak selama masuk, karena daftar itu tidak tampil.
+    fn check_if_old(&mut self) {
+        let age = time::now().saturating_sub(self.library.lists.latest_at);
+        if self.account.personal().is_none() && age > LATEST_AGE.as_secs() {
+            self.check_subscriptions();
+        }
     }
 
     fn toggle_pause(&mut self) {
@@ -1818,6 +2284,18 @@ impl App {
         let _ = self.store.save_library(&self.library);
     }
 
+    fn save_account(&mut self) {
+        self.account_changed = false;
+        self.account_written = Instant::now();
+        let (Some(session), Some(personal)) = (&self.session, self.account.personal()) else { return };
+        let saved = SavedAccount {
+            cookies: session.cookies().to_vec(),
+            account: personal.account.clone(),
+            lists: personal.lists.clone(),
+        };
+        let _ = self.store.save_account(&saved);
+    }
+
     /// Menulis semua yang belum tersimpan, saat jendelanya ditutup.
     pub fn save(&mut self) {
         let snapshot = self.snapshot();
@@ -1826,6 +2304,9 @@ impl App {
         }
         if self.library_changed {
             self.save_library();
+        }
+        if self.account_changed {
+            self.save_account();
         }
         self.save_settings();
     }
@@ -1858,13 +2339,7 @@ impl App {
                 if !keep {
                     self.topics.insert(topic, shelves);
                 }
-                let settled =
-                    Topic::ALL.iter().all(|topic| self.topics.get(topic).is_some_and(|shelves| !shelves.is_loading()));
-                // Disusun setelah semua topik datang, supaya gambar besarnya
-                // tidak berganti-ganti selama dimuat.
-                if settled {
-                    self.home = arrange(&self.topics, self.library.suggested(SUGGESTED_ITEMS));
-                }
+                self.arrange_home();
             }
             Arrival::Search { id, page } => {
                 if let Some(search) = self.search.as_mut().filter(|search| search.id == id) {
@@ -1918,7 +2393,11 @@ impl App {
                     player.replace(*source);
                 }
             }
-            Arrival::Details { ticket, details } if ticket == self.ticket => self.accept_details(details),
+            Arrival::Details { ticket, signed, details }
+                if ticket == self.ticket && signed == self.account.personal().is_some() =>
+            {
+                self.accept_details(details);
+            }
             Arrival::Comments { ticket, part, comments } if ticket == self.ticket => {
                 self.accept_comments(part, comments);
             }
@@ -1940,10 +2419,16 @@ impl App {
                 self.checking = false;
                 // Tidak ada satu pun yang terbaca berarti internetnya terputus.
                 if !videos.is_empty() {
-                    self.library.set_latest(videos, time::now());
+                    self.library.lists.set_latest(videos, time::now());
                     self.library_changed = true;
                 }
             }
+            Arrival::SignIn { turn, outcome } if turn == self.turn => self.accept_sign_in(outcome),
+            Arrival::Welcome { turn, session, outcome } if turn == self.turn => self.accept_welcome(session, outcome),
+            Arrival::Section { turn, section, portion } if turn == self.turn => self.accept_section(section, portion),
+            Arrival::Mark { turn, mark, on, done } if turn == self.turn => self.accept_mark(mark, on, done),
+            // Jawaban untuk akun yang sudah ditinggalkan.
+            Arrival::SignIn { .. } | Arrival::Welcome { .. } | Arrival::Section { .. } | Arrival::Mark { .. } => {}
             Arrival::Resolve(Ok(id)) => self.go(Route::Channel(id)),
             Arrival::Resolve(Err(_)) => self.view.say(&self.ctx, "Kanal itu tidak ditemukan"),
             Arrival::Player(outcome) => {
@@ -2002,6 +2487,13 @@ impl App {
                 if let Load::Ready(page) = &mut view.page {
                     append(&mut page.feed, feed);
                 }
+            }
+            List::Account { turn, section } => {
+                let personal = self.account.personal_mut().filter(|_| turn == self.turn);
+                let stream = personal.and_then(|personal| personal.stream_mut(section));
+                // Deretan yang sementara itu dimuat ulang tidak disambung.
+                let Some(stream) = stream.filter(|stream| stream.loading_more) else { return };
+                stream.extend(feed);
             }
             List::Related(ticket) => {
                 let Some(watching) = self.watching.as_mut().filter(|_| ticket == self.ticket) else { return };
@@ -2064,7 +2556,20 @@ impl App {
 
     fn accept_details(&mut self, details: Load<Details>) {
         let Some(watching) = &mut self.watching else { return };
+        // Keterangan yang gagal dimuat ulang tidak menghapus yang lama.
+        if matches!(details, Load::Failed { .. }) && watching.details.ready().is_some() {
+            return;
+        }
+        let mut following = None;
         if let Load::Ready(details) = &details {
+            let chosen = self.pressed.chosen(&Mark::Liked(watching.video.clone()));
+            watching.liked = details.liked.map(|liked| chosen.unwrap_or(liked));
+            let channel = Mark::Following(details.channel.clone());
+            let chosen = self.pressed.chosen(&channel);
+            // Halaman tanpa keterangan kanal tidak mengatakan apa-apa tentang
+            // langganannya.
+            let subscribed = details.subscribed.filter(|_| !details.channel.id.is_empty());
+            following = subscribed.map(|on| (channel, chosen.unwrap_or(on)));
             let video = &mut watching.video;
             if video.title.is_empty() {
                 video.title.clone_from(&details.title);
@@ -2085,6 +2590,13 @@ impl App {
             }
         }
         watching.details = details;
+        // Daftar kanalnya disamakan dengan yang dikatakan YouTube di sini.
+        if let Some((channel, on)) = following.filter(|(channel, on)| channel.is_on(self.lists()) != *on) {
+            self.set_mark(&channel, on);
+        }
+        if !self.expects_account() {
+            self.pressed.caught_up();
+        }
     }
 
     fn accept_comments(&mut self, part: Part, comments: Load<Comments>) {

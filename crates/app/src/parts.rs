@@ -17,7 +17,7 @@ use crate::gerak;
 use crate::images::Images;
 use crate::paint::{self, Side};
 use crate::player::State;
-use crate::store::Library;
+use crate::store::{Library, Lists};
 use crate::theme;
 use crate::view::{Action, Content, Route, menu_frame};
 use crate::widgets::{self, ButtonLook, Icon, PillLook};
@@ -25,7 +25,9 @@ use crate::widgets::{self, ButtonLook, Icon, PillLook};
 /// Yang dibawa tiap potongan tampilan selagi menggambar.
 pub struct Cx<'a> {
     pub images: &'a mut Images,
-    /// Untuk menandai video yang disimpan dan sejauh mana sudah ditonton.
+    /// Untuk menandai yang disimpan dan yang dilanggani.
+    pub lists: &'a Lists,
+    /// Untuk menandai sejauh mana sebuah video sudah ditonton.
     pub library: &'a Library,
     /// ID video yang sedang ditonton.
     pub watching: Option<&'a str>,
@@ -57,6 +59,7 @@ impl<'a> Cx<'a> {
     pub fn new(images: &'a mut Images, content: &Content<'a>, actions: &'a mut Vec<Action>) -> Cx<'a> {
         Cx {
             images,
+            lists: content.lists,
             library: content.library,
             watching: content.watching.map(|watching| watching.video.id.as_str()),
             moving: content.player.state == State::Playing,
@@ -252,7 +255,7 @@ pub fn video_name(video: &Video) -> String {
 /// Pilihan untuk satu video, di menu titik tiga dan di klik kanan.
 fn video_menu(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video) {
     ui.spacing_mut().item_spacing.y = 2.0;
-    let later = cx.library.is_later(&video.id);
+    let later = cx.lists.is_later(&video.id);
     let (icon, label) = if later { (Icon::Check, "Hapus dari Tonton nanti") } else { (Icon::Clock, "Tonton nanti") };
     if widgets::menu_row(ui, Some(icon), label, None, later).clicked() {
         cx.actions.push(Action::ToggleLater(video.clone()));
@@ -352,7 +355,7 @@ fn video_picture(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, video: &Video, id: Id
     if lit <= 0.01 || small {
         return false;
     }
-    let later = cx.library.is_later(&video.id);
+    let later = cx.lists.is_later(&video.id);
     let button = Rect::from_center_size(rect.right_top() + vec2(-24.0, 24.0), Vec2::splat(34.0));
     let label = if later { "Hapus dari Tonton nanti" } else { "Tonton nanti" };
     let icon = if later { Icon::Check } else { Icon::Clock };
@@ -981,6 +984,10 @@ fn short_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, width: f32) {
     }
 }
 
+/// Kartu playlist paling sempit, dan jarak antarkartunya.
+pub const PLAYLIST_SMALLEST: f32 = 218.0;
+pub const PLAYLIST_GAP: f32 = 4.0;
+
 /// Tinggi dua lembar yang mengintip di atas gambar playlist.
 const STACK: f32 = 12.0;
 
@@ -1016,7 +1023,8 @@ pub fn playlist_strip(
 ) {
     let mut opened = Vec::new();
     let link = open.map(|route| (&mut opened, Action::Go(route)));
-    strip(ui, salt, title, link, Lane::cards(218.0, 4.0), playlists.len(), |ui, index, width| {
+    let lane = Lane::cards(PLAYLIST_SMALLEST, PLAYLIST_GAP);
+    strip(ui, salt, title, link, lane, playlists.len(), |ui, index, width| {
         playlist_card(ui, cx, playlists[index], width);
     });
     cx.actions.append(&mut opened);
@@ -1024,12 +1032,12 @@ pub fn playlist_strip(
 
 /// Kisi playlist.
 pub fn playlist_grid<'a>(ui: &mut Ui, cx: &mut Cx<'_>, playlists: impl Iterator<Item = &'a Playlist>) {
-    let (fits, width) = spread(ui.available_width(), 218.0, 4.0);
+    let (fits, width) = spread(ui.available_width(), PLAYLIST_SMALLEST, PLAYLIST_GAP);
     let mut playlists = playlists.peekable();
     ui.spacing_mut().item_spacing.y = 10.0;
     while playlists.peek().is_some() {
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = PLAYLIST_GAP;
             for playlist in playlists.by_ref().take(fits) {
                 playlist_card(ui, cx, playlist, width);
             }
@@ -1125,7 +1133,7 @@ pub fn playlist_line(ui: &mut Ui, cx: &mut Cx<'_>, playlist: &Playlist) {
 
 /// Tombol berlangganan sebuah kanal.
 pub fn follow_button(ui: &mut Ui, cx: &mut Cx<'_>, channel: &Channel) -> Response {
-    let following = cx.library.is_following(&channel.id);
+    let following = cx.lists.is_following(&channel.id);
     let (icon, label, look) = if following {
         (Icon::Check, "Berlangganan", PillLook::On)
     } else {

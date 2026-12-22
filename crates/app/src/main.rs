@@ -7,6 +7,11 @@ use std::process::ExitCode;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
+    // Program yang sama juga menjalankan jendela masuk Google, sebagai proses
+    // anak aplikasi.
+    if let Some(code) = bftx_video_app::login::run_if_asked() {
+        return code;
+    }
     match bftx_video_app::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

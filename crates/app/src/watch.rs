@@ -1195,7 +1195,7 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx<'_>, watching: &Watching, details: Optio
     let one_row = ui.available_width() >= 640.0;
 
     let like = |ui: &mut Ui, cx: &mut Cx<'_>| {
-        let liked = cx.library.is_liked(&video.id);
+        let liked = watching.liked.unwrap_or_else(|| cx.lists.is_liked(&video.id));
         let (icon, look) = if liked { (Icon::HeartFilled, PillLook::On) } else { (Icon::Heart, PillLook::Quiet) };
         let likes = details.and_then(|details| details.likes.as_deref()).unwrap_or("Suka");
         let label = if liked { "Batal suka" } else { "Suka" };
@@ -1204,7 +1204,7 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx<'_>, watching: &Watching, details: Optio
         }
     };
     let later = |ui: &mut Ui, cx: &mut Cx<'_>| {
-        let later = cx.library.is_later(&video.id);
+        let later = cx.lists.is_later(&video.id);
         let (icon, look) = if later { (Icon::Check, PillLook::On) } else { (Icon::Clock, PillLook::Quiet) };
         if widgets::small_pill(ui, Some(icon), "Tonton nanti", "Tonton nanti", look).clicked() {
             cx.actions.push(Action::ToggleLater(video.clone()));

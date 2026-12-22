@@ -1,6 +1,7 @@
 //! Mesin BFTX Video: beranda, pencarian, kanal, playlist, keterangan video,
 //! dan alamat videonya. Antarmuka hanya memanggil apa yang ada di sini.
 
+pub mod account;
 pub mod error;
 pub mod hls;
 pub mod http;
@@ -38,6 +39,14 @@ impl Engine {
     pub fn new() -> Engine {
         let agent = http::new_agent();
         Engine { youtube: youtube::Client::new(agent.clone()), agent }
+    }
+
+    /// Mesin yang bertanya ke `server` sebagai ganti situs YouTube. Hanya
+    /// untuk pengujian.
+    #[doc(hidden)]
+    pub fn for_server(server: &str) -> Engine {
+        let agent = http::agent(false);
+        Engine { youtube: youtube::Client::for_server(agent.clone(), server), agent }
     }
 
     /// Mencari alamat sebuah video dan menyiapkan daftar HLS-nya untuk

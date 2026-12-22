@@ -99,11 +99,11 @@ fn channel(engine: &Engine, id: &str) -> Result<()> {
         );
         opened.feed.items.iter().take(2).for_each(|item| println!("    {}", line(item)));
         if let Some(token) = &opened.feed.more {
-            show_more(engine, More::Browse, token)?;
+            show_more(engine, More::Channel, token)?;
         }
         if let Some((name, token)) = opened.sorts.get(1) {
             println!("    urutan {name}:");
-            show_more(engine, More::Browse, token)?;
+            show_more(engine, More::Channel, token)?;
         }
     }
     let latest = engine.youtube.latest(&id)?;
@@ -118,7 +118,7 @@ fn playlist(engine: &Engine, id: &str) -> Result<()> {
     println!("keterangan: {:?}", page.description.map(|text| text.chars().take(80).collect::<String>()));
     println!("{}, lanjutan {}", count(&page.feed.items), page.feed.more.is_some());
     page.feed.items.iter().take(3).for_each(|item| println!("    {}", line(item)));
-    page.feed.more.map_or(Ok(()), |token| show_more(engine, More::Browse, &token))
+    page.feed.more.map_or(Ok(()), |token| show_more(engine, More::Playlist, &token))
 }
 
 fn watch(engine: &Engine, id: &str) -> Result<()> {

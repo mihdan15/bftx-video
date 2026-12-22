@@ -76,6 +76,8 @@ pub enum Icon {
     /// Daftar dengan tanda putar, untuk playlist dan antrean.
     List,
     Trash,
+    /// Panah keluar pintu, untuk keluar dari akun.
+    Leave,
     /// Tombol jendela.
     Minimize,
     Maximize,
@@ -199,16 +201,20 @@ pub fn icon_button(
         ButtonLook::Ghost | ButtonLook::Soft | ButtonLook::Clear | ButtonLook::Switch(_) => radius * 1.05,
         ButtonLook::Over => radius * 0.95,
     };
-    let area = Rect::from_center_size(center, Vec2::splat(size));
-    if icon == Icon::Loading {
-        let turn = ui.input(|input| input.time) as f32 * 0.9;
-        paint_spinner(painter, center, size * 0.38, turn, ink);
-        ui.ctx().request_repaint();
-    } else {
-        paint_icon(painter, area, icon, ink);
-    }
+    glyph(ui, Rect::from_center_size(center, Vec2::splat(size)), icon, ink);
 
     if enabled { response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label) } else { response }
+}
+
+/// Ikon sebuah kendali. [`Icon::Loading`] berputar.
+fn glyph(ui: &Ui, area: Rect, icon: Icon, color: Color32) {
+    if icon == Icon::Loading {
+        let turn = ui.input(|input| input.time) as f32 * 0.9;
+        paint_spinner(ui.painter(), area.center(), area.width() * 0.38, turn, color);
+        ui.ctx().request_repaint();
+    } else {
+        paint_icon(ui.painter(), area, icon, color);
+    }
 }
 
 /// Menggambar ikon di dalam `area`. Titik-titiknya ditulis dalam satuan 0
@@ -390,6 +396,12 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.line_segment([at(0.14, 0.26), at(0.86, 0.26)], stroke);
             painter.add(Shape::line(vec![at(0.36, 0.25), at(0.40, 0.14), at(0.60, 0.14), at(0.64, 0.25)], stroke));
             painter.add(Shape::line(vec![at(0.24, 0.27), at(0.29, 0.86), at(0.71, 0.86), at(0.76, 0.27)], stroke));
+        }
+        Icon::Leave => {
+            let door = [(0.40, 0.84), (0.24, 0.84), (0.16, 0.76), (0.16, 0.24), (0.24, 0.16), (0.40, 0.16)];
+            painter.add(Shape::line(door.map(|(x, y)| at(x, y)).to_vec(), stroke));
+            painter.line_segment([at(0.40, 0.50), at(0.84, 0.50)], stroke);
+            painter.add(Shape::line(vec![at(0.66, 0.32), at(0.84, 0.50), at(0.66, 0.68)], stroke));
         }
         Icon::Settings => {
             // Lingkaran dengan delapan gigi.
@@ -593,7 +605,7 @@ fn pill(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, look: PillLook
         if let Some(icon) = icon {
             let area = Rect::from_min_size(pos2(left, rect.center().y - icon_side / 2.0), Vec2::splat(icon_side));
             let color = if look == PillLook::On { theme::PINK } else { ink };
-            paint_icon(ui.painter(), area.scale_from_center(swell), icon, color);
+            glyph(ui, area.scale_from_center(swell), icon, color);
             left += icon_side + gap;
         }
         ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, ink);

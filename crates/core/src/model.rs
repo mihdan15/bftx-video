@@ -109,6 +109,11 @@ pub fn thumbnail(id: &str, pixels: f32) -> String {
     format!("https://i.ytimg.com/vi/{id}/{file}.jpg")
 }
 
+/// ID playlist Tonton nanti milik akun.
+pub const LATER: &str = "WL";
+/// ID playlist video yang disukai akun.
+pub const LIKED: &str = "LL";
+
 /// Satu playlist di daftar mana pun.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Playlist {
@@ -134,6 +139,16 @@ pub struct Channel {
     pub handle: Option<String>,
     #[serde(default)]
     pub about: Option<String>,
+}
+
+/// Akun Google yang dipakai.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub name: String,
+    /// Nama pengenalnya, misalnya "@contoh". Akun tanpa kanal YouTube tidak
+    /// punya.
+    pub handle: Option<String>,
+    pub photo: Option<String>,
 }
 
 /// Isi rak dan hasil pencarian.
@@ -246,11 +261,14 @@ pub struct SearchPage {
 /// Asal sebuah kunci lanjutan, karena tiap daftar dilanjutkan di tempat lain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum More {
-    /// Beranda topik, kanal, dan playlist.
-    Browse,
+    /// Tab kanal.
+    Channel,
     Search,
     /// Video terkait.
     Related,
+    Playlist,
+    /// Halaman akun: rekomendasi, langganan, dan riwayat.
+    Account,
 }
 
 /// Topik beranda.
@@ -288,6 +306,11 @@ pub struct Details {
     /// Umurnya, misalnya "12 tahun yang lalu".
     pub age: Option<String>,
     pub likes: Option<String>,
+    /// Sudah disukai akun yang masuk. Kosong kalau keterangannya dibaca tanpa
+    /// akun.
+    pub liked: Option<bool>,
+    /// Kanalnya dilanggani akun yang masuk. Kosong kalau dibaca tanpa akun.
+    pub subscribed: Option<bool>,
     pub description: String,
     pub related: Vec<Video>,
     /// Kunci untuk meminta video terkait berikutnya.

@@ -3,17 +3,20 @@
 
 use std::time::Duration;
 
-use bftx_video_core::model::{Channel, ChannelPage, ChannelTab, Feed, Filter, Item, Playlist, Shelf, Topic, Video};
+use bftx_video_core::model::{
+    Channel, ChannelPage, ChannelTab, Feed, Filter, Item, LATER, LIKED, Playlist, Shelf, Topic, Video,
+};
 use bftx_video_core::time;
 use eframe::egui::{
     Align, Color32, CursorIcon, Frame, Id, Layout, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
     Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use crate::account::{self, AccountState, Personal, Section};
 use crate::gerak;
 use crate::paint::{self, Side};
 use crate::parts::{self, Credit, Cx, INSET, LineLook};
-use crate::view::{Action, ChannelView, Content, Load, PlaylistView, Route, Search, TabView, ViewState, topic_icon};
+use crate::view::{Action, ChannelView, Content, Load, Route, Search, TabView, ViewState, topic_icon};
 use crate::widgets::{self, Icon, PillLook};
 use crate::{theme, watch};
 
@@ -35,10 +38,10 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         Route::Topic(topic) => topic_page(ui, cx, *topic, content.topics.get(topic)),
         Route::Search => search(ui, cx, content.search),
         Route::Subscriptions => subscriptions(ui, cx, content),
-        Route::Library => library(ui, state, cx),
+        Route::Library => library(ui, state, cx, content),
         Route::Settings => settings(ui, cx, content),
         Route::Channel(id) => channel(ui, cx, id, content.channel),
-        Route::Playlist(id) => playlist(ui, cx, id, content.playlist),
+        Route::Playlist(id) => playlist(ui, cx, id, content),
         Route::Watch(_) => watch::page(ui, state, cx, content),
     }
 }
@@ -77,14 +80,113 @@ impl Gap {
     }
 }
 
+/// Video yang ditinggalkan di tengah jalan, tanpa yang sedang diputar karena
+/// sudah terlihat di pojok.
+fn unfinished<'a>(cx: &Cx<'a>) -> Vec<&'a Video> {
+    let videos = cx.library.unfinished().map(|watched| &watched.video);
+    videos.filter(|video| cx.watching != Some(video.id.as_str())).take(SHELF_ITEMS).collect()
+}
+
+fn unfinished_strip(ui: &mut Ui, cx: &mut Cx<'_>, videos: &[&Video]) {
+    let route = Some(Route::Library);
+    parts::video_strip(ui, cx, "lanjutkan", "Lanjutkan menonton", route, videos, Credit::Channel);
+}
+
+fn latest_strip(ui: &mut Ui, cx: &mut Cx<'_>, videos: &[&Video]) {
+    let route = Some(Route::Subscriptions);
+    parts::video_strip(ui, cx, "langganan", "Terbaru dari langganan", route, videos, Credit::Channel);
+}
+
+/// Beranda dari rekomendasi akun: video besar, lalu kisi rekomendasi yang
+/// diselingi rak lain dan berlanjut sampai habis.
+fn account_home(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>, personal: &Personal) {
+    let (big, stream) = (&content.home.hero, &personal.home);
+    let waiting = stream.videos.is_empty();
+    let near_end = scrolled(ui, ("beranda-akun", ""), |ui| {
+        let top = if !big.is_empty() {
+            hero(ui, &mut state.hero, cx, big);
+            16
+        } else if waiting {
+            hero_waiting(ui);
+            16
+        } else {
+            18
+        };
+        padded(ui, top, |ui| {
+            let mut gap = Gap::default();
+            let unfinished = unfinished(cx);
+            if !unfinished.is_empty() {
+                gap.before(ui);
+                unfinished_strip(ui, cx, &unfinished);
+            }
+            gap.before(ui);
+            if waiting {
+                return grid_waiting(ui);
+            }
+            parts::header(ui, "Rekomendasi", None, None, INSET);
+            let videos: Vec<&Video> =
+                stream.videos.iter().filter(|video| !big.iter().any(|shown| shown.id == video.id)).collect();
+            let latest: Vec<&Video> = cx.lists.latest.iter().take(SHELF_ITEMS).collect();
+            let shorts: Vec<&Video> = stream.shorts.iter().take(24).collect();
+            broken_grid(ui, cx, &videos, "Rekomendasi lainnya", |ui, cx| {
+                if !latest.is_empty() {
+                    gap.before(ui);
+                    latest_strip(ui, cx, &latest);
+                }
+                if shorts.len() >= 4 {
+                    gap.before(ui);
+                    parts::shorts_strip(ui, cx, "shorts", "Shorts", &shorts);
+                }
+                !latest.is_empty() || shorts.len() >= 4
+            });
+            if stream.loading_more {
+                parts::loading_more(ui);
+            }
+        });
+    });
+    if near_end && stream.more.is_some() && !stream.loading_more {
+        cx.actions.push(Action::More);
+    }
+}
+
+/// Kisi video yang setelah dua baris pertamanya diselingi `between`. Sisanya
+/// berjudul `rest` kalau `between` menggambar sesuatu, yaitu kalau hasilnya
+/// benar.
+fn broken_grid(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    videos: &[&Video],
+    rest: &str,
+    between: impl FnOnce(&mut Ui, &mut Cx<'_>) -> bool,
+) {
+    let (columns, _) = parts::spread(ui.available_width(), parts::VIDEO_SMALLEST, parts::VIDEO_GAP);
+    let (first, others) = videos.split_at(videos.len().min(columns * 2));
+    ui.push_id("kisi-awal", |ui| parts::grid(ui, cx, first.iter().copied(), Credit::Channel));
+    let broken = between(ui, cx);
+    if others.is_empty() {
+        return;
+    }
+    if broken {
+        ui.add_space(SHELF_GAP);
+        parts::header(ui, rest, None, None, INSET);
+    }
+    ui.push_id("kisi-sisa", |ui| parts::grid(ui, cx, others.iter().copied(), Credit::Channel));
+}
+
 fn home(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>) {
+    if let Some(personal) = content.account.personal().filter(|personal| personal.has_home()) {
+        return account_home(ui, state, cx, content, personal);
+    }
     let topic = |topic: Topic| content.topics.get(&topic);
     let shelves = |wanted: Topic| topic(wanted).and_then(Load::ready).map_or(&[][..], Vec::as_slice);
     let loading = |wanted: Topic| topic(wanted).is_none_or(Load::is_loading);
     let waiting = Topic::ALL.into_iter().any(loading);
-    let library = cx.library;
+    let unfinished = unfinished(cx);
+    let latest: Vec<&Video> = cx.lists.latest.iter().take(SHELF_ITEMS).collect();
+    let suggested = unseen(content.home.suggested.iter().collect(), &content.home.hero);
 
-    if !waiting && content.home.hero.is_empty() && library.is_empty() {
+    let bare = unfinished.is_empty() && latest.is_empty() && suggested.len() < 3;
+    if !waiting && content.home.hero.is_empty() && bare {
         let (offline, detail) = Topic::ALL
             .into_iter()
             .find_map(|wanted| match topic(wanted) {
@@ -107,22 +209,14 @@ fn home(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'
         };
         padded(ui, top, |ui| {
             let mut gap = Gap::default();
-            // Yang sedang diputar sudah terlihat di pojok.
-            let unfinished = library.unfinished().map(|watched| &watched.video);
-            let unfinished: Vec<&Video> =
-                unfinished.filter(|video| cx.watching != Some(video.id.as_str())).take(SHELF_ITEMS).collect();
             if !unfinished.is_empty() {
                 gap.before(ui);
-                let route = Some(Route::Library);
-                parts::video_strip(ui, cx, "lanjutkan", "Lanjutkan menonton", route, &unfinished, Credit::Channel);
+                unfinished_strip(ui, cx, &unfinished);
             }
-            let latest: Vec<&Video> = library.latest.iter().take(SHELF_ITEMS).collect();
             if !latest.is_empty() {
                 gap.before(ui);
-                let route = Some(Route::Subscriptions);
-                parts::video_strip(ui, cx, "langganan", "Terbaru dari langganan", route, &latest, Credit::Channel);
+                latest_strip(ui, cx, &latest);
             }
-            let suggested = unseen(content.home.suggested.iter().collect(), &content.home.hero);
             if suggested.len() >= 3 {
                 gap.before(ui);
                 let title = "Mirip dengan yang baru ditonton";
@@ -367,7 +461,7 @@ fn hero(ui: &mut Ui, hero: &mut Hero, cx: &mut Cx<'_>, videos: &[Video]) {
             ui.spacing_mut().item_spacing.x = 12.0;
             let name = format!("Tonton {}", video.title);
             watch |= widgets::pill_button(ui, Some(Icon::Play), "Tonton", &name, PillLook::Primary).clicked();
-            let later = cx.library.is_later(&video.id);
+            let later = cx.lists.is_later(&video.id);
             let (icon, look) = if later { (Icon::Check, PillLook::On) } else { (Icon::Clock, PillLook::Outline) };
             if widgets::pill_button(ui, Some(icon), "Tonton nanti", "Tonton nanti", look).clicked() {
                 cx.actions.push(Action::ToggleLater(video.clone()));
@@ -426,13 +520,7 @@ fn strip_waiting(ui: &mut Ui) {
     let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     let block = Rect::from_min_size(title.left_center() + vec2(INSET, -9.0), vec2(200.0, 18.0));
     ui.painter().rect_filled(block, 7, theme::SURFACE);
-    let (fits, width) = parts::spread(ui.available_width(), parts::VIDEO_SMALLEST, parts::VIDEO_GAP);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = parts::VIDEO_GAP;
-        for _ in 0..fits {
-            card_waiting(ui, width);
-        }
-    });
+    row_waiting(ui);
 }
 
 fn card_waiting(ui: &mut Ui, width: f32) {
@@ -451,14 +539,31 @@ fn card_waiting(ui: &mut Ui, width: f32) {
 }
 
 fn grid_waiting(ui: &mut Ui) {
+    row_waiting(ui);
+    row_waiting(ui);
+}
+
+fn row_waiting(ui: &mut Ui) {
     let (fits, width) = parts::spread(ui.available_width(), parts::VIDEO_SMALLEST, parts::VIDEO_GAP);
-    for _ in 0..2 {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = parts::VIDEO_GAP;
-            for _ in 0..fits {
-                card_waiting(ui, width);
-            }
-        });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = parts::VIDEO_GAP;
+        for _ in 0..fits {
+            card_waiting(ui, width);
+        }
+    });
+}
+
+/// Bentuk deretan kanal selama isinya belum ada.
+fn channels_waiting(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 198.0), Sense::hover());
+    let title = Rect::from_min_size(rect.min + vec2(INSET, 11.0), vec2(180.0, 18.0));
+    ui.painter().rect_filled(title, 7, theme::SURFACE);
+    let (fits, width) = parts::spread(rect.width(), 124.0, 2.0);
+    for place in 0..fits {
+        let center = pos2(rect.left() + (width + 2.0) * place as f32 + width / 2.0, rect.top() + 102.0);
+        ui.painter().circle_filled(center, 44.0, theme::SURFACE);
+        let name = Rect::from_center_size(center + vec2(0.0, 60.0), vec2(72.0, 12.0));
+        ui.painter().rect_filled(name, 5, theme::SURFACE);
     }
 }
 
@@ -814,8 +919,8 @@ fn playlists_of(feed: &Feed) -> impl Iterator<Item = &Playlist> {
     })
 }
 
-fn playlist(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, view: Option<&PlaylistView>) {
-    let Some(view) = view else { return parts::notice(ui, "Memuat playlist", None, true) };
+fn playlist(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, content: &Content<'_>) {
+    let Some(view) = content.playlist else { return parts::notice(ui, "Memuat playlist", None, true) };
     let page = match &view.page {
         Load::Loading => return parts::notice(ui, "Memuat playlist", None, true),
         Load::Failed { offline, detail } => {
@@ -830,7 +935,9 @@ fn playlist(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, view: Option<&PlaylistView>)
         index,
     };
     let near_end = scrolled(ui, ("playlist", id), |ui| {
-        playlist_header(ui, cx, page, &videos);
+        let own = [LATER, LIKED].contains(&id)
+            || content.account.personal().is_some_and(|personal| personal.owns(&page.playlist));
+        playlist_header(ui, cx, page, &videos, own);
         padded(ui, 12, |ui| {
             if videos.is_empty() {
                 return parts::notice(ui, "Playlist ini kosong.", None, false);
@@ -850,8 +957,15 @@ fn playlist(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, view: Option<&PlaylistView>)
 }
 
 /// Bagian atas halaman playlist: gambarnya, judul, dan tombol putar, di atas
-/// warna gambarnya.
-fn playlist_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &bftx_video_core::model::PlaylistPage, videos: &[&Video]) {
+/// warna gambarnya. Playlist milik akun sendiri (`own`) tidak punya tombol
+/// simpan.
+fn playlist_header(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    page: &bftx_video_core::model::PlaylistPage,
+    videos: &[&Video],
+    own: bool,
+) {
     let playlist = &page.playlist;
     let size = vec2(300.0, 168.75);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y + 62.0), Sense::hover());
@@ -898,7 +1012,10 @@ fn playlist_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &bftx_video_core::model::
         {
             cx.actions.push(play(true));
         }
-        let saved = cx.library.is_saved(&playlist.id);
+        if own {
+            return;
+        }
+        let saved = cx.lists.is_saved(&playlist.id);
         let (icon, label, look) =
             if saved { (Icon::Check, "Tersimpan", PillLook::On) } else { (Icon::Plus, "Simpan", PillLook::Quiet) };
         if widgets::pill_button(ui, Some(icon), label, label, look).clicked() {
@@ -930,22 +1047,49 @@ pub fn shuffle<T>(items: &mut [T], seed: u64) {
     }
 }
 
-fn subscriptions(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
-    let library = cx.library;
-    if library.channels.is_empty() {
-        parts::empty(
-            ui,
-            Icon::Subscriptions,
-            "Belum ada langganan",
-            "Tekan Langganan di halaman sebuah kanal atau di bawah videonya. Unggahan terbaru dari kanal itu dikumpulkan di sini. Daftarnya disimpan di komputer ini, tanpa akun Google.",
-            None,
-        );
-        return;
+/// Halaman yang masih kosong. Selama belum masuk, `with_account` ikut ditulis
+/// dan ada tombol untuk masuk.
+fn empty_page(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    content: &Content<'_>,
+    icon: Icon,
+    [title, about, with_account]: [&str; 3],
+) {
+    let invites = !matches!(content.account, AccountState::SignedIn(_) | AccountState::SigningIn { .. });
+    let text = if invites { format!("{about} {with_account}") } else { about.to_owned() };
+    if parts::empty(ui, icon, title, &text, invites.then_some("Masuk dengan akun Google")) {
+        cx.actions.push(Action::SignIn);
     }
-    scrolled(ui, ("langganan", ""), |ui| {
+}
+
+fn subscriptions(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
+    let lists = cx.lists;
+    let personal = content.account.personal();
+    let stream = personal.map(|personal| &personal.latest);
+    let videos: Vec<&Video> = stream.map_or(&lists.latest, |stream| &stream.videos).iter().collect();
+    let waiting = |section: Section| personal.is_some_and(|personal| personal.is_waiting(section));
+
+    if lists.channels.is_empty() && videos.is_empty() && !waiting(Section::Channels) && !waiting(Section::Latest) {
+        let failure = |section: Section| personal.and_then(|personal| personal.failure(section));
+        if let Some((offline, detail)) = failure(Section::Latest).or_else(|| failure(Section::Channels)) {
+            return parts::failure(ui, cx, "Langganan akun ini tidak bisa dimuat.", offline, detail);
+        }
+        let texts = [
+            "Belum ada langganan",
+            "Tekan Langganan di halaman sebuah kanal atau di bawah videonya. Unggahan terbaru dari kanal itu dikumpulkan di sini.",
+            "Langganan dari akun YouTube tampil setelah masuk.",
+        ];
+        return empty_page(ui, cx, content, Icon::Subscriptions, texts);
+    }
+    let near_end = scrolled(ui, ("langganan", ""), |ui| {
         padded(ui, 20, |ui| {
-            let channels: Vec<&Channel> = library.channels.iter().collect();
-            parts::channel_strip(ui, cx, "langganan-kanal", "Kanal langganan", &channels);
+            if !lists.channels.is_empty() {
+                let channels: Vec<&Channel> = lists.channels.iter().collect();
+                parts::channel_strip(ui, cx, "langganan-kanal", "Kanal langganan", &channels);
+            } else if waiting(Section::Channels) {
+                channels_waiting(ui);
+            }
             ui.add_space(18.0);
             ui.horizontal(|ui| {
                 ui.add_space(INSET);
@@ -957,7 +1101,7 @@ fn subscriptions(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
                     cx.actions.push(Action::CheckSubscriptions);
                 }
             });
-            if library.latest.is_empty() {
+            if videos.is_empty() {
                 if content.checking {
                     grid_waiting(ui);
                 } else {
@@ -965,78 +1109,194 @@ fn subscriptions(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
                 }
                 return;
             }
-            parts::grid(ui, cx, library.latest.iter(), Credit::Channel);
+            let shorts: Vec<&Video> = stream.map_or(&[][..], |stream| &stream.shorts).iter().take(24).collect();
+            broken_grid(ui, cx, &videos, "Unggahan sebelumnya", |ui, cx| {
+                if shorts.len() < 4 {
+                    return false;
+                }
+                ui.add_space(SHELF_GAP);
+                parts::shorts_strip(ui, cx, "langganan-shorts", "Shorts", &shorts);
+                true
+            });
+            if stream.is_some_and(|stream| stream.loading_more) {
+                parts::loading_more(ui);
+            }
         });
     });
+    if near_end && stream.is_some_and(|stream| stream.more.is_some() && !stream.loading_more) {
+        cx.actions.push(Action::More);
+    }
 }
 
-/// Judul sebuah bagian Koleksi, dengan tombol untuk menampilkan semuanya.
-fn list_title(
-    ui: &mut Ui,
-    whole: &mut std::collections::HashSet<&'static str>,
-    title: &'static str,
-    total: usize,
-) -> bool {
-    let open = whole.contains(title);
+/// Judul sebuah bagian Koleksi dengan jumlah isinya, kalau diketahui, dan
+/// sebuah tombol di sampingnya. Benar kalau tombolnya diklik.
+fn list_title(ui: &mut Ui, title: &str, total: Option<usize>, button: Option<&str>) -> bool {
+    let mut clicked = false;
     ui.horizontal(|ui| {
         ui.add_space(INSET);
         ui.label(RichText::new(title).font(theme::bold(22.0)).color(theme::TEXT));
-        ui.label(RichText::new(total.to_string()).font(theme::regular(15.0)).color(theme::FAINT));
-        if total > LIBRARY_ITEMS {
+        if let Some(total) = total {
+            ui.label(RichText::new(total.to_string()).font(theme::regular(15.0)).color(theme::FAINT));
+        }
+        if let Some(button) = button {
             ui.add_space(6.0);
-            let label = if open { "Ringkas" } else { "Tampilkan semua" };
-            if parts::text_button(ui, label, theme::ACCENT).clicked() {
-                if open {
-                    whole.remove(title);
-                } else {
-                    whole.insert(title);
-                }
-            }
+            clicked = parts::text_button(ui, button, theme::ACCENT).clicked();
         }
     });
-    open
+    clicked
 }
 
-fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>) {
-    let library = cx.library;
-    let nothing = library.history.is_empty()
-        && library.later.is_empty()
-        && library.liked.is_empty()
-        && library.playlists.is_empty();
+/// Judul bagian yang diringkas sampai `kept` isi selama belum dibuka
+/// seluruhnya. Mengembalikan banyaknya isi yang ditampilkan.
+fn folding_title(
+    ui: &mut Ui,
+    whole: &mut std::collections::HashSet<&'static str>,
+    title: &'static str,
+    count: usize,
+    total: Option<usize>,
+    kept: usize,
+) -> usize {
+    let open = whole.contains(title);
+    let label = if open { "Ringkas" } else { "Tampilkan semua" };
+    if list_title(ui, title, total, (count > kept).then_some(label)) {
+        if open {
+            whole.remove(title);
+        } else {
+            whole.insert(title);
+        }
+    }
+    if open { count } else { count.min(kept) }
+}
+
+fn library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>) {
+    if let Some(personal) = content.account.personal() {
+        return account_library(ui, state, cx, personal);
+    }
+    let (library, lists) = (cx.library, cx.lists);
+    let nothing =
+        library.history.is_empty() && lists.later.is_empty() && lists.liked.is_empty() && lists.playlists.is_empty();
     if nothing {
-        parts::empty(
-            ui,
-            Icon::Library,
+        let texts = [
             "Koleksi masih kosong",
             "Video yang ditonton, disimpan untuk nanti, atau disukai muncul di halaman ini. Begitu juga playlist yang disimpan.",
-            None,
-        );
-        return;
+            "Koleksi dari akun YouTube tampil setelah masuk.",
+        ];
+        return empty_page(ui, cx, content, Icon::Library, texts);
     }
     let whole = &mut state.whole_lists;
     scrolled(ui, ("koleksi", ""), |ui| {
         padded(ui, 20, |ui| {
             let mut gap = Gap::default();
             let history: Vec<&Video> = library.history.iter().map(|watched| &watched.video).collect();
-            let later: Vec<&Video> = library.later.iter().collect();
-            let liked: Vec<&Video> = library.liked.iter().collect();
+            let later: Vec<&Video> = lists.later.iter().collect();
+            let liked: Vec<&Video> = lists.liked.iter().collect();
             for (title, videos) in [("Riwayat", history), ("Tonton nanti", later), ("Disukai", liked)] {
                 if videos.is_empty() {
                     continue;
                 }
                 gap.before(ui);
-                let open = list_title(ui, whole, title, videos.len());
-                let shown = if open { videos.len() } else { videos.len().min(LIBRARY_ITEMS) };
+                let shown = folding_title(ui, whole, title, videos.len(), Some(videos.len()), LIBRARY_ITEMS);
                 parts::grid(ui, cx, videos.iter().take(shown).copied(), Credit::Channel);
             }
-            if !library.playlists.is_empty() {
+            if !lists.playlists.is_empty() {
                 gap.before(ui);
-                let open = list_title(ui, whole, "Playlist tersimpan", library.playlists.len());
-                let shown = if open { library.playlists.len() } else { library.playlists.len().min(LIBRARY_ITEMS) };
-                parts::playlist_grid(ui, cx, library.playlists.iter().take(shown));
+                let count = lists.playlists.len();
+                let shown = folding_title(ui, whole, "Playlist tersimpan", count, Some(count), LIBRARY_ITEMS);
+                parts::playlist_grid(ui, cx, lists.playlists.iter().take(shown));
             }
         });
     });
+}
+
+/// Koleksi milik akun. Tiap bagiannya satu baris, dan yang lengkap dibuka
+/// lewat tombol di samping judulnya.
+fn account_library(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, personal: &Personal) {
+    let whole = &mut state.whole_lists;
+    let lists = cx.lists;
+    scrolled(ui, ("koleksi-akun", ""), |ui| {
+        padded(ui, 26, |ui| {
+            account::header(ui, cx, &personal.account);
+            let (columns, _) = parts::spread(ui.available_width(), parts::VIDEO_SMALLEST, parts::VIDEO_GAP);
+
+            let watched: Vec<&Video> = cx.library.history.iter().map(|watched| &watched.video).collect();
+            if !watched.is_empty() {
+                ui.add_space(SHELF_GAP);
+                let count = watched.len();
+                let shown = folding_title(ui, whole, "Riwayat di komputer ini", count, Some(count), columns);
+                ui.push_id("riwayat-di-sini", |ui| {
+                    parts::grid(ui, cx, watched.iter().take(shown).copied(), Credit::Channel);
+                });
+            }
+
+            ui.add_space(SHELF_GAP);
+            let history = &personal.history;
+            let shown = folding_title(ui, whole, "Riwayat YouTube", history.videos.len(), None, columns);
+            if history.videos.is_empty() {
+                missing(ui, cx, personal, Section::History, row_waiting);
+            } else {
+                ui.push_id("riwayat-youtube", |ui| {
+                    parts::grid(ui, cx, history.videos.iter().take(shown), Credit::Channel);
+                });
+                if history.loading_more {
+                    parts::loading_more(ui);
+                } else if shown > columns && history.more.is_some() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(INSET);
+                        let label = "Tampilkan yang lebih lama";
+                        if widgets::small_pill(ui, Some(Icon::Down), label, label, PillLook::Quiet).clicked() {
+                            cx.actions.push(Action::More);
+                        }
+                    });
+                }
+            }
+
+            let own = [
+                ("Tonton nanti", Section::Later, &lists.later, LATER),
+                ("Disukai", Section::Liked, &lists.liked, LIKED),
+            ];
+            for (title, section, videos, id) in own {
+                ui.add_space(SHELF_GAP);
+                if list_title(ui, title, None, (!videos.is_empty()).then_some("Tampilkan semua")) {
+                    cx.actions.push(Action::Go(Route::Playlist(id.to_owned())));
+                }
+                if videos.is_empty() {
+                    missing(ui, cx, personal, section, row_waiting);
+                } else {
+                    ui.push_id(id, |ui| parts::grid(ui, cx, videos.iter().take(columns), Credit::Channel));
+                }
+            }
+
+            ui.add_space(SHELF_GAP);
+            let (columns, _) = parts::spread(ui.available_width(), parts::PLAYLIST_SMALLEST, parts::PLAYLIST_GAP);
+            let shown = folding_title(ui, whole, "Playlist", lists.playlists.len(), None, columns * 2);
+            if lists.playlists.is_empty() {
+                missing(ui, cx, personal, Section::Playlists, row_waiting);
+            } else {
+                parts::playlist_grid(ui, cx, lists.playlists.iter().take(shown));
+            }
+        });
+    });
+}
+
+/// Pengganti isi sebuah bagian akun yang kosong: bentuknya selama ditunggu,
+/// atau kenapa kosong.
+fn missing(ui: &mut Ui, cx: &mut Cx<'_>, personal: &Personal, section: Section, waiting: fn(&mut Ui)) {
+    if let Some((offline, _)) = personal.failure(section) {
+        ui.horizontal(|ui| {
+            ui.add_space(INSET);
+            let text = if offline { "Tidak bisa terhubung ke YouTube." } else { "Bagian ini tidak bisa dimuat." };
+            ui.label(RichText::new(text).font(theme::regular(13.5)).color(theme::MUTED));
+            ui.add_space(4.0);
+            if parts::text_button(ui, "Coba lagi", theme::ACCENT).clicked() {
+                cx.actions.push(Action::Retry);
+            }
+        });
+    } else if personal.is_waiting(section) {
+        waiting(ui);
+    } else {
+        parts::section_note(ui, "Belum ada isinya.", false);
+    }
 }
 
 /// Kualitas yang bisa dikunci di Pengaturan. Kosong berarti otomatis.
@@ -1072,6 +1332,10 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     ui.label(RichText::new("Pengaturan").font(theme::bold(30.0)).color(theme::TEXT));
                     ui.add_space(14.0);
+                    group_title(ui, "Akun Google");
+                    account::settings_card(ui, cx, content.account);
+
+                    ui.add_space(SHELF_GAP);
                     group_title(ui, "Memutar video");
                     quality_row(ui, cx, settings.quality);
                     let about = "Setelah video selesai, video berikutnya di antrean atau video terkait diputar.";
@@ -1217,8 +1481,8 @@ fn about_app(ui: &mut Ui, cx: &mut Cx<'_>) {
             let version = format!("BFTX Video {}", env!("CARGO_PKG_VERSION"));
             ui.label(RichText::new(version).font(theme::semibold(16.0)).color(theme::TEXT));
             let texts = [
-                "Program ini membaca YouTube seperti pengunjung yang belum masuk akun. Program ini bukan buatan YouTube atau Google, dan tidak didukung oleh keduanya.",
-                "Riwayat, langganan, dan koleksi hanya disimpan di folder data di atas. Tidak ada yang dikirim ke BFTX.",
+                "Program ini membaca YouTube seperti peramban, dengan atau tanpa akun. Program ini bukan buatan YouTube atau Google, dan tidak didukung oleh keduanya.",
+                "Riwayat, koleksi, dan sesi akunnya hanya disimpan di folder data di atas. Sesinya terenkripsi untuk pengguna Windows ini. Tidak ada yang dikirim ke BFTX.",
                 "Kode programnya berlisensi GPL-3.0-or-later.",
             ];
             for text in texts {

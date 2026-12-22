@@ -4,35 +4,39 @@
 //! video memakai klien situs (`WEB`). Alamat video memakai klien visionOS,
 //! karena jawabannya memuat daftar HLS yang langsung bisa diputar, tanpa
 //! tanda tangan yang harus dipecahkan dengan menjalankan JavaScript pemutar
-//! YouTube. Semua permintaan dikirim tanpa akun.
+//! YouTube.
+//!
+//! Tanpa akun Google, semuanya anonim. Setelah pengguna masuk, hanya
+//! permintaan yang memerlukan akunnya yang membawa sesinya. Lihat [`personal`].
 
 mod captions;
 mod items;
 mod link;
 mod pages;
+mod personal;
 mod player;
 mod rss;
 mod watch;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::{Value, json};
 use ureq::Agent;
 
+use crate::account::ORIGIN;
 use crate::error::{Error, Result};
 use crate::http::{self, UA_WEB};
 use crate::model::{
-    ChannelFeed, ChannelPage, Comments, Details, Feed, Filter, More, PlaylistPage, SearchPage, Shelf, Topic, Video,
-    is_video_id,
+    ChannelFeed, ChannelPage, Comments, Details, Feed, Filter, LATER, LIKED, More, PlaylistPage, SearchPage, Shelf,
+    Topic, Video, is_video_id,
 };
 use crate::time;
+use personal::Login;
 
 pub use captions::{CaptionTrack, Cue, showing};
 pub use link::{Link, parse_link};
 pub use player::{Storyboard, Stream, Tile, parse_player};
 
-const API: &str = "https://www.youtube.com/youtubei/v1";
-const ORIGIN: &str = "https://www.youtube.com";
 const SUGGEST: &str = "https://suggestqueries-clients6.youtube.com/complete/search";
 
 const VISIONOS_NAME: &str = "VISIONOS";
@@ -43,9 +47,11 @@ const VISIONOS_VERSION: &str = "1.02";
 /// dengan User-Agent yang sama.
 pub const UA_VISIONOS: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
-/// Klien InnerTube tanpa akun.
+/// Klien InnerTube.
 pub struct Client {
     agent: Agent,
+    /// Server yang ditanya. Selalu situs YouTube, kecuali di pengujian.
+    server: String,
     hl: String,
     gl: String,
     /// Pengenal pengunjung anonim untuk klien visionOS. Diisi oleh jawaban
@@ -54,16 +60,24 @@ pub struct Client {
     /// Pengenal pengunjung anonim untuk klien situs, dari jawaban pertamanya.
     /// Lanjutan daftar hanya dijawab kalau membawa pengenal ini.
     web_visitor: Mutex<Option<String>>,
+    /// Sesi akun Google, kalau pengguna sudah masuk.
+    login: RwLock<Option<Arc<Login>>>,
 }
 
 impl Client {
     pub fn new(agent: Agent) -> Client {
+        Client::for_server(agent, ORIGIN)
+    }
+
+    pub(crate) fn for_server(agent: Agent, server: &str) -> Client {
         Client {
             agent,
+            server: server.to_owned(),
             hl: "id".to_owned(),
             gl: "ID".to_owned(),
             player_visitor: Mutex::new(None),
             web_visitor: Mutex::new(None),
+            login: RwLock::new(None),
         }
     }
 
@@ -160,14 +174,19 @@ impl Client {
         Ok(parse_suggestions(&text))
     }
 
-    /// Lanjutan sebuah daftar.
+    /// Lanjutan sebuah daftar. Yang tadi dibaca atas nama akun dilanjutkan atas
+    /// nama akun juga.
     pub fn more(&self, from: More, token: &str) -> Result<Feed> {
-        let endpoint = match from {
-            More::Browse => "browse",
-            More::Search => "search",
-            More::Related => "next",
+        let fields = json!({ "continuation": token });
+        let what = "lanjutan daftar";
+        let answer = match from {
+            More::Channel => self.web("browse", fields, what)?,
+            More::Search => self.web("search", fields, what)?,
+            More::Related => self.best("next", fields, what)?,
+            More::Playlist => self.best("browse", fields, what)?,
+            More::Account => return self.more_of_account(token),
         };
-        Ok(pages::continued(&self.web(endpoint, json!({ "continuation": token }), "lanjutan daftar")?))
+        Ok(pages::continued(&answer))
     }
 
     pub fn channel(&self, id: &str) -> Result<ChannelPage> {
@@ -183,7 +202,7 @@ impl Client {
 
     /// Unggahan terakhir sebuah kanal, tanpa membuka halamannya.
     pub fn latest(&self, id: &str) -> Result<Vec<Video>> {
-        let url = format!("{ORIGIN}/feeds/videos.xml?channel_id={}", http::encode(id));
+        let url = format!("{}/feeds/videos.xml?channel_id={}", self.server, http::encode(id));
         let text = http::fetch_text(&self.agent, &url, UA_WEB, 4 * 1024 * 1024, "unggahan kanal")?;
         Ok(rss::parse_feed(&text))
     }
@@ -202,9 +221,11 @@ impl Client {
         // Playlist campuran tidak punya halaman sendiri, hanya antrean di
         // halaman tonton.
         let page = if id.starts_with("RD") {
-            pages::parse_mix(&self.web("next", json!({ "playlistId": id }), "playlist")?, id)
+            pages::parse_mix(&self.best("next", json!({ "playlistId": id }), "playlist")?, id)
+        } else if id == LATER || id == LIKED {
+            pages::parse_playlist(&self.own_playlist(id)?, id)
         } else {
-            let answer = self.web("browse", json!({ "browseId": format!("VL{id}") }), "playlist")?;
+            let answer = self.best("browse", json!({ "browseId": format!("VL{id}") }), "playlist")?;
             pages::parse_playlist(&answer, id)
         };
         page.ok_or_else(|| Error::Parse("playlist tidak bisa dibuka".to_owned()))
@@ -212,12 +233,12 @@ impl Client {
 
     /// Keterangan video, video terkait, dan kunci komentarnya.
     pub fn details(&self, video_id: &str) -> Result<Details> {
-        let answer = self.web("next", json!({ "videoId": video_id }), "keterangan video")?;
+        let answer = self.best("next", json!({ "videoId": video_id }), "keterangan video")?;
         watch::parse_details(&answer).ok_or_else(|| Error::Parse("keterangan video tidak dikenal".to_owned()))
     }
 
     pub fn comments(&self, token: &str) -> Result<Comments> {
-        Ok(watch::parse_comments(&self.web("next", json!({ "continuation": token }), "komentar")?))
+        Ok(watch::parse_comments(&self.best("next", json!({ "continuation": token }), "komentar")?))
     }
 
     /// Isi subtitle. `translate` meminta terjemahan otomatis ke bahasa itu,
@@ -233,12 +254,18 @@ impl Client {
         Ok(captions::parse_cues(&answer))
     }
 
-    /// Mengirim permintaan sebagai situs YouTube. `fields` adalah isi
-    /// permintaan selain keterangan klien.
+    /// Mengirim permintaan sebagai situs YouTube, tanpa akun.
     fn web(&self, endpoint: &str, fields: Value, what: &'static str) -> Result<Value> {
+        self.site(endpoint, fields, what, None)
+    }
+
+    /// Mengirim permintaan sebagai situs YouTube, atas nama `login` kalau
+    /// diberikan. `fields` adalah isi permintaan selain keterangan klien.
+    fn site(&self, endpoint: &str, fields: Value, what: &'static str, login: Option<&Login>) -> Result<Value> {
         let version = web_version();
         let mut client = json!({ "clientName": "WEB", "clientVersion": version, "hl": self.hl, "gl": self.gl });
-        let known = read(&self.web_visitor);
+        let visitor_cell = login.map_or(&self.web_visitor, |login| &login.visitor);
+        let known = read(visitor_cell);
         let mut headers = vec![
             ("User-Agent", UA_WEB),
             ("X-YouTube-Client-Name", "1"),
@@ -249,19 +276,32 @@ impl Client {
             client["visitorData"] = Value::from(known.as_str());
             headers.push(("X-Goog-Visitor-Id", known));
         }
+        let signature = login.map(|login| (login.session.cookie_header(), login.session.authorization()));
+        if let Some((cookie, authorization)) = &signature {
+            headers.extend([
+                ("Cookie", cookie.as_str()),
+                ("Authorization", authorization.as_str()),
+                ("X-Goog-AuthUser", "0"),
+                ("X-Origin", ORIGIN),
+                ("X-Youtube-Bootstrap-Logged-In", "true"),
+            ]);
+        }
         let mut body = fields;
         body["context"] = json!({ "client": client });
         let answer = self.post(endpoint, &headers, &body, what)?;
         if known.is_none()
             && let Some(fresh) = visitor(&answer)
         {
-            write(&self.web_visitor, fresh);
+            write(visitor_cell, fresh);
         }
         Ok(answer)
     }
 
+    /// Mengirim permintaan ke API. Pengalihan tidak diikuti, supaya kuki akun
+    /// tidak pernah terkirim ke server lain.
     fn post(&self, endpoint: &str, headers: &[(&str, &str)], body: &Value, what: &'static str) -> Result<Value> {
-        let mut request = self.agent.post(format!("{API}/{endpoint}?prettyPrint=false"));
+        let url = format!("{}/youtubei/v1/{endpoint}?prettyPrint=false", self.server);
+        let mut request = self.agent.post(url).config().max_redirects(0).build();
         for (name, value) in headers {
             request = request.header(*name, *value);
         }

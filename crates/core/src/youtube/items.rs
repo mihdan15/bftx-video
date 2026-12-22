@@ -251,7 +251,7 @@ fn lockup(body: &Value) -> Option<Item> {
             title,
             owner: Owner { name: name.unwrap_or_default(), id: first.and_then(channel_id), avatar: None },
             size: badge(|text| text.bytes().any(|byte| byte.is_ascii_digit())),
-            thumbnail: find(body.get("contentImage")?, "image").and_then(image),
+            thumbnail: body.get("contentImage").and_then(|picture| find(picture, "image")).and_then(image),
         }));
     }
 

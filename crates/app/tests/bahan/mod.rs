@@ -8,10 +8,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::sync::Arc;
 
+use bftx_video_app::account::{Personal, Section, Stream as Row};
 use bftx_video_app::images::Fetcher;
+use bftx_video_app::store::Lists;
 use bftx_video_app::view::{Home, Load};
 use bftx_video_core::model::{
-    Broadcast, Channel, Chapter, Comment, Comments, Details, Feed, Item, Owner, Playlist, Shelf, Topic, Video,
+    Account, Broadcast, Channel, Chapter, Comment, Comments, Details, Feed, Item, Owner, Playlist, Shelf, Topic, Video,
 };
 use bftx_video_core::youtube::{Stream, parse_player};
 use serde_json::json;
@@ -162,6 +164,107 @@ pub fn home() -> Home {
     Home { hero, suggested: videos()[3..].to_vec(), news: more_videos("Berita")[..4].to_vec() }
 }
 
+/// Akun karangan yang semua isinya sudah dimuat.
+pub fn personal() -> Personal {
+    let videos = recommended();
+    let channels = ["Jalan Rel", "Senja Kala", "Dapur Bu Sari", "Jejak Kaki", "Kelas Kode", "Bengkel Pak Min"];
+    let lists = Lists {
+        later: videos[9..17].to_vec(),
+        liked: videos[3..9].to_vec(),
+        channels: channels.map(|name| channel(name, "310 rb subscriber")).to_vec(),
+        playlists: playlists(),
+        latest: videos[6..18].to_vec(),
+        latest_at: 1,
+    };
+    let row = |videos: &[Video], shorts: Vec<Video>| Row { videos: videos.to_vec(), shorts, ..Row::default() };
+    Personal {
+        account: Account {
+            name: "Sari Contoh".to_owned(),
+            handle: Some("@saricontoh".to_owned()),
+            photo: Some("https://yt3.ggpht.com/SariContoh=s108".to_owned()),
+        },
+        home: row(&videos, shorts()),
+        latest: row(&lists.latest, shorts()),
+        history: row(&videos[4..20], Vec::new()),
+        lists,
+        progress: SECTIONS.map(|section| (section, Load::Ready(()))).into(),
+    }
+}
+
+/// Semua bagian akun.
+pub const SECTIONS: [Section; 8] = [
+    Section::Identity,
+    Section::Home,
+    Section::Latest,
+    Section::Channels,
+    Section::Later,
+    Section::Liked,
+    Section::Playlists,
+    Section::History,
+];
+
+/// Rekomendasi untuk akun karangan.
+pub fn recommended() -> Vec<Video> {
+    let mut videos = videos();
+    videos.extend([
+        video(
+            "video-bbb01",
+            "Menanam Cabai di Balkon Lantai Tujuh",
+            "Kebun Atap",
+            "221 rb x ditonton",
+            "4 hari lalu",
+            734,
+        ),
+        video(
+            "video-bbb02",
+            "Naik Angkot Keliling Kota Seharian",
+            "Kisah Kota",
+            "1,9 jt x ditonton",
+            "2 bulan lalu",
+            1540,
+        ),
+        video("video-bbb03", "Belajar Gitar dari Tiga Kunci", "Senja Kala", "88 rb x ditonton", "1 minggu lalu", 623),
+        video(
+            "video-bbb04",
+            "Soto Lamongan untuk Sepuluh Orang",
+            "Dapur Bu Sari",
+            "402 rb x ditonton",
+            "1 hari lalu",
+            1104,
+        ),
+        video(
+            "video-bbb05",
+            "Memperbaiki Radio Tabung Peninggalan Kakek",
+            "Bengkel Pak Min",
+            "67 rb x ditonton",
+            "3 hari lalu",
+            2745,
+        ),
+        video(
+            "video-bbb06",
+            "Stasiun Kecil yang Hampir Dilupakan",
+            "Jalan Rel",
+            "530 rb x ditonton",
+            "5 hari lalu",
+            988,
+        ),
+        video("video-bbb07", "Menulis Kompilator Mungil", "Kelas Kode", "31 rb x ditonton", "2 minggu lalu", 5210),
+        video("video-bbb08", "Semalam di Ranu Kumbolo", "Jejak Kaki", "276 rb x ditonton", "3 minggu lalu", 1690),
+        video("video-bbb09", "Pasar Ikan Jam Tiga Pagi", "Kisah Kota", "3,1 jt x ditonton", "8 bulan lalu", 812),
+        video(
+            "video-bbb10",
+            "Menyusun Rak Buku dari Peti Bekas",
+            "Bengkel Pak Min",
+            "154 rb x ditonton",
+            "9 hari lalu",
+            1320,
+        ),
+        video("video-bbb11", "Lagu Pengantar Hujan", "Senja Kala", "2,2 jt x ditonton", "1 bulan lalu", 238),
+        video("video-bbb12", "Membaca Peta Tanpa Sinyal", "Jejak Kaki", "59 rb x ditonton", "6 bulan lalu", 905),
+    ]);
+    videos
+}
+
 pub fn chapters() -> Vec<Chapter> {
     [("Berangkat dari Gambir", 0), ("Makan di gerbong restorasi", 180), ("Tiba di Surabaya", 1200)]
         .map(|(title, start)| Chapter { title: title.to_owned(), start })
@@ -185,6 +288,8 @@ pub fn details(video: &Video) -> Details {
         date: Some("1 Des 2026".to_owned()),
         age: Some("3 minggu lalu".to_owned()),
         likes: Some("111 rb".to_owned()),
+        liked: None,
+        subscribed: None,
         description: DESCRIPTION.to_owned(),
         related: videos()[1..].to_vec(),
         more_related: None,

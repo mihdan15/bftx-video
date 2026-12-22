@@ -22,11 +22,12 @@ use eframe::egui::{
     Vec2, layers::ShapeIdx, pos2, vec2,
 };
 
+use crate::account::{self, AccountState};
 use crate::images::Images;
 use crate::parts::{self, Cx};
 use crate::player::{Picture, Snapshot, State};
 use crate::queue::Queue;
-use crate::store::{Library, Settings};
+use crate::store::{Library, Lists, Settings};
 use crate::widgets::{self, ButtonLook, Icon};
 use crate::{gerak, pages, paint, theme, watch};
 
@@ -140,6 +141,9 @@ pub struct Replies {
 pub struct Watching {
     pub video: Video,
     pub details: Load<Details>,
+    /// Sudah disukai akun yang masuk, menurut YouTube. Kosong kalau tidak
+    /// diketahui, dan yang dipakai daftarnya.
+    pub liked: Option<bool>,
     /// Video terkait berikutnya sedang dimuat.
     pub loading_related: bool,
     /// Kosong selama belum diminta, atau kalau komentarnya dimatikan.
@@ -165,6 +169,7 @@ impl Watching {
         Watching {
             video,
             details: Load::Loading,
+            liked: None,
             loading_related: false,
             comments: None,
             comment_sort: 0,
@@ -195,6 +200,10 @@ pub struct Content<'a> {
     pub playlist: Option<&'a PlaylistView>,
     /// Unggahan kanal langganan sedang diperiksa.
     pub checking: bool,
+    pub account: &'a AccountState,
+    /// Daftar yang sedang dipakai: milik akun selama masuk, atau yang di
+    /// komputer ini.
+    pub lists: &'a Lists,
     pub library: &'a Library,
     pub settings: &'a Settings,
     /// Pintasan menu Start sedang dipakai.
@@ -300,6 +309,10 @@ pub enum Action {
     SetKeepHistory(bool),
     SetStartMenu(bool),
     OpenDataFolder,
+    /// Buka halaman masuk Google.
+    SignIn,
+    CancelSignIn,
+    SignOut,
     /// Muat ulang isi halaman yang sedang dibuka.
     Retry,
     Window(WindowAction),
@@ -340,9 +353,17 @@ pub struct ViewState {
     pub(crate) whole_lists: HashSet<&'static str>,
     /// Pemberitahuan singkat di bawah jendela, dan kapan mulai tampil.
     toast: Option<(String, f64)>,
+    /// Menu akun minta dibuka pada bingkai berikutnya.
+    open_account: bool,
 }
 
 impl ViewState {
+    /// Membuka menu akun di bilah atas, untuk menjelaskan yang baru terjadi.
+    pub fn show_account(&mut self, ctx: &egui::Context) {
+        self.open_account = true;
+        ctx.request_repaint();
+    }
+
     /// Menampilkan pemberitahuan singkat di bawah jendela.
     pub fn say(&mut self, ctx: &egui::Context, text: impl Into<String>) {
         self.toast = Some((text.into(), ctx.input(|input| input.time)));
@@ -467,7 +488,10 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         .show_separator_line(false)
         .exact_size(TOP_HEIGHT)
         .frame(Frame::new().fill(theme::BG))
-        .show(ui, |ui| top_bar(ui, state, content, maximized, &mut actions));
+        .show(ui, |ui| {
+            let mut cx = Cx::new(images, content, &mut actions);
+            top_bar(ui, state, &mut cx, content, maximized);
+        });
 
     // Halaman tonton butuh lebar, jadi sisi kirinya diringkas.
     let rail = window.width() < RAIL_BELOW || matches!(content.route, Route::Watch(_));
@@ -564,16 +588,16 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
     }
 }
 
-/// Bilah atas: nama aplikasi, kembali dan maju, kolom cari, dan tombol
+/// Bilah atas: nama aplikasi, kembali dan maju, kolom cari, akun, dan tombol
 /// jendela. Bidang kosongnya menggeser jendela, dan klik dua kali padanya
 /// membesarkan atau memulihkan jendela.
-fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized: bool, actions: &mut Vec<Action>) {
+fn top_bar(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>, maximized: bool) {
     let rect = ui.max_rect();
     let grip = ui.interact(rect, Id::unique("pegangan-jendela"), Sense::click_and_drag());
     if grip.double_clicked() {
-        actions.push(Action::Window(WindowAction::ToggleMaximize));
+        cx.actions.push(Action::Window(WindowAction::ToggleMaximize));
     } else if grip.drag_started_by(PointerButton::Primary) {
-        actions.push(Action::Window(WindowAction::Drag));
+        cx.actions.push(Action::Window(WindowAction::Drag));
     }
 
     // Nama aplikasi, di atas sisi kiri.
@@ -597,7 +621,7 @@ fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized:
     ];
     for (icon, label, salt, enabled, action) in turns {
         if widgets::icon_button(ui, button(left), id(salt), icon, label, ButtonLook::Soft, enabled).clicked() {
-            actions.push(action);
+            cx.actions.push(action);
         }
         left += 44.0;
     }
@@ -617,13 +641,17 @@ fn top_bar(ui: &mut Ui, state: &mut ViewState, content: &Content<'_>, maximized:
             Rect::from_min_max(pos2(right - WINDOW_BUTTON.x, rect.top()), pos2(right, rect.top() + WINDOW_BUTTON.y));
         right -= WINDOW_BUTTON.x;
         if widgets::icon_button(ui, area, id(salt), icon, label, look, true).clicked() {
-            actions.push(Action::Window(action));
+            cx.actions.push(Action::Window(action));
         }
     }
 
-    let width = (right - 24.0 - left).clamp(160.0, 560.0);
+    let room = Rect::from_min_max(pos2(left + 160.0, rect.top()), pos2(right - 16.0, rect.bottom()));
+    let open = std::mem::take(&mut state.open_account);
+    let account = account::top_button(ui, room, cx, content.account, open);
+
+    let width = (account.left() - 16.0 - left).clamp(160.0, 560.0);
     let field = Rect::from_min_size(pos2(left, rect.center().y - 20.0), vec2(width, 40.0));
-    search_field(ui, field, state, content, actions);
+    search_field(ui, field, state, content, cx.actions);
 }
 
 /// Saran yang tampil: untuk kata yang sedang diketik, atau pencarian terakhir
@@ -854,7 +882,7 @@ fn sidebar(
     const CHANNEL: f32 = 40.0;
     let room = bottom.top() - ui.cursor().top() - if rail { 24.0 } else { 52.0 };
     let rows = (room / (CHANNEL + 2.0)).floor().max(0.0) as usize;
-    if content.library.channels.is_empty() || rows == 0 {
+    if content.lists.channels.is_empty() || rows == 0 {
         return highlight.show(ui, slot, whole, active);
     }
     ui.add_space(12.0);
@@ -867,7 +895,7 @@ fn sidebar(
         });
     }
     ui.spacing_mut().item_spacing.y = 2.0;
-    for channel in content.library.channels.iter().take(rows) {
+    for channel in content.lists.channels.iter().take(rows) {
         let route = Route::Channel(channel.id.clone());
         let current = *content.route == route;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), CHANNEL), Sense::click());

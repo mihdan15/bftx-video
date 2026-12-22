@@ -18,6 +18,9 @@ pub enum Error {
     NoFormat,
     /// ID video tidak berbentuk ID video YouTube.
     BadVideoId(String),
+    /// Belum masuk dengan akun Google, atau sesinya sudah tidak diterima
+    /// YouTube.
+    SignedOut,
     /// Galat baca tulis.
     Io(std::io::Error),
 }
@@ -36,6 +39,7 @@ impl fmt::Display for Error {
             Error::Unplayable { reason, .. } => write!(f, "{reason}"),
             Error::NoFormat => write!(f, "tidak ada format video yang bisa diputar"),
             Error::BadVideoId(id) => write!(f, "ID video tidak sah: {id}"),
+            Error::SignedOut => write!(f, "akun Google belum masuk atau sesinya sudah habis"),
             Error::Io(err) => write!(f, "galat baca tulis: {err}"),
         }
     }

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use bftx_video_app::account::{AccountState, Personal, Section, Stream};
 use bftx_video_app::images::{Fetcher, Images};
 use bftx_video_app::player::{Picture, Snapshot, State};
 use bftx_video_app::queue::Queue;
@@ -27,7 +28,8 @@ use bftx_video_app::view::{
     WindowAction,
 };
 use bftx_video_core::model::{
-    ChannelFeed, ChannelPage, ChannelTab, Details, Feed, Filter, Item, PlaylistPage, SearchPage, Shelf, Topic, Video,
+    ChannelFeed, ChannelPage, ChannelTab, Details, Feed, Filter, Item, LATER, LIKED, PlaylistPage, SearchPage, Shelf,
+    Topic, Video,
 };
 use bftx_video_core::youtube::Cue;
 use eframe::egui::{
@@ -57,6 +59,7 @@ struct Setup {
     channel: Option<ChannelView>,
     playlist: Option<PlaylistView>,
     checking: bool,
+    account: AccountState,
     library: Library,
     settings: Settings,
     start_menu: bool,
@@ -85,6 +88,7 @@ impl Default for Setup {
             channel: None,
             playlist: None,
             checking: false,
+            account: AccountState::SignedOut,
             library: Library::default(),
             settings: Settings::default(),
             start_menu: true,
@@ -127,6 +131,8 @@ impl eframe::App for Scene {
             channel: setup.channel.as_ref(),
             playlist: setup.playlist.as_ref(),
             checking: setup.checking,
+            account: &setup.account,
+            lists: setup.account.personal().map_or(&setup.library.lists, |personal| &personal.lists),
             library: &setup.library,
             settings: &setup.settings,
             start_menu: setup.start_menu,
@@ -232,6 +238,25 @@ fn at_home() -> Setup {
     Setup { home: bahan::home(), topics: bahan::topics(), fetch: bahan::painter(), ..Setup::default() }
 }
 
+/// Selama masuk dengan akun `personal`. Topik belum pernah diminta, seperti
+/// saat aplikasi baru dibuka.
+fn signed_in(personal: Personal) -> Setup {
+    let home = Home { hero: personal.top(5), ..Home::default() };
+    Setup {
+        account: AccountState::SignedIn(Box::new(personal)),
+        home,
+        topics: HashMap::new(),
+        fetch: bahan::painter(),
+        ..Setup::default()
+    }
+}
+
+/// Akun yang baru saja masuk: semuanya masih dimuat.
+fn arriving() -> Personal {
+    let progress = bahan::SECTIONS.map(|section| (section, Load::Loading)).into();
+    Personal { account: bahan::personal().account, progress, ..Personal::default() }
+}
+
 /// Pemutar di tengah video sepanjang hampir 24 menit.
 fn playing() -> Snapshot {
     Snapshot {
@@ -325,14 +350,15 @@ fn used_library() -> Library {
     library.watched(&videos[3], 3600, 3605, 1);
     library.watched(&videos[1], 400, 912, 2);
     library.watched(&videos[0], 240, 1437, 3);
-    library.toggle_later(&videos[2]);
-    library.toggle_later(&videos[6]);
-    library.toggle_like(&videos[4]);
+    let lists = &mut library.lists;
+    lists.set_later(&videos[2], true);
+    lists.set_later(&videos[6], true);
+    lists.set_liked(&videos[4], true);
     for name in ["Jalan Rel", "Senja Kala", "Dapur Bu Sari"] {
-        library.toggle_follow(&bahan::channel(name, "310 rb subscriber"));
+        lists.set_following(&bahan::channel(name, "310 rb subscriber"), true);
     }
-    library.set_latest(videos[4..].to_vec(), 5);
-    library.toggle_save(&bahan::playlists()[0]);
+    lists.set_latest(videos[4..].to_vec(), 5);
+    lists.set_saved(&bahan::playlists()[0], true);
     library.searched("resep rendang");
     library.searched("kereta malam");
     library
@@ -768,6 +794,267 @@ fn library_and_subscriptions_start_empty_and_fill_up() {
     press(&mut harness, "Kanal Dapur Bu Sari");
     let channel = Route::Channel("UCDapurBuSari".to_owned());
     assert_eq!(taken(&mut harness), [Action::CheckSubscriptions, Action::Go(channel)]);
+}
+
+#[test]
+fn the_account_button_explains_every_state() {
+    let failure = "Jendela masuknya tidak bisa dibuka.".to_owned();
+    let states = [
+        (AccountState::SignedOut, "Masuk dengan akun Google", "Buka halaman Google", Action::SignIn),
+        (AccountState::SigningIn { checking: false }, "Menunggu halaman Google", "Batalkan", Action::CancelSignIn),
+        (AccountState::SigningIn { checking: true }, "Memeriksa akun", "Batalkan", Action::CancelSignIn),
+        (AccountState::Expired, "Sesi akunnya sudah habis", "Masuk lagi", Action::SignIn),
+        (AccountState::Failed(failure.clone()), "Masuk belum berhasil", "Coba lagi", Action::SignIn),
+    ];
+    for (account, title, button, action) in states {
+        let mut harness = harness(Setup { account, ..at_home() });
+        // Tombolnya berputar selama menunggu, jadi bingkainya tidak pernah
+        // tenang.
+        harness.run_steps(4);
+        assert!(!says(&harness, title), "menunya tertutup: {title}");
+        harness.get_by_role_and_label(Role::Button, "Akun Google").click();
+        harness.run_steps(6);
+        assert!(says(&harness, title), "{title}");
+        assert_eq!(says(&harness, &failure), title == "Masuk belum berhasil");
+        harness.get_by_role_and_label(Role::Button, button).click();
+        harness.run_steps(6);
+        assert_eq!(taken(&mut harness), [action], "{title}");
+        assert!(!says(&harness, title), "menunya menutup setelah dipilih: {title}");
+    }
+
+    let mut harness = harness(signed_in(bahan::personal()));
+    harness.run_ok();
+    press(&mut harness, "Akun Google");
+    assert!(says(&harness, "Sari Contoh") && says(&harness, "@saricontoh"));
+    press(&mut harness, "Akun dan pengaturan");
+    press(&mut harness, "Akun Google");
+    press(&mut harness, "Keluar");
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Settings), Action::SignOut]);
+}
+
+#[test]
+fn a_failed_sign_in_opens_its_explanation() {
+    let failure = "Jendela masuknya tidak bisa dibuka.";
+    let mut harness = harness(Setup { account: AccountState::Failed(failure.to_owned()), ..at_home() });
+    harness.run_ok();
+    assert!(!says(&harness, failure));
+    let ctx = harness.ctx.clone();
+    harness.state_mut().state.show_account(&ctx);
+    harness.run_ok();
+    assert!(says(&harness, failure), "terbuka tanpa diklik");
+    // Klik di luarnya menutupnya, dan tidak terbuka lagi sendiri.
+    let elsewhere = pos2(600.0, 700.0);
+    harness.hover_at(elsewhere);
+    harness.drag_at(elsewhere);
+    harness.drop_at(elsewhere);
+    harness.run_ok();
+    assert!(!says(&harness, failure));
+}
+
+#[test]
+fn the_account_home_is_made_of_recommendations() {
+    let mut setup = signed_in(bahan::personal());
+    setup.library.watched(&bahan::videos()[0], 240, 1437, 3);
+    let mut harness = harness_sized(setup, TALL);
+    harness.run_ok();
+    for title in ["Rekomendasi", "Shorts", "Rekomendasi lainnya"] {
+        assert!(says(&harness, title), "{title}");
+    }
+    for title in ["Lanjutkan menonton", "Terbaru dari langganan"] {
+        assert!(has_button(&harness, &format!("Buka {title}")), "{title}");
+    }
+    assert!(!says(&harness, "Olahraga nomor 1") && !has_button(&harness, "Buka Video klip terbaru"));
+    let hero = &bahan::recommended()[0];
+    press(&mut harness, &format!("Tonton {}", hero.title));
+    // Yang tampil besar tidak diulang di kisinya. Kartunya hanya ada di rak
+    // yang belum selesai ditonton.
+    let card = "Naik Kereta Malam ke Surabaya, Jalan Rel, 23:57";
+    assert_eq!(harness.get_all_by_role_and_label(Role::Button, card).count(), 1);
+    press(&mut harness, "Buka Terbaru dari langganan");
+    assert_eq!(taken(&mut harness), [watch(hero), Action::Go(Route::Subscriptions)]);
+}
+
+#[test]
+fn account_rows_continue_near_their_end() {
+    for route in [Route::Home, Route::Subscriptions] {
+        let mut personal = bahan::personal();
+        personal.home.more = Some("rekomendasi".to_owned());
+        personal.latest.more = Some("langganan".to_owned());
+        let mut harness = harness_sized(Setup { route: route.clone(), ..signed_in(personal.clone()) }, TALL);
+        harness.run_steps(4);
+        let asked = taken(&mut harness);
+        assert!(!asked.is_empty() && asked.iter().all(|action| *action == Action::More), "{route:?}: {asked:?}");
+
+        personal.home.loading_more = true;
+        personal.latest.loading_more = true;
+        let mut harness = harness_sized(Setup { route: route.clone(), ..signed_in(personal) }, TALL);
+        harness.run_steps(4);
+        assert_eq!(taken(&mut harness), [], "tidak diminta dua kali di {route:?}");
+        let mut harness = harness_sized(Setup { route, ..signed_in(bahan::personal()) }, TALL);
+        harness.run_steps(4);
+        assert_eq!(taken(&mut harness), [], "tidak ada lanjutannya");
+    }
+}
+
+#[test]
+fn the_account_home_waits_or_falls_back() {
+    // Selama rekomendasinya ditunggu tidak ada pesan yang keliru.
+    let mut harness = harness(signed_in(arriving()));
+    harness.run_steps(4);
+    assert!(!says(&harness, "Rekomendasi") && !has_button(&harness, "Coba lagi") && !says(&harness, OFFLINE));
+
+    // Akun yang riwayatnya dimatikan tidak diberi rekomendasi.
+    let personal = Personal { home: Stream::default(), ..bahan::personal() };
+    let setup = Setup { account: AccountState::SignedIn(Box::new(personal)), ..at_home() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run_ok();
+    assert!(has_button(&harness, "Buka Video klip terbaru") && has_button(&harness, "Buka Terbaru dari langganan"));
+    assert!(!says(&harness, "Rekomendasi"));
+}
+
+#[test]
+fn the_account_fills_the_sidebar_and_marks_its_videos() {
+    let mut harness = harness_sized(Setup { library: used_library(), ..signed_in(bahan::personal()) }, TALL);
+    harness.run_ok();
+    press(&mut harness, "Bengkel Pak Min");
+    assert_eq!(taken(&mut harness), [Action::Go(Route::Channel("UCBengkelPakMin".to_owned()))]);
+
+    // Tombol suka mengikuti yang dikatakan YouTube tentang video ini, bukan
+    // daftar yang sudah dimuat.
+    let (like, unlike) = ("Suka, 111 rb", "Batal suka, 111 rb");
+    for (liked, label) in [(None, like), (Some(false), like), (Some(true), unlike)] {
+        let mut setup = Setup { account: signed_in(bahan::personal()).account, ..on_watch_page() };
+        setup.watching.as_mut().unwrap().liked = liked;
+        let mut harness = harness_sized(setup, TALL);
+        harness.run_ok();
+        assert!(has_button(&harness, label), "{liked:?}");
+    }
+    let mut setup = Setup { library: used_library(), ..on_watch_page() };
+    let watching = setup.watching.as_mut().unwrap();
+    watching.video = bahan::videos()[4].clone();
+    let mut harness = harness_sized(setup, TALL);
+    harness.run_ok();
+    assert!(has_button(&harness, unlike), "tanpa akun, daftarnya yang dipakai");
+}
+
+#[test]
+fn the_account_collection_opens_its_lists() {
+    let mut personal = bahan::personal();
+    personal.history.more = Some("riwayat".to_owned());
+    let setup = Setup { route: Route::Library, library: used_library(), ..signed_in(personal) };
+    let mut harness = harness_sized(setup, vec2(1240.0, 3600.0));
+    harness.run_ok();
+    for title in ["Sari Contoh", "Riwayat di komputer ini", "Riwayat YouTube", "Tonton nanti", "Disukai", "Playlist"] {
+        assert!(harness.query_all_by_label(title).count() > 0, "{title}");
+    }
+    assert!(!has_button(&harness, "Tampilkan yang lebih lama"), "belum dibuka seluruhnya");
+    // Berurutan dari atas: riwayat YouTube, Tonton nanti, lalu Disukai.
+    let whole = |harness: &mut Harness<'_, Scene>, place: usize| {
+        let mut buttons: Vec<_> = harness.get_all_by_role_and_label(Role::Button, "Tampilkan semua").collect();
+        buttons.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        buttons[place].click();
+        harness.run_ok();
+    };
+    whole(&mut harness, 1);
+    whole(&mut harness, 2);
+    let own = |id: &str| Action::Go(Route::Playlist(id.to_owned()));
+    assert_eq!(taken(&mut harness), [own(LATER), own(LIKED)]);
+    whole(&mut harness, 0);
+    press(&mut harness, "Tampilkan yang lebih lama");
+    assert_eq!(taken(&mut harness), [Action::More]);
+}
+
+#[test]
+fn account_pages_say_what_is_missing() {
+    let empty = Personal {
+        progress: bahan::SECTIONS.map(|section| (section, Load::Ready(()))).into(),
+        account: bahan::personal().account,
+        ..Personal::default()
+    };
+    let mut harness = harness_sized(Setup { route: Route::Library, ..signed_in(empty.clone()) }, TALL);
+    harness.run_ok();
+    assert_eq!(harness.query_all_by_label("Belum ada isinya.").count(), 4);
+    let mut harness = harness_sized(Setup { route: Route::Subscriptions, ..signed_in(empty) }, WINDOW);
+    harness.run_ok();
+    assert!(says(&harness, "Belum ada langganan") && !has_button(&harness, "Masuk dengan akun Google"));
+
+    let mut broken = arriving();
+    broken.progress = bahan::SECTIONS.map(|section| (section, failed())).into();
+    broken.progress.insert(Section::Liked, Load::Failed { offline: false, detail: "server menjawab 500".to_owned() });
+    let mut harness = harness_sized(Setup { route: Route::Library, ..signed_in(broken.clone()) }, TALL);
+    harness.run_ok();
+    assert_eq!(harness.query_all_by_label("Tidak bisa terhubung ke YouTube.").count(), 3);
+    assert!(says(&harness, "Bagian ini tidak bisa dimuat."));
+    harness.get_all_by_role_and_label(Role::Button, "Coba lagi").next().unwrap().click();
+    harness.run_ok();
+    assert_eq!(taken(&mut harness), [Action::Retry]);
+    let mut harness = harness_sized(Setup { route: Route::Subscriptions, ..signed_in(broken) }, WINDOW);
+    harness.run_ok();
+    assert!(says(&harness, OFFLINE));
+
+    // Selama dimuat tidak ada yang disebut kosong atau gagal.
+    for route in [Route::Library, Route::Subscriptions] {
+        let setup = Setup { route, checking: true, ..signed_in(arriving()) };
+        let mut harness = harness_sized(setup, TALL);
+        harness.run_steps(4);
+        for text in ["Belum ada isinya.", "Belum ada langganan", OFFLINE, "Tidak bisa terhubung ke YouTube."] {
+            assert!(!says(&harness, text), "{text}");
+        }
+    }
+}
+
+#[test]
+fn own_playlists_have_no_save_button() {
+    let playlist = |id: &str, owner: &str, setup: Setup| {
+        let mut view = playlist_view();
+        if let Load::Ready(page) = &mut view.page {
+            page.playlist.owner.name = owner.to_owned();
+        }
+        let mut harness = harness(Setup { route: Route::Playlist(id.to_owned()), playlist: Some(view), ..setup });
+        harness.run_ok();
+        has_button(&harness, "Simpan")
+    };
+    assert!(playlist("PLaaaaaaaa3", "Sari Contoh", at_home()), "tanpa akun semua playlist milik orang lain");
+    let account = || signed_in(bahan::personal());
+    assert!(!playlist("PLaaaaaaaa3", "Sari Contoh", account()));
+    assert!(!playlist(LATER, "", account()));
+    let mut personal = bahan::personal();
+    personal.lists.playlists.clear();
+    assert!(playlist("PLaaaaaaaa3", "Jalan Rel", signed_in(personal)));
+}
+
+#[test]
+fn empty_pages_offer_to_sign_in() {
+    for route in [Route::Library, Route::Subscriptions] {
+        let mut harness = harness_sized(Setup { route: route.clone(), ..Setup::default() }, WINDOW);
+        harness.run_ok();
+        press(&mut harness, "Masuk dengan akun Google");
+        assert_eq!(taken(&mut harness), [Action::SignIn], "{route:?}");
+        let account = AccountState::SigningIn { checking: false };
+        let mut harness = harness_sized(Setup { route, account, ..Setup::default() }, WINDOW);
+        harness.run_steps(4);
+        assert!(!has_button(&harness, "Masuk dengan akun Google"), "jendelanya sudah terbuka");
+    }
+}
+
+#[test]
+fn settings_show_the_account() {
+    let at_settings = |account: AccountState| {
+        let mut harness = harness(Setup { route: Route::Settings, account, ..Setup::default() });
+        harness.run_steps(4);
+        harness
+    };
+    let mut harness = at_settings(AccountState::SignedOut);
+    press(&mut harness, "Buka halaman Google");
+    assert_eq!(taken(&mut harness), [Action::SignIn]);
+    let mut harness = at_settings(AccountState::SigningIn { checking: false });
+    harness.get_by_role_and_label(Role::Button, "Batalkan").click();
+    harness.run_steps(4);
+    assert_eq!(taken(&mut harness), [Action::CancelSignIn]);
+    let mut harness = at_settings(signed_in(bahan::personal()).account);
+    assert!(says(&harness, "Sari Contoh") && says(&harness, "@saricontoh"));
+    press(&mut harness, "Keluar dari akun Google");
+    assert_eq!(taken(&mut harness), [Action::SignOut]);
 }
 
 #[test]
@@ -1383,6 +1670,22 @@ fn smallest_window_keeps_every_control() {
         let rect = harness.get_by_role_and_label(Role::Button, name).rect();
         assert!(inside.contains_rect(rect), "{name} di {rect:?}");
     }
+
+    // Tombol akun yang paling lebar pun tidak menutupi tetangganya.
+    for account in [AccountState::Expired, signed_in(bahan::personal()).account] {
+        let mut harness = harness_sized(Setup { account, ..at_home() }, SMALLEST);
+        harness.run_ok();
+        let account = harness.get_by_role_and_label(Role::Button, "Akun Google").rect();
+        let field = harness.get_by_role(Role::TextInput).rect();
+        let window = harness.get_by_role_and_label(Role::Button, "Kecilkan").rect();
+        assert!(field.right() < account.left() && account.right() < window.left(), "{field:?} {account:?} {window:?}");
+        assert!(field.width() > 240.0, "{field:?}");
+        // Menunya tetap di dalam jendela.
+        press(&mut harness, "Akun Google");
+        let last = if has_button(&harness, "Keluar") { "Keluar" } else { "Masuk lagi" };
+        let row = harness.get_all_by_role_and_label(Role::Button, last).last().unwrap().rect();
+        assert!(inside.contains_rect(row), "{row:?}");
+    }
 }
 
 /// Menjalankan bingkai sampai tidak ada lagi gambar yang baru selesai dimuat.
@@ -1479,6 +1782,16 @@ fn potret() {
         ..on_watch_page()
     };
     let corner = || Setup { library: used_library(), ..in_the_corner() };
+    let in_state = |account: AccountState| Setup { account, ..at_home() };
+    let no_window = "Jendela masuknya tidak bisa dibuka. Komponen Microsoft Edge WebView2 tidak ada di komputer ini.";
+    let no_window = no_window.to_owned();
+    let of_account = |route: Route, personal: Personal| {
+        let checking = personal.is_waiting(Section::Latest);
+        Setup { route, checking, library: used_library(), can_go_back: true, ..signed_in(personal) }
+    };
+    let mut unreachable = arriving();
+    unreachable.progress = bahan::SECTIONS.map(|section| (section, failed())).into();
+    unreachable.lists.later = bahan::recommended()[2..7].to_vec();
 
     let scenes: Vec<(&str, Vec2, Setup)> = vec![
         ("01-beranda", WINDOW, at_home()),
@@ -1517,6 +1830,24 @@ fn potret() {
         ("26-terkecil-tonton", SMALLEST, on_watch_page()),
         ("27-terkecil-beranda", SMALLEST, at_home()),
         ("28-besar-beranda", vec2(1900.0, 1000.0), at_home()),
+        ("33-akun-menu-masuk", WINDOW, at_home()),
+        ("34-akun-menu-menunggu", WINDOW, in_state(AccountState::SigningIn { checking: false })),
+        ("35-akun-menu-gagal", WINDOW, in_state(AccountState::Failed(no_window))),
+        ("36-akun-menu-habis", SMALLEST, in_state(AccountState::Expired)),
+        ("37-akun-beranda", WINDOW, signed_in(bahan::personal())),
+        ("38-akun-beranda-seluruhnya", TALL, Setup { library: used_library(), ..signed_in(bahan::personal()) }),
+        ("39-akun-beranda-dimuat", WINDOW, signed_in(arriving())),
+        ("40-akun-menu", WINDOW, signed_in(bahan::personal())),
+        ("41-akun-langganan", vec2(1240.0, 1500.0), of_account(Route::Subscriptions, bahan::personal())),
+        ("42-akun-langganan-dimuat", WINDOW, of_account(Route::Subscriptions, arriving())),
+        ("43-akun-koleksi", TALL, of_account(Route::Library, bahan::personal())),
+        ("44-akun-koleksi-dimuat", WINDOW, of_account(Route::Library, arriving())),
+        ("45-akun-koleksi-gagal", vec2(1240.0, 1100.0), of_account(Route::Library, unreachable)),
+        ("46-akun-pengaturan", WINDOW, of_account(Route::Settings, bahan::personal())),
+        ("47-terkecil-akun-beranda", SMALLEST, signed_in(bahan::personal())),
+        ("48-terkecil-akun-koleksi", SMALLEST, of_account(Route::Library, bahan::personal())),
+        ("49-koleksi-kosong", WINDOW, Setup { route: Route::Library, ..at_home() }),
+        ("50-pengaturan-masuk", WINDOW, Setup { route: Route::Settings, ..at_home() }),
     ];
     // Misalnya "16,17" untuk menggambar dua saja.
     let only = std::env::var("BFTX_VIDEO_POTRET_HANYA").unwrap_or_default();
@@ -1531,6 +1862,10 @@ fn potret() {
         settle(&mut harness);
         match name {
             "01-beranda" | "16-tonton" | "24-layar-penuh" | "26-terkecil-tonton" => wake_controls(&mut harness),
+            _ if name.contains("akun-menu") => {
+                harness.get_by_role_and_label(Role::Button, "Akun Google").click();
+                harness.run_steps(6);
+            }
             _ => harness.remove_cursor(),
         }
         harness.run_steps(3);

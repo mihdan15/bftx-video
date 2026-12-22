@@ -1,18 +1,19 @@
 # BFTX Video
 
-Aplikasi menonton YouTube untuk Windows 10 dan 11, ditulis dengan Rust. Dipakai tanpa akun.
+Aplikasi menonton YouTube untuk Windows 10 dan 11, ditulis dengan Rust. Bisa dipakai tanpa akun, atau masuk dengan akun Google.
 
-Versi 0.1.0, 22 Desember 2026.
+Versi 0.2.0, 22 Desember 2026.
 
 ## Fitur
 
 - Beranda dengan spanduk dan rak bergambar: video yang belum selesai ditonton, unggahan terbaru dari kanal langganan, saran dari tontonan terakhir, video klip, game, berita, Shorts, live, olahraga, dan playlist musik.
+- Setelah masuk dengan akun Google, berandanya berisi rekomendasi akun itu, dan langganan, Tonton nanti, video disukai, playlist, serta riwayat YouTube tampil di aplikasi. Tombol suka, langganan, dan simpan ikut mengubah akunnya.
 - Halaman Musik, Game, Berita, Olahraga, dan Live, dan halaman kanal dengan tab Video, Shorts, Live, dan Playlist.
 - Pencarian video, kanal, dan playlist dengan saran, riwayat cari, dan saringan. Tautan YouTube yang ditempel di kolom cari langsung dibuka.
 - Halaman tonton dengan bab, pratinjau di batang posisi, subtitle, keterangan, komentar, dan video terkait. Kualitasnya sampai 1080p, dipilih otomatis atau dikunci, dan kecepatan putarnya bisa diubah.
 - Antrean, playlist yang bisa diputar berurutan atau diacak, dan video berikutnya yang terputar sendiri.
 - Video mengecil ke pojok saat halaman lain dibuka, bisa digeser ke mana saja di dalam jendela, dan tetap jalan saat jendela dikecilkan ke bilah tugas.
-- Langganan, Tonton nanti, video disukai, playlist tersimpan, dan riwayat disimpan di komputer. Video dilanjutkan dari posisi terakhirnya.
+- Tanpa akun, langganan, Tonton nanti, video disukai, dan playlist tersimpan disimpan di komputer. Video dilanjutkan dari posisi terakhirnya.
 - Tombol media di papan ketik, kontrol media Windows, dan pintasan papan ketik seperti di situs YouTube. Daftar pintasannya ada di Pengaturan.
 
 ## Membangun
@@ -41,6 +42,7 @@ cargo run -p bftx-video-core --example intip -- topik
 
 - `crates/core` membaca halaman, pencarian, dan komentar dari API yang juga dipakai situs YouTube, dan meminta alamat video sebagai klien visionOS. Jawabannya berupa daftar HLS, yang ditulis ulang supaya diterima pemutar bawaan Windows.
 - `crates/app` adalah jendelanya, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
+- Masuknya di halaman Google sendiri, di jendela terpisah yang memakai WebView2 bawaan Windows. Yang disimpan hanya kuki sesi YouTube, dienkripsi untuk akun Windows yang sedang dipakai dan dihapus saat keluar. Pencarian dan pemutaran video selalu tanpa akun.
 
 ## Lisensi
 

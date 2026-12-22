@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use super::items::{find, find_all, image, item_id, parse_item, parse_items, text, text_at};
 use crate::model::{
-    Channel, ChannelFeed, ChannelPage, ChannelTab, Feed, Item, Owner, Playlist, PlaylistPage, SearchPage, Shelf, credit,
+    Channel, ChannelFeed, ChannelPage, ChannelTab, Feed, Item, LATER, LIKED, Owner, Playlist, PlaylistPage, SearchPage,
+    Shelf, credit,
 };
 
 /// Semua rak berjudul di sebuah jawaban, berurutan.
@@ -203,7 +204,8 @@ pub fn parse_playlist(answer: &Value, id: &str) -> Option<PlaylistPage> {
     let title = header
         .and_then(|header| text_at(header, "/pageTitle"))
         .or_else(|| text_at(find(sidebar?, "playlistSidebarPrimaryInfoRenderer")?, "/title"))
-        .or_else(|| text_at(answer, "/metadata/playlistMetadataRenderer/title"))?;
+        .or_else(|| text_at(answer, "/metadata/playlistMetadataRenderer/title"))
+        .or_else(|| own_name(id).filter(|_| answer.get("contents").is_some()).map(str::to_owned))?;
     let owner = sidebar.and_then(|sidebar| find(sidebar, "videoOwnerRenderer"));
     let stats = sidebar.and_then(|sidebar| find(sidebar, "stats")).and_then(Value::as_array);
     let size = stats.into_iter().flatten().map(text).find(|stat| stat.contains("video"));
@@ -264,6 +266,15 @@ pub fn parse_mix(answer: &Value, id: &str) -> Option<PlaylistPage> {
         description: None,
         feed,
     })
+}
+
+/// Nama playlist bawaan akun, kalau halamannya tidak menyebutkannya.
+fn own_name(id: &str) -> Option<&'static str> {
+    match id {
+        LATER => Some("Tonton nanti"),
+        LIKED => Some("Video yang disukai"),
+        _ => None,
+    }
 }
 
 /// "oleh Nama Kanal" menjadi "Nama Kanal".
@@ -460,6 +471,14 @@ mod tests {
         assert_eq!((long.playlist.size.as_deref(), long.feed.more.as_deref()), (Some("182 video"), Some("LANJUT")));
         let short = parse_playlist(&page(json!([entry])), "PLx").unwrap();
         assert_eq!((short.feed.items.len(), short.feed.more), (1, None));
+
+        // Playlist bawaan akun tetap bernama walau halamannya tidak
+        // menyebutkannya, asalkan memang ada isinya.
+        let mut own = page(json!([entry]));
+        own.as_object_mut().unwrap().retain(|key, _| key == "contents");
+        assert_eq!(parse_playlist(&own, LATER).unwrap().playlist.title, "Tonton nanti");
+        assert_eq!(parse_playlist(&own, "PLx"), None);
+        assert_eq!(parse_playlist(&json!({ "alerts": [] }), LATER), None);
     }
 
     #[test]

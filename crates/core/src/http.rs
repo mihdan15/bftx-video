@@ -19,6 +19,12 @@ pub const UA_WEB: &str =
 /// Status 4xx dan 5xx tidak dijadikan galat di sini. Pemanggil yang memeriksa
 /// status, karena artinya berbeda untuk tiap permintaan.
 pub fn new_agent() -> Agent {
+    agent(true)
+}
+
+/// Seperti [`new_agent`]. Hanya pengujian yang membolehkan alamat tanpa TLS,
+/// untuk server tiruannya di komputer yang sama.
+pub(crate) fn agent(https_only: bool) -> Agent {
     // rustls menandai penyedia ring usang sejak 0.23.48 karena tidak punya
     // pertukaran kunci pasca-kuantum. Penyedia ini masih berfungsi, dan
     // penggantinya (aws-lc-rs) butuh NASM untuk dibangun di Windows.
@@ -32,7 +38,7 @@ pub fn new_agent() -> Agent {
 
     Agent::config_builder()
         .tls_config(tls)
-        .https_only(true)
+        .https_only(https_only)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(20)))

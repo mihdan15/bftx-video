@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::items::{find, find_all, full_age, image, text_at};
 use super::pages::feed;
+use super::personal::is_signed_out;
 use crate::model::{Channel, Chapter, Comment, Comments, Details, Item, Video};
 
 /// Keterangan video dari jawaban `next`.
@@ -24,6 +25,12 @@ pub fn parse_details(answer: &Value) -> Option<Details> {
         Some(token.to_owned())
     });
     let related = page.pointer("/secondaryResults/secondaryResults").map(feed).unwrap_or_default();
+
+    // Untuk yang belum masuk, keduanya selalu tertulis belum.
+    let signed_in = !is_signed_out(answer);
+    let liked = find(primary, "likeStatusEntity").and_then(|state| state.get("likeStatus")).and_then(Value::as_str);
+    let subscribed =
+        find(secondary, "subscribeButtonRenderer").and_then(|button| button.get("subscribed")).and_then(Value::as_bool);
 
     Some(Details {
         title: text_at(primary, "/title")?,
@@ -44,6 +51,8 @@ pub fn parse_details(answer: &Value) -> Option<Details> {
             .and_then(|like| find(like, "defaultButtonViewModel"))
             .and_then(|button| text_at(button, "/buttonViewModel/title"))
             .filter(|likes| likes.bytes().any(|byte| byte.is_ascii_digit())),
+        liked: liked.filter(|_| signed_in).map(|state| state == "LIKE"),
+        subscribed: subscribed.filter(|_| signed_in),
         description: description(secondary),
         related: videos(related.items),
         more_related: related.more,
@@ -263,7 +272,10 @@ mod tests {
                         "title": { "runs": [{ "text": "Judul" }] },
                         "viewCount": { "videoViewCountRenderer": { "viewCount": { "simpleText": "1.234 x ditonton" } } },
                         "dateText": { "simpleText": "10 Nov 2014" }, "relativeDateText": { "simpleText": "12 tahun yang lalu" },
-                        "videoActions": { "likeButtonViewModel": { "defaultButtonViewModel": { "buttonViewModel": { "title": "111\u{a0}rb" } } } },
+                        "videoActions": { "likeButtonViewModel": {
+                            "likeStatusEntity": { "likeStatus": "LIKE" },
+                            "defaultButtonViewModel": { "buttonViewModel": { "title": "111\u{a0}rb" } },
+                        } },
                     } },
                     { "videoSecondaryInfoRenderer": {
                         "owner": { "videoOwnerRenderer": {
@@ -271,6 +283,7 @@ mod tests {
                             "subscriberCountText": { "simpleText": "1 jt subscriber" },
                             "thumbnail": { "thumbnails": [{ "url": "https://foto", "width": 88 }] },
                         } },
+                        "subscribeButton": { "subscribeButtonRenderer": { "subscribed": false } },
                         "attributedDescription": { "content": "Baris satu\nBaris dua" },
                     } },
                     { "itemSectionRenderer": { "contents": [{ "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "KOMENTAR" } } } }] } },
@@ -286,7 +299,12 @@ mod tests {
                 { "chapterRenderer": { "title": { "simpleText": "Awal lagi" }, "timeRangeStartMillis": 0 } },
             ] },
         });
+        let mut answer = answer;
         let details = parse_details(&answer).unwrap();
+        assert_eq!((details.liked, details.subscribed), (Some(true), Some(false)));
+        answer["responseContext"] = json!({ "mainAppWebResponseContext": { "loggedOut": true } });
+        let details = Details { liked: None, subscribed: None, ..details };
+        assert_eq!(parse_details(&answer).as_ref(), Some(&details), "tanpa akun, suka dan langganannya tidak dikenal");
         assert_eq!((details.title.as_str(), details.channel.id.as_str()), ("Judul", "UCabc"));
         assert_eq!((details.likes.as_deref(), details.comments.as_deref()), (Some("111 rb"), Some("KOMENTAR")));
         assert_eq!(details.description, "Baris satu\nBaris dua");

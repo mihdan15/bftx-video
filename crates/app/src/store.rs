@@ -1,8 +1,9 @@
-//! Simpanan di komputer pengguna: pengaturan dan koleksi.
+//! Simpanan di komputer pengguna: pengaturan, koleksi, dan akun Google.
 //!
-//! Keduanya berkas JSON di folder data. Ditulis lewat berkas sementara lalu
-//! diganti namanya, supaya berkas lama tidak rusak kalau penulisan terputus.
-//! Folder datanya:
+//! Pengaturan dan koleksi berupa berkas JSON di folder data. Akunnya di berkas
+//! ketiga yang dienkripsi untuk pengguna Windows ini, dan hanya ada selama
+//! masuk. Semuanya ditulis lewat berkas sementara lalu diganti namanya, supaya
+//! berkas lama tidak rusak kalau penulisan terputus. Folder datanya:
 //!
 //! - isi variabel lingkungan `BFTX_VIDEO_DATA`, kalau diisi;
 //! - folder `data` di sebelah program, kalau di sana ada berkas `portabel.txt`;
@@ -14,14 +15,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use bftx_video_core::model::{Channel, Playlist, Video};
+use bftx_video_core::model::{Account, Channel, Playlist, Video};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use crate::vault;
 
 /// Nama folder data di `%APPDATA%`.
 const FOLDER: &str = "BFTX Video";
 const SETTINGS: &str = "pengaturan.json";
 const LIBRARY: &str = "koleksi.json";
+const ACCOUNT: &str = "akun.bin";
 /// Penanda mode portabel di sebelah program.
 const PORTABLE_MARK: &str = "portabel.txt";
 /// Video yang diingat di riwayat tontonan.
@@ -125,55 +129,64 @@ pub struct Picks {
     pub videos: Vec<Video>,
 }
 
-/// Koleksi pengguna. Semua daftarnya urut dari yang terbaru.
+/// Daftar yang disusun pengguna dengan tombol-tombol di aplikasi. Ada dua:
+/// yang disimpan di komputer ini, dan milik akun Google selama masuk. Semuanya
+/// urut dari yang terbaru.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Library {
-    /// Video yang pernah ditonton, tanpa kembar.
-    pub history: Vec<Watched>,
+pub struct Lists {
     pub later: Vec<Video>,
     pub liked: Vec<Video>,
     /// Kanal langganan.
     pub channels: Vec<Channel>,
     /// Playlist yang disimpan.
     pub playlists: Vec<Playlist>,
-    /// Bahan untuk rak anjuran di beranda.
-    pub picks: Vec<Picks>,
     /// Unggahan terbaru kanal langganan, supaya langsung tampil saat aplikasi
     /// dibuka, dan kapan terakhir diperiksa.
     pub latest: Vec<Video>,
     pub latest_at: u64,
+}
+
+/// Koleksi yang disimpan di komputer ini.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    /// Video yang pernah ditonton, tanpa kembar, urut dari yang terbaru.
+    pub history: Vec<Watched>,
+    /// Isinya ditulis sejajar dengan riwayat, tanpa kelompok sendiri.
+    #[serde(flatten)]
+    pub lists: Lists,
+    /// Bahan untuk rak anjuran di beranda.
+    pub picks: Vec<Picks>,
     /// Kata yang terakhir dicari.
     pub searches: Vec<String>,
 }
 
-/// Memasukkan `item` di urutan teratas, atau mengeluarkannya kalau sudah ada.
-/// Mengembalikan benar kalau sekarang ada di daftar.
-fn toggle<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) -> bool {
-    let before = list.len();
-    list.retain(|kept| !same(kept));
-    if list.len() < before {
-        return false;
+/// Memasukkan `item` di urutan teratas, atau mengeluarkannya. Yang sudah ada
+/// di daftar tetap di tempatnya.
+fn put<T: Clone>(list: &mut Vec<T>, item: &T, on: bool, same: impl Fn(&T) -> bool) {
+    if !on {
+        list.retain(|kept| !same(kept));
+    } else if !list.iter().any(same) {
+        list.insert(0, item.clone());
     }
-    list.insert(0, item.clone());
-    true
 }
 
-impl Library {
+impl Lists {
     pub fn is_later(&self, id: &str) -> bool {
         self.later.iter().any(|video| video.id == id)
     }
 
-    pub fn toggle_later(&mut self, video: &Video) -> bool {
-        toggle(&mut self.later, video, |kept| kept.id == video.id)
+    pub fn set_later(&mut self, video: &Video, on: bool) {
+        put(&mut self.later, video, on, |kept| kept.id == video.id);
     }
 
     pub fn is_liked(&self, id: &str) -> bool {
         self.liked.iter().any(|video| video.id == id)
     }
 
-    pub fn toggle_like(&mut self, video: &Video) -> bool {
-        toggle(&mut self.liked, video, |kept| kept.id == video.id)
+    pub fn set_liked(&mut self, video: &Video, on: bool) {
+        put(&mut self.liked, video, on, |kept| kept.id == video.id);
     }
 
     pub fn is_following(&self, channel: &str) -> bool {
@@ -182,22 +195,42 @@ impl Library {
 
     /// Berlangganan kanal, atau berhenti. Unggahan kanal yang tidak
     /// dilanggani lagi ikut hilang dari daftar terbaru.
-    pub fn toggle_follow(&mut self, channel: &Channel) -> bool {
-        let following = toggle(&mut self.channels, channel, |kept| kept.id == channel.id);
-        if !following {
+    pub fn set_following(&mut self, channel: &Channel, on: bool) {
+        put(&mut self.channels, channel, on, |kept| kept.id == channel.id);
+        if !on {
             self.latest.retain(|video| video.owner.id.as_deref() != Some(channel.id.as_str()));
         }
-        following
     }
 
     pub fn is_saved(&self, playlist: &str) -> bool {
         self.playlists.iter().any(|kept| kept.id == playlist)
     }
 
-    pub fn toggle_save(&mut self, playlist: &Playlist) -> bool {
-        toggle(&mut self.playlists, playlist, |kept| kept.id == playlist.id)
+    pub fn set_saved(&mut self, playlist: &Playlist, on: bool) {
+        put(&mut self.playlists, playlist, on, |kept| kept.id == playlist.id);
     }
 
+    /// Mengganti daftar unggahan terbaru, diurutkan dari yang paling baru.
+    /// Foto kanalnya diisi dari daftar langganan.
+    pub fn set_latest(&mut self, mut videos: Vec<Video>, at: u64) {
+        let uploaded = |video: &Video| {
+            video.published.as_deref().and_then(|date| date.strip_prefix('@')?.parse::<u64>().ok()).unwrap_or(0)
+        };
+        // Urutan yang tidak bertanggal pasti dibiarkan seperti datangnya.
+        videos.sort_by_key(|video| std::cmp::Reverse(uploaded(video)));
+        videos.truncate(LATEST_KEPT);
+        for video in &mut videos {
+            let channel = self.channels.iter().find(|channel| video.owner.id.as_deref() == Some(channel.id.as_str()));
+            if let Some(channel) = channel {
+                video.owner = channel.as_owner();
+            }
+        }
+        self.latest = videos;
+        self.latest_at = at;
+    }
+}
+
+impl Library {
     fn entry(&self, id: &str) -> Option<&Watched> {
         self.history.iter().find(|watched| watched.video.id == id)
     }
@@ -270,33 +303,28 @@ impl Library {
         self.history.iter().filter(|watched| watched.is_unfinished())
     }
 
-    /// Mengganti daftar unggahan terbaru, diurutkan dari yang paling baru.
-    /// Foto kanalnya diisi dari daftar langganan.
-    pub fn set_latest(&mut self, mut videos: Vec<Video>, at: u64) {
-        let uploaded = |video: &Video| {
-            video.published.as_deref().and_then(|date| date.strip_prefix('@')?.parse::<u64>().ok()).unwrap_or(0)
-        };
-        videos.sort_by_key(|video| std::cmp::Reverse(uploaded(video)));
-        videos.truncate(LATEST_KEPT);
-        for video in &mut videos {
-            let channel = self.channels.iter().find(|channel| video.owner.id.as_deref() == Some(channel.id.as_str()));
-            if let Some(channel) = channel {
-                video.owner = channel.as_owner();
-            }
-        }
-        self.latest = videos;
-        self.latest_at = at;
-    }
-
     pub fn searched(&mut self, query: &str) {
         self.searches.retain(|kept| !kept.eq_ignore_ascii_case(query));
         self.searches.insert(0, query.to_owned());
         self.searches.truncate(SEARCHES_KEPT);
     }
+}
 
-    /// Tidak ada yang bisa ditampilkan di halaman Koleksi.
-    pub fn is_empty(&self) -> bool {
-        self.history.is_empty() && self.later.is_empty() && self.liked.is_empty() && self.playlists.is_empty()
+/// Akun Google yang tersimpan di komputer ini.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedAccount {
+    /// Kuki sesi untuk www.youtube.com.
+    pub cookies: Vec<(String, String)>,
+    /// Nama, foto, dan daftar akun saat terakhir dimuat, untuk ditampilkan
+    /// sebelum YouTube sempat ditanya lagi.
+    pub account: Account,
+    #[serde(default)]
+    pub lists: Lists,
+}
+
+impl std::fmt::Debug for SavedAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SavedAccount({} kuki, {:?})", self.cookies.len(), self.account.name)
     }
 }
 
@@ -361,6 +389,29 @@ impl Store {
         self.save(LIBRARY, library)
     }
 
+    /// Akun yang tersimpan. Kosong kalau belum masuk, atau kalau berkasnya
+    /// tidak bisa dibuka, misalnya karena disalin dari komputer lain.
+    pub fn load_account(&self) -> Option<SavedAccount> {
+        let folder = self.folder.as_ref()?;
+        let plain = vault::unprotect(&fs::read(folder.join(ACCOUNT)).ok()?).ok()?;
+        serde_json::from_slice(&plain).ok()
+    }
+
+    /// Menyimpan akun, terenkripsi.
+    pub fn save_account(&self, saved: &SavedAccount) -> Result<(), String> {
+        let Some(folder) = &self.folder else { return Ok(()) };
+        let plain = serde_json::to_vec(saved).map_err(|err| err.to_string())?;
+        write(folder, ACCOUNT, &vault::protect(&plain)?)
+    }
+
+    /// Menghapus akun yang tersimpan.
+    pub fn clear_account(&self) {
+        if let Some(folder) = &self.folder {
+            let _ = fs::remove_file(folder.join(ACCOUNT));
+            let _ = fs::remove_file(folder.join(format!("{ACCOUNT}.tmp")));
+        }
+    }
+
     fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
         let Some(folder) = &self.folder else { return T::default() };
         let path = folder.join(name);
@@ -377,13 +428,17 @@ impl Store {
 
     fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
         let Some(folder) = &self.folder else { return Ok(()) };
-        let bytes = serde_json::to_vec(value).map_err(|err| err.to_string())?;
-        fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
-        let path = folder.join(name);
-        let temporary = folder.join(format!("{name}.tmp"));
-        fs::write(&temporary, bytes).map_err(|err| format!("{}: {err}", temporary.display()))?;
-        fs::rename(&temporary, &path).map_err(|err| format!("{}: {err}", path.display()))
+        write(folder, name, &serde_json::to_vec(value).map_err(|err| err.to_string())?)
     }
+}
+
+/// Menulis berkas `name` di `folder` lewat berkas sementara.
+fn write(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
+    let path = folder.join(name);
+    let temporary = folder.join(format!("{name}.tmp"));
+    fs::write(&temporary, bytes).map_err(|err| format!("{}: {err}", temporary.display()))?;
+    fs::rename(&temporary, &path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
 #[cfg(test)]
@@ -475,31 +530,48 @@ mod tests {
 
     #[test]
     fn subscriptions_and_their_latest_videos() {
-        let mut library = Library::default();
-        assert!(library.toggle_follow(&channel("UCa")));
-        assert!(library.toggle_follow(&channel("UCb")));
-        assert!(library.is_following("UCa"));
+        let mut lists = Lists::default();
+        lists.set_following(&channel("UCa"), true);
+        lists.set_following(&channel("UCb"), true);
+        assert!(lists.is_following("UCa"));
         let upload = |id: &str, owner: &str, at: u64| {
             let mut video = video(id);
             video.owner.id = Some(owner.to_owned());
             video.published = Some(format!("@{at}"));
             video
         };
-        library.set_latest(vec![upload("lama", "UCa", 10), upload("baru", "UCb", 30), upload("tengah", "UCa", 20)], 99);
-        assert_eq!(ids(&library.latest), ["baru", "tengah", "lama"]);
-        assert_eq!(library.latest[0].owner.avatar.as_deref(), Some("foto"), "fotonya dari daftar langganan");
-        assert!(!library.toggle_follow(&channel("UCa")));
-        assert_eq!(ids(&library.latest), ["baru"], "unggahan kanal yang dilepas ikut hilang");
+        lists.set_latest(vec![upload("lama", "UCa", 10), upload("baru", "UCb", 30), upload("tengah", "UCa", 20)], 99);
+        assert_eq!(ids(&lists.latest), ["baru", "tengah", "lama"]);
+        assert_eq!(lists.latest[0].owner.avatar.as_deref(), Some("foto"), "fotonya dari daftar langganan");
+        lists.set_following(&channel("UCa"), false);
+        assert_eq!(ids(&lists.latest), ["baru"], "unggahan kanal yang dilepas ikut hilang");
+
+        // Halaman langganan akun menulis umurnya, bukan tanggalnya, dan sudah
+        // urut.
+        let aged = |id: &str| Video { published: Some("2 hari lalu".to_owned()), ..video(id) };
+        lists.set_latest(vec![aged("c"), aged("a"), aged("b")], 100);
+        assert_eq!(ids(&lists.latest), ["c", "a", "b"]);
     }
 
     #[test]
     fn lists_and_searches() {
-        let mut library = Library::default();
-        assert!(library.toggle_later(&video("a")) && library.is_later("a"));
-        assert!(!library.toggle_later(&video("a")) && !library.is_later("a"));
-        assert!(library.toggle_like(&video("a")) && library.is_liked("a"));
+        let mut lists = Lists::default();
+        for id in ["a", "b", "a"] {
+            lists.set_later(&video(id), true);
+        }
+        assert_eq!(ids(&lists.later), ["b", "a"], "yang sudah ada tidak pindah tempat");
+        lists.set_later(&video("a"), false);
+        lists.set_later(&video("a"), false);
+        assert!(!lists.is_later("a") && lists.is_later("b"));
+        lists.set_liked(&video("a"), true);
+        assert!(lists.is_liked("a"));
         let playlist = Playlist { id: "PLx".to_owned(), ..Playlist::default() };
-        assert!(library.toggle_save(&playlist) && library.is_saved("PLx"));
+        lists.set_saved(&playlist, true);
+        assert!(lists.is_saved("PLx"));
+        lists.set_saved(&playlist, false);
+        assert!(!lists.is_saved("PLx"));
+
+        let mut library = Library::default();
         for query in ["satu", "dua", "SATU"] {
             library.searched(query);
         }
@@ -524,8 +596,8 @@ mod tests {
         };
         let mut library = Library::default();
         library.watched(&video("a"), 30, 600, 1);
-        library.toggle_later(&video("b"));
-        library.toggle_follow(&channel("UCa"));
+        library.lists.set_later(&video("b"), true);
+        library.lists.set_following(&channel("UCa"), true);
         library.searched("kucing");
         store.save_settings(&settings).unwrap();
         store.save_library(&library).unwrap();
@@ -543,6 +615,67 @@ mod tests {
         assert!(folder.join("koleksi.json.rusak").exists());
         assert!(!folder.join(LIBRARY).exists());
 
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// Berkas dari versi 0.1.0, sebelum daftarnya dikelompokkan.
+    #[test]
+    fn collections_from_older_versions_still_open() {
+        let old = r#"{
+            "history": [{ "video": { "id": "a", "title": "Video a" }, "at": 5, "position": 30, "length": 600 }],
+            "later": [{ "id": "b", "title": "Video b" }],
+            "liked": [],
+            "channels": [{ "id": "UCa", "name": "Kanal" }],
+            "playlists": [],
+            "picks": [],
+            "latest": [{ "id": "c", "title": "Video c" }],
+            "latest_at": 1766380000,
+            "searches": ["kucing"]
+        }"#;
+        let library: Library = serde_json::from_str(old).unwrap();
+        assert_eq!((library.history.len(), library.searches.len()), (1, 1));
+        assert_eq!((ids(&library.lists.later), ids(&library.lists.latest)), (vec!["b"], vec!["c"]));
+        assert_eq!((library.lists.channels.len(), library.lists.latest_at), (1, 1_766_380_000));
+        // Ditulis lagi dengan bentuk yang sama, jadi versi lama pun masih bisa
+        // membacanya.
+        let written = serde_json::to_value(&library).unwrap();
+        assert_eq!(written["later"][0]["id"], "b");
+        assert!(written.get("lists").is_none());
+    }
+
+    #[test]
+    fn the_account_is_kept_encrypted() {
+        let folder = scratch("akun");
+        let store = Store::at(folder.clone());
+        assert_eq!(store.load_account(), None);
+
+        let mut lists = Lists::default();
+        lists.set_later(&video("a"), true);
+        let saved = SavedAccount {
+            cookies: vec![("SAPISID".to_owned(), "nilai-rekaan-rahasia".to_owned())],
+            account: Account { name: "Sari Contoh".to_owned(), handle: None, photo: None },
+            lists,
+        };
+        store.save_account(&saved).unwrap();
+        let on_disk = fs::read(folder.join(ACCOUNT)).unwrap();
+        for secret in ["nilai-rekaan-rahasia", "Sari Contoh", "Video a"] {
+            let found = on_disk.windows(secret.len()).any(|window| window == secret.as_bytes());
+            assert!(!found, "{secret} tersimpan apa adanya");
+        }
+        assert_eq!(store.load_account(), Some(saved.clone()));
+        assert!(!format!("{saved:?}").contains("nilai-rekaan"), "isi kuki tidak ikut tertulis di log");
+
+        // Berkas yang tidak bisa dibuka dianggap belum masuk.
+        fs::write(folder.join(ACCOUNT), b"bukan data DPAPI").unwrap();
+        assert_eq!(store.load_account(), None);
+
+        store.save_account(&saved).unwrap();
+        fs::write(folder.join("akun.bin.tmp"), b"sisa").unwrap();
+        store.clear_account();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "tidak ada yang tertinggal setelah keluar");
+
+        Store::nowhere().save_account(&saved).unwrap();
+        assert_eq!(Store::nowhere().load_account(), None);
         let _ = fs::remove_dir_all(&folder);
     }
 

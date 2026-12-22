@@ -24,6 +24,19 @@ serde_json.workspace = true
 # Pegangan jendela (HWND) untuk kontrol media Windows.
 raw-window-handle = "0.6"
 
+# Jendela masuk Google: halaman web di dalam WebView2, mesin Edge bawaan
+# Windows, di jendela winit sendiri. Dipakai di proses anak (lihat login.rs).
+# winit sudah ikut lewat eframe.
+[target.'cfg(windows)'.dependencies.wry]
+version = "0.58"
+default-features = false
+features = ["os-webview"]
+
+[target.'cfg(windows)'.dependencies.winit]
+version = "0.30"
+default-features = false
+features = ["rwh_06"]
+
 # Pemutar video bawaan Windows, Direct3D untuk memindahkan gambarnya ke
 # jendela, dan kontrol media Windows. Versinya sama dengan yang dipakai wgpu.
 [target.'cfg(windows)'.dependencies]
@@ -47,6 +60,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
