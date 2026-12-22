@@ -13,6 +13,7 @@
 #![cfg(windows)]
 
 pub mod account;
+pub mod captions;
 mod gerak;
 pub mod identity;
 pub mod images;
@@ -23,6 +24,8 @@ mod paint;
 mod parts;
 pub mod player;
 pub mod queue;
+pub mod reel;
+mod shorts;
 pub mod store;
 mod system;
 pub mod theme;
@@ -31,7 +34,7 @@ pub mod view;
 pub mod watch;
 mod widgets;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -39,6 +42,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bftx_video_core::account::Session;
+use bftx_video_core::hls::{Variant, choose_sound};
 use bftx_video_core::model::{
     Account, Channel, ChannelFeed, ChannelPage, ChannelTab, Comments, Details, Feed, Filter, Item, LATER, LIKED, More,
     PlaylistPage, SearchPage, Shelf, Topic, Video, credit, short_views,
@@ -52,8 +56,9 @@ use crate::account::{AccountState, Mark, Personal, Portion, Pressed, Section};
 use crate::images::{Fetcher, Images};
 use crate::login::SignIn;
 use crate::media::{Command, MediaControls, Now};
-use crate::player::{Pace, Player, Screen, Snapshot, Source, State};
+use crate::player::{Pace, Player, Screen, Snapshot, Source, Stash, State};
 use crate::queue::Queue;
+use crate::reel::{Answer, Question, Reel};
 use crate::store::{Library, Lists, SavedAccount, Settings, Store};
 use crate::view::{
     Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState,
@@ -128,6 +133,14 @@ pub fn run() -> eframe::Result {
 const PAGES_KEPT: usize = 24;
 /// Panjang riwayat untuk tombol kembali.
 const HISTORY_KEPT: usize = 60;
+/// Deretan Shorts yang diingat, supaya kembali ke sana melanjutkan Shorts yang
+/// sama.
+const REELS_KEPT: usize = 12;
+/// Shorts yang ditinggalkan sebelum selama ini tidak ditanyakan keterangannya.
+const SKIM: Duration = Duration::from_millis(300);
+/// Shorts yang baru ditinggalkan dilepas setelah selama ini, begitu halamannya
+/// selesai bergeser.
+const SLID: Duration = Duration::from_millis(400);
 /// Pengaturan yang berubah disimpan setelah tidak berubah selama ini.
 const SETTINGS_SETTLE: Duration = Duration::from_secs(2);
 /// Saran diminta setelah ketikan berhenti selama ini.
@@ -216,14 +229,25 @@ enum Request {
     },
     /// Alamat dan daftar video, siap diputar. `ticket` membedakan jawaban
     /// untuk video yang sudah diganti.
+    /// `sound` suara pilihan pengguna, seperti di [`Settings::sound`], dan
+    /// `stash` tempat potongannya disimpan kalau yang dibuka Shorts.
     Open {
         ticket: u64,
         id: String,
+        sound: Option<String>,
+        stash: Option<Arc<Stash>>,
     },
-    /// Memasang ulang video yang sama dengan kualitas lain.
+    /// Memasang ulang video yang sama dengan kualitas atau suara lain.
     Rebuild {
         ticket: u64,
         playable: Arc<Playable>,
+        sound: usize,
+        stash: Option<Arc<Stash>>,
+    },
+    /// Shorts sesudah yang sudah ada di deretan bernomor `number`.
+    Reel {
+        number: u64,
+        question: Question,
     },
     /// `signed` benar kalau dibaca selama masuk dengan akun.
     Details {
@@ -311,6 +335,10 @@ enum Arrival {
         ticket: u64,
         source: Result<Box<Source>, String>,
     },
+    Reel {
+        number: u64,
+        answer: Answer,
+    },
     Details {
         ticket: u64,
         signed: bool,
@@ -350,6 +378,8 @@ enum Arrival {
     },
     /// Pemutar Windows selesai dibuka.
     Player(Result<Box<Player>, String>),
+    /// Pemutar kedua, untuk Shorts berikutnya, selesai dibuka.
+    Behind(Result<Box<Player>, String>),
 }
 
 impl Request {
@@ -386,10 +416,15 @@ impl Request {
                 };
                 Arrival::More { list, feed: youtube.more(from, &token).map_err(|err| err.to_string()) }
             }
-            Request::Open { ticket, id } => Arrival::Open { ticket, outcome: open(engine, pace, &id).map(Box::new) },
-            Request::Rebuild { ticket, playable } => {
-                Arrival::Rebuild { ticket, source: Source::build(engine, &playable, pace).map(Box::new) }
+            Request::Open { ticket, id, sound, stash } => {
+                let opened = open(engine, pace, &id, sound.as_deref(), stash.as_ref());
+                Arrival::Open { ticket, outcome: opened.map(Box::new) }
             }
+            Request::Rebuild { ticket, playable, sound, stash } => {
+                let source = Source::build(engine, &playable, sound, pace, stash.as_ref());
+                Arrival::Rebuild { ticket, source: source.map(Box::new) }
+            }
+            Request::Reel { number, question } => Arrival::Reel { number, answer: question.ask(youtube) },
             Request::Details { ticket, signed, id } => {
                 Arrival::Details { ticket, signed, details: loaded(youtube.details(&id)) }
             }
@@ -425,6 +460,7 @@ impl Request {
             Request::More { list, .. } => Arrival::More { list, feed: Err(detail.to_owned()) },
             Request::Open { ticket, .. } => Arrival::Open { ticket, outcome: Err(detail.to_owned().into()) },
             Request::Rebuild { ticket, .. } => Arrival::Rebuild { ticket, source: Err(detail.to_owned()) },
+            Request::Reel { number, question } => Arrival::Reel { number, answer: question.failed(detail) },
             Request::Details { ticket, signed, .. } => Arrival::Details { ticket, signed, details: failed(detail) },
             Request::Comments { ticket, part, .. } => Arrival::Comments { ticket, part, comments: failed(detail) },
             Request::Captions { ticket, index, .. } => Arrival::Captions { ticket, index, cues: failed(detail) },
@@ -457,9 +493,17 @@ fn portion(youtube: &Client, section: Section) -> Result<Portion, Error> {
     })
 }
 
-fn open(engine: &Arc<Engine>, pace: &Arc<Pace>, id: &str) -> Result<Opened, Failure> {
+/// Membuka sebuah video dengan suara pilihan pengguna, `sound`. Untuk Shorts
+/// bagian awalnya langsung diambil ke `stash`.
+fn open(
+    engine: &Arc<Engine>,
+    pace: &Arc<Pace>,
+    id: &str,
+    sound: Option<&str>,
+    stash: Option<&Arc<Stash>>,
+) -> Result<Opened, Failure> {
     let playable = Arc::new(engine.playable(id).map_err(|err| failure(&err))?);
-    let source = Source::build(engine, &playable, pace)?;
+    let source = Source::build(engine, &playable, choose_sound(&playable.master.sounds, sound), pace, stash)?;
     Ok(Opened { playable, source })
 }
 
@@ -563,6 +607,51 @@ struct Countdown {
     until: Instant,
 }
 
+/// Pemutar kedua, hanya selama Shorts ditonton. Shorts berikutnya disiapkan di
+/// sini, jadi begitu digeser langsung jalan. Kedua pemutarnya bertukar tempat
+/// tiap kali digeser.
+#[derive(Default)]
+struct Behind {
+    player: Option<Box<Player>>,
+    screen: Option<Screen>,
+    /// Sudah diminta dibuka. Yang gagal dibuka tidak diminta lagi.
+    asked: bool,
+    holds: Holds,
+}
+
+/// Isi pemutar kedua.
+#[derive(Default)]
+enum Holds {
+    #[default]
+    Nothing,
+    /// Shorts yang baru ditinggalkan. Gambarnya masih terlihat selama
+    /// halamannya bergeser.
+    Left { id: String, until: Instant },
+    /// Shorts berikutnya. `playable` kosong selama belum siap.
+    Next { ticket: u64, id: String, playable: Option<Arc<Playable>> },
+    /// Shorts berikutnya tidak bisa disiapkan. Dibuka seperti biasa saat
+    /// digeser ke sana.
+    Refused,
+}
+
+impl Behind {
+    /// Mengosongkan pemutarnya.
+    fn clear(&mut self) {
+        self.holds = Holds::Nothing;
+        if let Some(player) = &mut self.player {
+            player.unload();
+        }
+    }
+}
+
+/// Menutup pemutar yang tidak dipakai lagi. Windows bisa menahan jendelanya
+/// sebentar untuk itu, jadi dikerjakan di utas lain.
+fn discard(player: Option<Box<Player>>) {
+    if let Some(player) = player {
+        let _ = thread::Builder::new().name("bftx-video-tutup".to_owned()).spawn(move || drop(player));
+    }
+}
+
 pub struct App {
     engine: Arc<Engine>,
     pace: Arc<Pace>,
@@ -574,6 +663,10 @@ pub struct App {
     screen: Option<Screen>,
     /// Video yang sudah siap, selama pemutarnya belum terbuka.
     waiting_source: Option<(Source, f64)>,
+    behind: Behind,
+    /// Pemutar kedua yang sudah selesai dipakai. Ditutup di bingkai berikutnya,
+    /// karena gambarnya bisa masih digambar di bingkai ini.
+    retired: Option<Behind>,
     images: Images,
     view: ViewState,
 
@@ -630,6 +723,20 @@ pub struct App {
     playable: Option<Arc<Playable>>,
     /// Nomor video yang sedang dibuka. Jawaban dengan nomor lain dilewati.
     ticket: u64,
+    /// Nomor terakhir yang pernah dibagikan.
+    tickets: u64,
+    /// Deretan Shorts yang pernah dibuka, menurut nomornya di
+    /// [`Route::Shorts`].
+    reels: BTreeMap<u64, Reel>,
+    reel_number: u64,
+    /// Deretan yang Shorts-nya sedang ditonton.
+    reeling: Option<u64>,
+    /// Potongan Shorts yang disimpan selama deretannya ditonton.
+    stash: Option<Arc<Stash>>,
+    /// Kapan keterangan Shorts yang baru dibuka diminta.
+    details_at: Option<Instant>,
+    /// Shorts ini sudah berulang dari awal.
+    looped: bool,
     /// Video yang pernah dibuka, untuk tombol kembali.
     known: HashMap<String, Video>,
     /// Detik mulai video yang sedang dibuka.
@@ -688,6 +795,8 @@ impl App {
             player: None,
             opening_player: false,
             waiting_source: None,
+            behind: Behind::default(),
+            retired: None,
             images: Images::new(ctx, fetch),
             view: ViewState::default(),
             route: Route::Home,
@@ -724,6 +833,13 @@ impl App {
             watching: None,
             playable: None,
             ticket: 0,
+            tickets: 0,
+            reels: BTreeMap::new(),
+            reel_number: 0,
+            reeling: None,
+            stash: None,
+            details_at: None,
+            looped: false,
             known: HashMap::new(),
             start_from: 0.0,
             queue: Queue::default(),
@@ -783,6 +899,19 @@ impl App {
         &self.queue
     }
 
+    /// Deretan Shorts di halaman yang sedang dibuka.
+    pub fn reel(&self) -> Option<&Reel> {
+        match &self.route {
+            Route::Shorts(number) => self.reels.get(number),
+            _ => None,
+        }
+    }
+
+    /// Shorts berikutnya sudah siap di pemutar kedua. Untuk program pemeriksa.
+    pub fn next_is_ready(&self) -> bool {
+        matches!(self.behind.holds, Holds::Next { playable: Some(_), .. })
+    }
+
     pub fn library(&self) -> &Library {
         &self.library
     }
@@ -835,6 +964,7 @@ impl App {
 
         let snapshot = self.snapshot();
         self.follow_player(ctx, &snapshot);
+        self.follow_reel(ctx, &snapshot);
         self.count_down(ctx);
 
         let title = window_title(self.watching.as_ref().map(|watching| &watching.video));
@@ -857,8 +987,11 @@ impl App {
             media.update(&Now {
                 video: self.watching.as_ref().map(|watching| &watching.video),
                 player: &snapshot,
-                next: self.queue.next().is_some() || self.settings.autoplay,
-                previous: self.queue.previous().is_some(),
+                next: self.reeling.is_some() || self.queue.next().is_some() || self.settings.autoplay,
+                previous: match self.reeling.and_then(|number| self.reels.get(&number)) {
+                    Some(reel) => reel.index > 0,
+                    None => self.queue.previous().is_some(),
+                },
             });
         }
 
@@ -880,10 +1013,19 @@ impl App {
 
     /// Menggambar satu bingkai dan menjalankan apa yang diminta pengguna.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
+        if let Some(retired) = self.retired.take() {
+            discard(retired.player);
+        }
         self.images.begin_frame();
         let snapshot = self.snapshot();
-        let picture = match (&mut self.screen, &self.player) {
-            (Some(screen), Some(player)) => screen.picture(player.surfaces()),
+        let shown = |screen: &mut Option<Screen>, player: &Option<Box<Player>>| {
+            screen.as_mut().zip(player.as_ref()).and_then(|(screen, player)| screen.picture(player.surfaces()))
+        };
+        let picture = shown(&mut self.screen, &self.player);
+        let left = match &self.behind.holds {
+            Holds::Left { id, .. } => {
+                shown(&mut self.behind.screen, &self.behind.player).map(|picture| (id.as_str(), picture))
+            }
             _ => None,
         };
         let countdown = self.countdown.as_ref().map(|countdown| {
@@ -915,9 +1057,14 @@ impl App {
             data_folder: self.store.folder(),
             watching: self.watching.as_ref(),
             queue: &self.queue,
+            reel: match &self.route {
+                Route::Shorts(number) => self.reels.get(number),
+                _ => None,
+            },
             countdown,
             player: &snapshot,
             picture,
+            left,
             qualities: &self.qualities,
             fullscreen: self.fullscreen,
         };
@@ -944,6 +1091,7 @@ impl App {
         player.set_height(height);
         if grown {
             self.sharpen_at = Some(Instant::now() + Duration::from_millis(400));
+            self.prepare_again();
         }
     }
 
@@ -958,6 +1106,7 @@ impl App {
         if (snapshot.position - self.last_position).abs() > 0.01 || snapshot.state != State::Waiting {
             self.last_moved = Instant::now();
         }
+        self.looped |= snapshot.position + 1.0 < self.last_position;
         if snapshot.position > 0.0 {
             self.last_position = snapshot.position;
         }
@@ -1009,20 +1158,26 @@ impl App {
     fn record(&mut self, snapshot: &Snapshot) {
         self.recorded = Instant::now();
         let Some(watching) = self.watching.as_ref().filter(|_| self.settings.keep_history) else { return };
+        let length = snapshot.length as u32;
         if snapshot.live {
             self.library.watched(&watching.video, 0, 0, time::now());
-        } else if snapshot.position >= 3.0 {
-            let (position, length) = (snapshot.position as u32, snapshot.length as u32);
-            self.library.watched(&watching.video, position, length, time::now());
-        } else {
+        } else if snapshot.position < 3.0 && !(self.looped && self.reeling.is_some()) {
             return;
+        } else {
+            // Shorts selalu dibuka dari awal, jadi tidak pernah dianggap belum
+            // selesai.
+            let position = if self.reeling.is_some() { length } else { snapshot.position as u32 };
+            self.library.watched(&watching.video, position, length, time::now());
         }
         self.library_changed = true;
     }
 
     /// Video selesai. Antrean dilanjutkan, atau hitungan mundur ke video
-    /// terkait dimulai.
+    /// terkait dimulai. Shorts diulang sampai digeser.
     fn finished(&mut self) {
+        if self.reeling.is_some() {
+            return self.seek(0.0);
+        }
         if let Some(next) = self.queue.next().cloned() {
             let index = self.queue.index + 1;
             self.queue.go(index);
@@ -1072,8 +1227,12 @@ impl App {
         }
     }
 
-    /// Membuka halaman tonton sebuah video dan memutarnya.
+    /// Membuka halaman tonton sebuah video dan memutarnya. Shorts dibuka di
+    /// halamannya sendiri.
     fn watch(&mut self, video: Video, from: Option<u32>) {
+        if video.short {
+            return self.open_reel(Reel::of(vec![video], 0, None));
+        }
         let id = video.id.clone();
         let same = self.watching.as_ref().is_some_and(|watching| watching.video.id == id && watching.failure.is_none());
         if same {
@@ -1091,6 +1250,20 @@ impl App {
     /// halaman tonton. `from` detik mulainya, atau kosong untuk melanjutkan
     /// dari tempat terakhir ditonton.
     fn open(&mut self, video: Video, from: Option<f64>) {
+        self.leave_reel();
+        let id = video.id.clone();
+        let from = from.or_else(|| self.library.resume(&id).map(f64::from)).unwrap_or(0.0);
+        self.switch_to(video, from);
+        self.ask_to_open();
+        self.load_details();
+        if matches!(self.route, Route::Watch(_)) {
+            self.go(Route::Watch(id));
+        }
+    }
+
+    /// Mengganti video yang sedang ditonton. Yang tadi dicatat dulu di
+    /// riwayat. Pemutarnya belum disentuh.
+    fn switch_to(&mut self, video: Video, from: f64) {
         let last = self.snapshot();
         if self.watching.is_some() && last.state != State::Ended {
             self.record(&last);
@@ -1099,29 +1272,40 @@ impl App {
         self.waiting_source = None;
         self.playable = None;
         self.sharpen_at = None;
+        self.details_at = None;
         self.qualities.clear();
         self.retries = 0;
         self.last_position = 0.0;
+        self.last_moved = Instant::now();
+        self.looped = false;
         self.ended = false;
-        self.start_from = from.or_else(|| self.library.resume(&video.id).map(f64::from)).unwrap_or(0.0);
-        if let Some(player) = &mut self.player {
-            player.unload();
-        }
+        self.start_from = from;
         self.view.deck.reset();
-
-        self.ticket += 1;
-        let (ticket, id) = (self.ticket, video.id.clone());
         if self.known.len() > 200 {
             self.known.clear();
         }
-        self.known.insert(id.clone(), video.clone());
+        self.known.insert(video.id.clone(), video.clone());
         self.watching = Some(Watching::started(video));
-        self.open_player();
-        self.send(Request::Open { ticket, id: id.clone() });
-        self.load_details();
-        if matches!(self.route, Route::Watch(_)) {
-            self.go(Route::Watch(id));
+    }
+
+    /// Meminta alamat video yang baru dipilih, dengan pemutar yang kosong.
+    fn ask_to_open(&mut self) {
+        let Some(id) = self.watching.as_ref().map(|watching| watching.video.id.clone()) else { return };
+        if let Some(player) = &mut self.player {
+            player.unload();
         }
+        self.open_player();
+        self.ticket = self.new_ticket();
+        self.send(self.opening(self.ticket, id));
+    }
+
+    fn new_ticket(&mut self) -> u64 {
+        self.tickets += 1;
+        self.tickets
+    }
+
+    fn opening(&self, ticket: u64, id: String) -> Request {
+        Request::Open { ticket, id, sound: self.settings.sound.clone(), stash: self.stash.clone() }
     }
 
     /// Meminta alamat baru untuk video yang sama dan melanjutkannya dari detik
@@ -1130,8 +1314,7 @@ impl App {
         self.start_from = from;
         self.waiting_source = None;
         self.last_moved = Instant::now();
-        self.ticket += 1;
-        let ticket = self.ticket;
+        self.ticket = self.new_ticket();
         let Some(watching) = &mut self.watching else { return };
         watching.opening = true;
         watching.failure = None;
@@ -1141,7 +1324,7 @@ impl App {
         }
         let id = watching.video.id.clone();
         self.open_player();
-        self.send(Request::Open { ticket, id });
+        self.send(self.opening(self.ticket, id));
         if missing {
             self.load_details();
         }
@@ -1160,25 +1343,220 @@ impl App {
             return;
         }
         self.opening_player = true;
+        self.start_player(Arrival::Player);
+    }
+
+    /// Membuka sebuah pemutar Windows di utas lain, dan mengabarkannya sebagai
+    /// `arrival`.
+    fn start_player(&mut self, arrival: fn(Result<Box<Player>, String>) -> Arrival) {
         let adapter = self.render.as_ref().and_then(player::adapter);
         let pace = Arc::clone(&self.pace);
         let sender = self.for_arrivals.clone();
         let (ctx, repaint) = (self.ctx.clone(), self.ctx.clone());
         let spawned = thread::Builder::new().name("bftx-video-pemutar".to_owned()).spawn(move || {
             let player = Player::new(adapter, pace, move || repaint.request_repaint_after(NEXT_PICTURE));
-            let _ = sender.send(Arrival::Player(player.map(Box::new)));
+            let _ = sender.send(arrival(player.map(Box::new)));
             ctx.request_repaint();
         });
         if let Err(err) = spawned {
-            self.accept(Arrival::Player(Err(err.to_string())));
+            self.accept(arrival(Err(err.to_string())));
         }
+    }
+
+    /// Pemutarnya, dan pemutar kedua selama Shorts ditonton.
+    fn players(&mut self) -> impl Iterator<Item = &mut Box<Player>> {
+        self.player.iter_mut().chain(self.behind.player.iter_mut())
+    }
+
+    /// Memasang pengaturan pengguna ke pemutar yang baru dibuka.
+    fn set_up(&self, player: &mut Player) {
+        player.set_volume(self.settings.volume, self.settings.muted);
+        player.set_rate(self.settings.rate);
+        player.set_repeat(self.reeling.is_some());
+    }
+
+    /// Membuka sebuah deretan Shorts di halamannya.
+    fn open_reel(&mut self, reel: Reel) {
+        self.reel_number += 1;
+        while self.reels.len() >= REELS_KEPT {
+            self.reels.pop_first();
+        }
+        self.reels.insert(self.reel_number, reel);
+        self.go(Route::Shorts(self.reel_number));
+    }
+
+    /// Mulai atau melanjutkan deretan Shorts yang halamannya sedang dibuka.
+    fn enter_reel(&mut self, number: u64) {
+        if self.reeling == Some(number) {
+            return;
+        }
+        if self.watching.is_some() {
+            self.stop_video();
+        }
+        self.queue.clear();
+        self.reels.entry(number).or_default();
+        self.start_reel(number);
+        self.extend_reel(number);
+    }
+
+    /// Memutar Shorts yang sedang ditunjuk deretannya, kalau sudah ditemukan.
+    fn start_reel(&mut self, number: u64) {
+        let Some(video) = self.reels.get(&number).and_then(Reel::current).cloned() else { return };
+        self.reeling = Some(number);
+        self.stash = Some(Arc::default());
+        if let Some(player) = &self.player {
+            player.set_repeat(true);
+        }
+        self.switch_to(video, 0.0);
+        self.details_at = Some(Instant::now() + SKIM);
+        self.ask_to_open();
+    }
+
+    /// Mencari Shorts berikutnya kalau deretannya hampir habis.
+    fn extend_reel(&mut self, number: u64) {
+        let history = &self.library.history;
+        let watched = || {
+            let shorts = history.iter().filter(|watched| watched.video.short);
+            shorts.map(|watched| watched.video.id.clone()).collect()
+        };
+        if let Some(question) = self.reels.get_mut(&number).and_then(|reel| reel.question(watched)) {
+            self.send(Request::Reel { number, question });
+        }
+    }
+
+    fn accept_reel(&mut self, number: u64, answer: Answer) {
+        let Some(grown) = self.reels.get_mut(&number).map(|reel| reel.extend(answer)) else { return };
+        if self.route != Route::Shorts(number) {
+            return;
+        }
+        if self.reeling.is_none() {
+            self.start_reel(number);
+        }
+        // Yang tidak bertambah baru dicoba lagi saat digeser berikutnya.
+        if grown {
+            self.extend_reel(number);
+        }
+    }
+
+    /// Pindah ke Shorts sesudahnya, atau sebelumnya. Kedua pemutarnya bertukar
+    /// tempat, jadi yang sudah disiapkan langsung jalan, dan yang ditinggalkan
+    /// masih terlihat selama halamannya bergeser.
+    fn step_reel(&mut self, forward: bool) {
+        let Some(number) = self.reeling else { return };
+        let moved = self.reels.get_mut(&number).and_then(|reel| reel.step(forward).cloned());
+        let Some(video) = moved else { return self.extend_reel(number) };
+        let id = video.id.clone();
+        let left = self.watching.as_ref().map(|watching| watching.video.id.clone()).unwrap_or_default();
+        self.switch_to(video, 0.0);
+        self.details_at = Some(Instant::now() + SKIM);
+
+        let held = std::mem::take(&mut self.behind.holds);
+        if let (Some(front), Some(back)) = (&mut self.player, &mut self.behind.player) {
+            front.pause();
+            std::mem::swap(front, back);
+            std::mem::swap(&mut self.screen, &mut self.behind.screen);
+            self.behind.holds = Holds::Left { id: left, until: Instant::now() + SLID };
+        }
+        match held {
+            Holds::Next { ticket, id: next, playable } if next == id => {
+                // Jawaban yang masih ditunggu diterima sebagai video ini.
+                self.ticket = ticket;
+                if let Some(playable) = playable {
+                    self.show_prepared(playable);
+                }
+            }
+            _ => self.ask_to_open(),
+        }
+        self.extend_reel(number);
+    }
+
+    /// Menjalankan Shorts yang sudah siap di pemutarnya.
+    fn show_prepared(&mut self, playable: Arc<Playable>) {
+        let Some(player) = &self.player else { return };
+        self.qualities = qualities(player.variants());
+        let sound = player.sound().unwrap_or(0);
+        player.play();
+        self.describe(&playable, sound);
+        if let Some(watching) = &mut self.watching {
+            watching.opening = false;
+        }
+        self.playable = Some(playable);
+        self.load_captions();
+        self.apply_sound();
+    }
+
+    /// Mengikuti Shorts yang sedang ditonton: meminta keterangannya, melepas
+    /// yang sudah bergeser keluar, dan menyiapkan yang berikutnya.
+    fn follow_reel(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+        let Some(number) = self.reeling else { return };
+        let now = Instant::now();
+        if let Some(at) = self.details_at {
+            if at <= now {
+                self.details_at = None;
+                self.load_details();
+            } else {
+                ctx.request_repaint_after(at - now);
+            }
+        }
+        match &self.behind.holds {
+            Holds::Left { until, .. } if *until <= now => self.behind.clear(),
+            Holds::Left { until, .. } => ctx.request_repaint_after(*until - now),
+            _ => {}
+        }
+        let started = matches!(snapshot.state, State::Playing | State::Paused);
+        if !started || !matches!(self.behind.holds, Holds::Nothing) {
+            return;
+        }
+        if self.behind.player.is_none() {
+            if !std::mem::replace(&mut self.behind.asked, true) {
+                self.start_player(Arrival::Behind);
+            }
+            return;
+        }
+        let Some(id) = self.reels.get(&number).and_then(Reel::next).map(|video| video.id.clone()) else { return };
+        let ticket = self.new_ticket();
+        self.behind.holds = Holds::Next { ticket, id: id.clone(), playable: None };
+        self.send(self.opening(ticket, id));
+    }
+
+    /// Shorts berikutnya sudah punya alamat, tinggal dipasang di pemutar kedua.
+    fn accept_prepared(&mut self, outcome: Result<Box<Opened>, Failure>) {
+        let Holds::Next { playable, .. } = &mut self.behind.holds else { return };
+        match (outcome, &mut self.behind.player) {
+            (Ok(opened), Some(player)) => {
+                player.hold(opened.source);
+                *playable = Some(opened.playable);
+            }
+            _ => self.behind.holds = Holds::Refused,
+        }
+    }
+
+    /// Menyiapkan Shorts berikutnya dari awal, karena pengaturannya berubah.
+    fn prepare_again(&mut self) {
+        if matches!(self.behind.holds, Holds::Next { .. } | Holds::Refused) {
+            self.behind.clear();
+        }
+    }
+
+    /// Meninggalkan deretan Shorts. Tidak ada yang tetap jalan di pojok.
+    fn leave_reel(&mut self) {
+        if self.reeling.is_none() {
+            return;
+        }
+        self.stop_video();
+        self.reeling = None;
+        self.stash = None;
+        if let Some(player) = &self.player {
+            player.set_repeat(false);
+        }
+        self.retired = Some(std::mem::take(&mut self.behind));
+        self.ctx.request_repaint();
     }
 
     /// Memasang video yang sudah siap, atau menyimpannya sampai pemutarnya
     /// terbuka.
     fn install(&mut self, source: Source, from: f64) {
-        self.qualities = source.variants.iter().rev().map(|variant| variant.quality).collect();
-        self.qualities.dedup();
+        self.qualities = qualities(&source.variants);
         match &mut self.player {
             Some(player) => {
                 if let Some(watching) = &mut self.watching {
@@ -1191,12 +1569,49 @@ impl App {
         }
     }
 
-    /// Menyiapkan ulang video yang sama, supaya kualitas yang baru langsung
-    /// terlihat.
+    /// Menyiapkan ulang video yang sama, supaya kualitas atau suara yang baru
+    /// langsung dipakai.
     fn rebuild(&mut self) {
-        if let Some(playable) = self.playable.clone() {
-            let ticket = self.ticket;
-            self.send(Request::Rebuild { ticket, playable });
+        if let (Some(playable), Some(watching)) = (self.playable.clone(), &self.watching) {
+            let (ticket, sound, stash) = (self.ticket, watching.sound, self.stash.clone());
+            self.send(Request::Rebuild { ticket, playable, sound, stash });
+        }
+    }
+
+    /// Memakai suara pilihan pengguna untuk video yang sedang ditonton.
+    fn apply_sound(&mut self) {
+        let Some(watching) = &mut self.watching else { return };
+        let chosen = choose_sound(&watching.sounds, self.settings.sound.as_deref());
+        if watching.sound != chosen {
+            watching.sound = chosen;
+            self.rebuild();
+        }
+    }
+
+    /// Memasang video yang disiapkan ulang.
+    fn accept_rebuilt(&mut self, source: Result<Box<Source>, String>) {
+        let Some(watching) = &mut self.watching else { return };
+        match source {
+            // Suaranya sudah diganti lagi selagi yang ini disiapkan.
+            Ok(source) if source.sound != watching.sound => {}
+            Ok(source) => match (&mut self.player, &mut self.waiting_source) {
+                (Some(player), _) => {
+                    self.last_moved = Instant::now();
+                    player.replace(*source);
+                }
+                (None, Some((waiting, _))) => *waiting = *source,
+                (None, None) => {}
+            },
+            // Kualitas yang gagal disiapkan ulang tetap berganti di segmen
+            // berikutnya. Suaranya tidak, jadi pilihannya dikembalikan.
+            Err(_) => {
+                let waiting = self.waiting_source.as_ref().map(|(source, _)| source.sound);
+                let playing = self.player.as_ref().and_then(|player| player.sound()).or(waiting);
+                if let Some(playing) = playing.filter(|playing| *playing != watching.sound) {
+                    watching.sound = playing;
+                    self.view.say(&self.ctx, "Suaranya tidak bisa diganti");
+                }
+            }
         }
     }
 
@@ -1232,6 +1647,8 @@ impl App {
                 self.save_library();
             }
             Action::Watch { video, from } => self.watch(video, from),
+            Action::WatchShorts { videos, index, more } => self.open_reel(Reel::of(videos, index, more)),
+            Action::BrowseShorts => self.open_reel(Reel::default()),
             Action::WatchPlaylist { title, videos, index } => self.watch_playlist(title, videos, index),
             Action::PlayPlaylist(playlist) => {
                 let ready = self.playlists.get(&playlist.id).and_then(|view| view.page.ready());
@@ -1356,9 +1773,7 @@ impl App {
             Action::SetRate(rate) => {
                 self.settings.rate = rate;
                 self.settings_changed = Some(Instant::now());
-                if let Some(player) = &mut self.player {
-                    player.set_rate(rate);
-                }
+                self.players().for_each(|player| player.set_rate(rate));
             }
             Action::SetQuality(quality) => {
                 self.settings.quality = quality;
@@ -1368,6 +1783,7 @@ impl App {
                     player.set_quality(quality);
                 }
                 self.rebuild();
+                self.prepare_again();
             }
             Action::ToggleCaptions => {
                 self.settings.captions = !self.settings.captions;
@@ -1394,6 +1810,18 @@ impl App {
                 }
                 self.load_captions();
             }
+            Action::SetCaptionLook(look) => {
+                self.settings.caption_look = look;
+                self.settings_changed = Some(Instant::now());
+            }
+            Action::SetSound(sound) => {
+                self.settings.sound = sound;
+                self.settings_changed = Some(Instant::now());
+                self.apply_sound();
+                self.prepare_again();
+            }
+            Action::Next if self.reeling.is_some() => self.step_reel(true),
+            Action::Previous if self.reeling.is_some() => self.step_reel(false),
             Action::Next => self.next(),
             Action::Previous => {
                 if let Some(index) = self.queue.index.checked_sub(1)
@@ -1415,8 +1843,10 @@ impl App {
             Action::SetFullscreen(on) => self.set_fullscreen(on),
             Action::Shrink => {
                 self.set_fullscreen(false);
-                // Halaman terakhir sebelum mulai menonton.
-                match self.history.iter().rposition(|route| !matches!(route, Route::Watch(_))) {
+                // Halaman terakhir sebelum mulai menonton. Halaman Shorts
+                // menghentikan videonya, jadi dilewati juga.
+                let watched = |route: &Route| matches!(route, Route::Watch(_) | Route::Shorts(_));
+                match self.history.iter().rposition(|route| !watched(route)) {
                     Some(place) => {
                         let route = self.history[place].clone();
                         self.history.truncate(place);
@@ -1540,17 +1970,23 @@ impl App {
     /// Dipanggil tiap halaman yang dibuka berganti: memuat isinya kalau belum
     /// ada, atau kalau tadi gagal.
     fn entered(&mut self) {
-        if self.fullscreen && !matches!(self.route, Route::Watch(_)) {
+        if self.fullscreen && !matches!(self.route, Route::Watch(_) | Route::Shorts(_)) {
             self.set_fullscreen(false);
+        }
+        if self.reeling.is_some_and(|number| self.route != Route::Shorts(number)) {
+            self.leave_reel();
         }
         // Kata pencarian tetap terlihat selama yang dibuka hasil pencariannya.
         match &self.route {
             Route::Search => {
                 self.view.query = self.search.as_ref().map(|search| search.query.clone()).unwrap_or_default();
             }
-            Route::Home | Route::Topic(_) | Route::Subscriptions | Route::Library | Route::Settings => {
-                self.view.query.clear();
-            }
+            Route::Home
+            | Route::Topic(_)
+            | Route::Shorts(_)
+            | Route::Subscriptions
+            | Route::Library
+            | Route::Settings => self.view.query.clear(),
             Route::Channel(_) | Route::Playlist(_) | Route::Watch(_) => {}
         }
         if self.route == Route::Home {
@@ -1600,6 +2036,7 @@ impl App {
                     self.open(video, None);
                 }
             }
+            Route::Shorts(number) => self.enter_reel(number),
             Route::Search | Route::Library | Route::Settings => {}
         }
     }
@@ -1625,8 +2062,8 @@ impl App {
     /// yang dikenal.
     fn open_link(&mut self, text: &str) -> bool {
         match parse_link(text) {
-            Some(Link::Video { id, start }) => {
-                let video = self.known.get(&id).cloned().unwrap_or_else(|| Video { id, ..Video::default() });
+            Some(Link::Video { id, start, short }) => {
+                let video = self.known.get(&id).cloned().unwrap_or_else(|| Video { id, short, ..Video::default() });
                 self.watch(video, start);
             }
             Some(Link::Playlist(id)) => self.go(Route::Playlist(id)),
@@ -2043,7 +2480,7 @@ impl App {
                 stream.loading_more = true;
                 (List::Account { turn: self.turn, section }, token)
             }
-            Route::Topic(_) | Route::Settings | Route::Watch(_) => return,
+            Route::Topic(_) | Route::Settings | Route::Watch(_) | Route::Shorts(_) => return,
         };
         self.send(Request::More { list, token });
     }
@@ -2062,6 +2499,15 @@ impl App {
                 _ => self.load_channel(id),
             },
             Route::Playlist(id) => self.load_playlist(id),
+            Route::Shorts(number) => {
+                if let Some(watching) = &mut self.watching
+                    && matches!(watching.details, Load::Failed { .. })
+                {
+                    watching.details = Load::Loading;
+                    self.load_details();
+                }
+                self.extend_reel(number);
+            }
             Route::Watch(_) | Route::Settings => {}
         }
     }
@@ -2119,9 +2565,8 @@ impl App {
 
     fn volume_changed(&mut self) {
         self.settings_changed = Some(Instant::now());
-        if let Some(player) = &self.player {
-            player.set_volume(self.settings.volume, self.settings.muted);
-        }
+        let (volume, muted) = (self.settings.volume, self.settings.muted);
+        self.players().for_each(|player| player.set_volume(volume, muted));
     }
 
     fn set_fullscreen(&mut self, on: bool) {
@@ -2131,7 +2576,9 @@ impl App {
         if on {
             let Some(id) = self.watching.as_ref().map(|watching| watching.video.id.clone()) else { return };
             self.fullscreen = true;
-            self.go(Route::Watch(id));
+            if self.reeling.is_none() {
+                self.go(Route::Watch(id));
+            }
         }
         self.fullscreen = on;
         self.window(egui::ViewportCommand::Fullscreen(on));
@@ -2152,21 +2599,28 @@ impl App {
     }
 
     fn close_video(&mut self) {
+        self.stop_video();
+        self.queue.clear();
+        self.save_library();
+        if matches!(self.route, Route::Watch(_)) {
+            self.apply(Action::Shrink);
+        }
+    }
+
+    /// Menghentikan videonya dan mencatat sampai mana ditonton.
+    fn stop_video(&mut self) {
         let snapshot = self.snapshot();
         self.record(&snapshot);
-        self.ticket += 1;
+        self.ticket = self.new_ticket();
         self.watching = None;
         self.playable = None;
         self.waiting_source = None;
         self.countdown = None;
+        self.sharpen_at = None;
+        self.details_at = None;
         self.qualities.clear();
-        self.queue.clear();
         if let Some(player) = &mut self.player {
             player.unload();
-        }
-        self.save_library();
-        if matches!(self.route, Route::Watch(_)) {
-            self.apply(Action::Shrink);
         }
     }
 
@@ -2207,7 +2661,7 @@ impl App {
             Command::Play if snapshot.state != State::Playing => self.toggle_pause(),
             Command::Pause if snapshot.state == State::Playing => self.toggle_pause(),
             Command::Play | Command::Pause => {}
-            Command::Next => self.next(),
+            Command::Next => self.apply(Action::Next),
             Command::Previous => self.apply(Action::Previous),
             Command::Seek(to) => self.seek(to),
         }
@@ -2367,13 +2821,13 @@ impl App {
                 }
             }
             Arrival::More { list, feed } => self.accept_more(list, feed),
+            Arrival::Reel { number, answer } => self.accept_reel(number, answer),
             Arrival::Open { ticket, outcome } if ticket == self.ticket => self.accept_video(outcome),
-            Arrival::Rebuild { ticket, source: Ok(source) } if ticket == self.ticket => {
-                if let Some(player) = &mut self.player {
-                    self.last_moved = Instant::now();
-                    player.replace(*source);
-                }
+            Arrival::Open { ticket, outcome } if matches!(&self.behind.holds, Holds::Next { ticket: next, .. } if *next == ticket) =>
+            {
+                self.accept_prepared(outcome);
             }
+            Arrival::Rebuild { ticket, source } if ticket == self.ticket => self.accept_rebuilt(source),
             Arrival::Details { ticket, signed, details }
                 if ticket == self.ticket && signed == self.account.personal().is_some() =>
             {
@@ -2416,8 +2870,7 @@ impl App {
                 self.opening_player = false;
                 match outcome {
                     Ok(mut player) => {
-                        player.set_volume(self.settings.volume, self.settings.muted);
-                        player.set_rate(self.settings.rate);
+                        self.set_up(&mut player);
                         self.player = Some(player);
                         if let Some((source, from)) = self.waiting_source.take() {
                             self.install(source, from);
@@ -2431,6 +2884,16 @@ impl App {
                         }
                     }
                 }
+            }
+            Arrival::Behind(outcome) => {
+                let Ok(mut player) = outcome else { return };
+                // Deretannya sudah ditinggalkan selagi pemutarnya dibuka.
+                if self.reeling.is_none() || self.behind.player.is_some() {
+                    return discard(Some(player));
+                }
+                self.set_up(&mut player);
+                self.behind.player = Some(player);
+                self.behind.screen = self.render.clone().map(Screen::new);
             }
         }
     }
@@ -2506,6 +2969,23 @@ impl App {
             }
         };
         let stream = &opened.playable.stream;
+        // Siaran langsung selalu mulai dari yang terkini, dan video yang
+        // hampir selesai diulang dari awal.
+        let end = stream.seconds.map_or(f64::MAX, |seconds| f64::from(seconds) - 5.0);
+        let from = if stream.live || self.start_from >= end { 0.0 } else { self.start_from };
+        self.describe(&opened.playable, opened.source.sound);
+        self.playable = Some(opened.playable);
+        self.install(opened.source, from);
+        self.load_captions();
+        // Pilihannya bisa berubah selagi videonya dibuka.
+        self.apply_sound();
+    }
+
+    /// Melengkapi yang ditonton dengan keterangan dari video yang sudah
+    /// terbuka. `sound` suara yang dipasang.
+    fn describe(&mut self, playable: &Playable, sound: usize) {
+        let Some(watching) = &mut self.watching else { return };
+        let stream = &playable.stream;
         // Video yang dibuka dari alamat belum punya keterangan apa-apa.
         let video = &mut watching.video;
         if video.title.is_empty() {
@@ -2521,18 +3001,16 @@ impl App {
             video.seconds = stream.seconds;
         }
         self.known.insert(video.id.clone(), video.clone());
+        if let Some(reel) = self.reeling.and_then(|number| self.reels.get_mut(&number)) {
+            reel.learn(video);
+        }
         watching.storyboard.clone_from(&stream.storyboard);
         if watching.tracks.is_empty() {
             watching.tracks.clone_from(&stream.captions);
             watching.track = choose_track(&watching.tracks, self.settings.caption_language.as_deref());
         }
-        // Siaran langsung selalu mulai dari yang terkini, dan video yang
-        // hampir selesai diulang dari awal.
-        let end = stream.seconds.map_or(f64::MAX, |seconds| f64::from(seconds) - 5.0);
-        let from = if stream.live || self.start_from >= end { 0.0 } else { self.start_from };
-        self.playable = Some(opened.playable);
-        self.install(opened.source, from);
-        self.load_captions();
+        watching.sounds.clone_from(&playable.master.sounds);
+        watching.sound = sound;
     }
 
     fn accept_details(&mut self, details: Load<Details>) {
@@ -2565,7 +3043,9 @@ impl App {
                 video.published.clone_from(&details.age);
             }
             self.known.insert(video.id.clone(), video.clone());
-            if self.settings.keep_history {
+            if let Some(reel) = self.reeling.and_then(|number| self.reels.get_mut(&number)) {
+                reel.learn(video);
+            } else if self.settings.keep_history {
                 self.library.remember_related(&video.id, &details.related);
                 self.library_changed = true;
             }
@@ -2637,6 +3117,13 @@ impl App {
     }
 }
 
+/// Pilihan kualitas sebuah video, dari yang terbesar.
+fn qualities(variants: &[Variant]) -> Vec<u32> {
+    let mut qualities: Vec<u32> = variants.iter().rev().map(|variant| variant.quality).collect();
+    qualities.dedup();
+    qualities
+}
+
 /// Menyambung `more` ke `feed`, tanpa mengulang yang sudah ada.
 fn append(feed: &mut Feed, more: Feed) {
     let key = |item: &Item| match item {
@@ -2674,6 +3161,8 @@ impl eframe::App for App {
         // Gambar videonya dilepas sebelum penggambar jendelanya.
         self.screen = None;
         self.player = None;
+        self.behind = Behind::default();
+        self.retired = None;
     }
 }
 

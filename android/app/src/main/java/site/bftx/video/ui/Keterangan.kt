@@ -65,7 +65,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
-import site.bftx.video.data.Channel
 import site.bftx.video.data.Chapter
 import site.bftx.video.data.Details
 import site.bftx.video.data.Mark
@@ -198,7 +197,7 @@ private fun LazyListScope.about(vm: AppVm, video: Video, view: WatchView, opened
 private fun ChannelLine(vm: AppVm, video: Video, details: Details?) {
     val owner = video.owner
     // Kanalnya sudah bisa dibuka dan dilanggani sebelum keterangannya datang.
-    val channel = details?.channel?.takeIf { it.id.isNotEmpty() } ?: owner.id?.let { Channel(it, owner.name, owner.avatar) }
+    val channel = channelOf(video, details?.channel)
     val name = channel?.name?.ifEmpty { null } ?: owner.name
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = TEPI, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(

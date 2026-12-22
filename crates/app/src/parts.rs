@@ -17,6 +17,7 @@ use crate::gerak;
 use crate::images::Images;
 use crate::paint::{self, Side};
 use crate::player::State;
+use crate::reel::Onward;
 use crate::store::{Library, Lists};
 use crate::theme;
 use crate::view::{Action, Content, Route, menu_frame};
@@ -921,6 +922,12 @@ fn big_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, size: Vec2) {
     }
 }
 
+/// Membuka Shorts ke-`index` dari `videos`. Yang lain menyusul saat digeser.
+fn watch_shorts(cx: &mut Cx<'_>, videos: &[&Video], index: usize, more: Option<Onward>) {
+    let videos = videos.iter().map(|video| (*video).clone()).collect();
+    cx.actions.push(Action::WatchShorts { videos, index, more });
+}
+
 /// Deretan Shorts: gambar tegak dengan judul di atasnya.
 pub fn shorts_strip(
     ui: &mut Ui,
@@ -930,32 +937,46 @@ pub fn shorts_strip(
     videos: &[&Video],
 ) {
     let lane = Lane::cards(170.0, 0.0);
-    strip(ui, salt, title, None, lane, videos.len(), |ui, index, width| short_card(ui, cx, videos[index], width));
-}
-
-/// Kisi Shorts, untuk tab Shorts di halaman kanal.
-pub fn shorts_grid<'a>(ui: &mut Ui, cx: &mut Cx<'_>, videos: impl Iterator<Item = &'a Video>) {
-    let (fits, width) = spread(ui.available_width(), 186.0, 0.0);
-    let mut videos = videos.peekable();
-    ui.spacing_mut().item_spacing.y = 0.0;
-    while videos.peek().is_some() {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for video in videos.by_ref().take(fits) {
-                short_card(ui, cx, video, width);
-            }
-        });
+    let mut chosen = None;
+    strip(ui, salt, title, None, lane, videos.len(), |ui, index, width| {
+        if short_card(ui, cx, videos[index], width) {
+            chosen = Some(index);
+        }
+    });
+    if let Some(index) = chosen {
+        watch_shorts(cx, videos, index, None);
     }
 }
 
-fn short_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, width: f32) {
+/// Kisi Shorts, untuk tab Shorts di halaman kanal. `more` lanjutan daftarnya.
+pub fn shorts_grid(ui: &mut Ui, cx: &mut Cx<'_>, videos: &[&Video], more: Option<Onward>) {
+    let (fits, width) = spread(ui.available_width(), 186.0, 0.0);
+    let mut chosen = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (row, line) in videos.chunks(fits).enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (place, video) in line.iter().enumerate() {
+                if short_card(ui, cx, video, width) {
+                    chosen = Some(row * fits + place);
+                }
+            }
+        });
+    }
+    if let Some(index) = chosen {
+        watch_shorts(cx, videos, index, more);
+    }
+}
+
+/// Kartu Shorts. Benar kalau diklik untuk ditonton.
+fn short_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, width: f32) -> bool {
     const RADIUS: u8 = 14;
     let picture_width = width - 2.0 * INSET;
     let size = vec2(width, picture_width * 16.0 / 9.0 + 2.0 * INSET);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, video_name(video)));
     if !ui.is_rect_visible(rect) {
-        return;
+        return false;
     }
     let picture = rect.shrink(INSET);
     let lit = light(ui, &response);
@@ -979,9 +1000,11 @@ fn short_card(ui: &mut Ui, cx: &mut Cx<'_>, video: &Video, width: f32) {
     lines.add(clamped_label(&video.title, theme::semibold(13.5), theme::WHITE, 3));
     let dots = Rect::from_center_size(picture.right_top() + vec2(-20.0, 20.0), Vec2::splat(28.0));
     let taken = with_menu(ui, cx, &response, (dots, ButtonLook::Over), lit > 0.01, video);
-    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !taken {
-        cx.actions.push(Action::Watch { video: video.clone(), from: None });
+    let opened = response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !taken;
+    if opened {
+        cx.launch = Some(Launch { rect: picture, radius: RADIUS, url });
     }
+    opened
 }
 
 /// Kartu playlist paling sempit, dan jarak antarkartunya.
@@ -1140,21 +1163,34 @@ pub fn follow_width(ui: &Ui, cx: &Cx<'_>, channel: &str) -> f32 {
     widgets::small_pill_width(ui, follow_label(cx.lists.is_following(channel)))
 }
 
-/// Tombol berlangganan sebuah kanal.
-pub fn follow_button(ui: &mut Ui, cx: &mut Cx<'_>, channel: &Channel) -> Response {
-    let following = cx.lists.is_following(&channel.id);
-    let label = follow_label(following);
-    let (icon, look) = if following { (Icon::Check, PillLook::On) } else { (Icon::Plus, PillLook::Primary) };
-    let name = if following {
+/// Nama tombol berlangganan untuk pembaca layar.
+fn follow_name(channel: &Channel, following: bool) -> String {
+    if following {
         format!("Berlangganan {}, klik untuk berhenti", channel.name)
     } else {
         format!("Langganan {}", channel.name)
-    };
-    let response = widgets::small_pill(ui, Some(icon), label, &name, look);
+    }
+}
+
+/// Tombol berlangganan sebuah kanal.
+pub fn follow_button(ui: &mut Ui, cx: &mut Cx<'_>, channel: &Channel) -> Response {
+    let following = cx.lists.is_following(&channel.id);
+    let (icon, look) = if following { (Icon::Check, PillLook::On) } else { (Icon::Plus, PillLook::Primary) };
+    let name = follow_name(channel, following);
+    let response = widgets::small_pill(ui, Some(icon), follow_label(following), &name, look);
     if response.clicked() {
         cx.actions.push(Action::ToggleFollow(channel.clone()));
     }
     response
+}
+
+/// Seperti [`follow_button`], hanya ikonnya, untuk tempat yang sempit.
+pub fn follow_round(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, id: Id, channel: &Channel) {
+    let following = cx.lists.is_following(&channel.id);
+    let (icon, look) = if following { (Icon::Check, ButtonLook::Soft) } else { (Icon::Plus, ButtonLook::Primary) };
+    if widgets::icon_button(ui, rect, id, icon, &follow_name(channel, following), look, true).clicked() {
+        cx.actions.push(Action::ToggleFollow(channel.clone()));
+    }
 }
 
 /// Baris kanal di hasil pencarian: foto besar, nama, dan tombol berlangganan.

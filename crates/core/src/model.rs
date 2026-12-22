@@ -71,13 +71,20 @@ impl Video {
         format!("https://i.ytimg.com/vi/{}/oar2.jpg", self.id)
     }
 
+    /// Alamat gambar pertama sebuah Shorts, sama dengan yang tampil saat
+    /// videonya mulai.
+    pub fn first_frame(&self) -> String {
+        format!("https://i.ytimg.com/vi/{}/frame0.jpg", self.id)
+    }
+
     pub fn is_live(&self) -> bool {
         self.broadcast == Broadcast::Live
     }
 
     /// Alamat video ini di situs YouTube.
     pub fn address(&self) -> String {
-        format!("https://www.youtube.com/watch?v={}", self.id)
+        let page = if self.short { "shorts/" } else { "watch?v=" };
+        format!("https://www.youtube.com/{page}{}", self.id)
     }
 
     /// Umur video, atau kapan siarannya mulai.
@@ -267,6 +274,8 @@ pub enum More {
     /// Video terkait.
     Related,
     Playlist,
+    /// Deretan Shorts.
+    Shorts,
     /// Halaman akun: rekomendasi, langganan, dan riwayat.
     Account,
 }
@@ -317,6 +326,8 @@ pub struct Details {
     pub more_related: Option<String>,
     /// Kunci untuk meminta komentar. `None` kalau komentarnya dimatikan.
     pub comments: Option<String>,
+    /// Jumlah komentarnya, misalnya "1,2 rb".
+    pub comment_count: Option<String>,
     pub chapters: Vec<Chapter>,
     /// Ditandai dibuat untuk anak.
     pub for_kids: bool,

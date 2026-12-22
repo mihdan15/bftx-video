@@ -33,7 +33,7 @@ class Pelukis(private val context: Context) : Interceptor {
             still(url)?.let { return it }
             val photo = "ggpht" in url
             val banner = "spanduk" in url
-            val upright = url.endsWith("oar2.jpg")
+            val upright = url.endsWith("oar2.jpg") || url.endsWith("frame0.jpg")
             // Ukuran gambar video yang berbeda tetap memakai pemandangan yang sama.
             val name = if (photo || banner) url.substringBefore('=') else url.substringBeforeLast('/')
             val seed = name.hashCode() and 0x7fffffff

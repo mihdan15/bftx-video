@@ -104,8 +104,8 @@ fun pixels(side: Dp): Int {
 
 /** Gambar dari YouTube yang memenuhi tempatnya. */
 @Composable
-fun Picture(url: String?, modifier: Modifier = Modifier, scale: ContentScale = ContentScale.Crop) {
-    if (url != null) AsyncImage(model = url, contentDescription = null, contentScale = scale, modifier = modifier)
+fun Picture(url: String?, modifier: Modifier = Modifier, scale: ContentScale = ContentScale.Crop, alignment: Alignment = Alignment.Center) {
+    if (url != null) AsyncImage(model = url, contentDescription = null, contentScale = scale, alignment = alignment, modifier = modifier)
 }
 
 /** Foto kanal atau akun. Tanpa foto, huruf pertama namanya. */
@@ -198,9 +198,10 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, action: String? = 
 
 /** Tombol berupa tulisan saja. */
 @Composable
-fun TextButton(label: String, modifier: Modifier = Modifier, color: Color = Warna.AksenTeks, onClick: () -> Unit) {
+fun TextButton(label: String, modifier: Modifier = Modifier, color: Color = Warna.AksenTeks, description: String = label, onClick: () -> Unit) {
     Box(
-        modifier.clip(RoundedCornerShape(50)).clickable(role = Role.Button, onClick = onClick).heightIn(min = 40.dp).padding(horizontal = 12.dp),
+        modifier.clip(RoundedCornerShape(50)).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = description }
+            .heightIn(min = 40.dp).padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, style = gaya(13.5.sp, FontWeight.SemiBold, color), maxLines = 1)

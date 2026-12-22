@@ -26,6 +26,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import site.bftx.video.data.Broadcast
 import site.bftx.video.data.Json
+import site.bftx.video.data.Onward
 import site.bftx.video.data.Video
 
 /** Satu video di antrean. [auto] untuk saran aplikasi. */
@@ -42,6 +43,8 @@ data class PlayState(
     val queue: List<Queued> = emptyList(),
     /** Nama playlist yang sedang diputar. */
     val playlist: String? = null,
+    /** Antreannya deretan Shorts, yang digeser dan terus disambung. */
+    val deck: Boolean = false,
     val playing: Boolean = false,
     /** Diminta berjalan, meskipun masih dimuat. */
     val wanted: Boolean = false,
@@ -164,6 +167,14 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
         putString(Commands.VIDEOS, Json.videosJson(videos).toString())
         putInt(Commands.INDEX, index)
         putString(Commands.TITLE, title)
+    }
+
+    /** Mengganti antrean dengan deretan Shorts, mulai dari yang ke-[index]. [rest] lanjutan daftarnya. */
+    fun shorts(videos: List<Video>, index: Int, rest: Onward?) = send(Commands.SHORTS) {
+        putString(Commands.VIDEOS, Json.videosJson(videos).toString())
+        putInt(Commands.INDEX, index)
+        putString(Commands.SOURCE, rest?.from?.key)
+        putString(Commands.TOKEN, rest?.token)
     }
 
     fun playNext(video: Video) = send(Commands.PLAY_NEXT) { putString(Commands.VIDEO, Json.videoJson(video).toString()) }
@@ -289,6 +300,7 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
             index = c.currentMediaItemIndex,
             queue = queue,
             playlist = c.playlistMetadata.title?.toString(),
+            deck = Items.isDeck(c.playlistMetadata),
             playing = c.isPlaying,
             wanted = c.playWhenReady && c.playbackState != Player.STATE_ENDED && c.playbackState != Player.STATE_IDLE,
             loading = c.playbackState == Player.STATE_BUFFERING && c.playWhenReady,

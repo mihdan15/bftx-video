@@ -17,6 +17,7 @@ mod pages;
 mod personal;
 mod player;
 mod rss;
+mod shorts;
 mod watch;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,6 +43,9 @@ pub use captions::{CaptionTrack, Cue, showing};
 pub use link::{Link, parse_link};
 pub use player::{Storyboard, Stream, Tile, parse_player};
 
+/// Tempat meminta Shorts pertama, lalu deretannya.
+const REEL: &str = "reel/reel_item_watch";
+const REELS: &str = "reel/reel_watch_sequence";
 const SUGGEST: &str = "https://suggestqueries-clients6.youtube.com/complete/search";
 /// Kanal yang ditanyai unggahan terbarunya sekaligus.
 const CHECKERS: usize = 6;
@@ -266,9 +270,27 @@ impl Client {
             More::Search => self.web("search", fields, what)?,
             More::Related => self.best("next", fields, what)?,
             More::Playlist => self.best("browse", fields, what)?,
+            More::Shorts => return Ok(shorts::parse_sequence(&self.best(REELS, fields, what)?)),
             More::Account => return self.more_of_account(token),
         };
         Ok(pages::continued(&answer))
+    }
+
+    /// Shorts pilihan YouTube, menurut akunnya kalau sedang masuk. Isinya satu,
+    /// dan lanjutannya diminta dengan [`More::Shorts`].
+    pub fn shorts(&self) -> Result<Feed> {
+        shorts::parse_first(&self.best(REEL, shorts::seedless(), "Shorts")?)
+            .ok_or_else(|| Error::Parse("deretan Shorts tidak dikenal".to_owned()))
+    }
+
+    /// Shorts yang muncul sesudah `video_id` kalau digeser terus di YouTube.
+    /// Lanjutannya diminta dengan [`More::Shorts`].
+    pub fn shorts_after(&self, video_id: &str) -> Result<Feed> {
+        if !is_video_id(video_id) {
+            return Err(Error::BadVideoId(video_id.to_owned()));
+        }
+        let fields = json!({ "sequenceParams": shorts::starting_at(video_id) });
+        Ok(shorts::parse_sequence(&self.best(REELS, fields, "deretan Shorts")?))
     }
 
     pub fn channel(&self, id: &str) -> Result<ChannelPage> {

@@ -72,10 +72,11 @@ private fun follows(activity: Activity): Boolean =
 
 /**
  * Arah layar di HP. Tombol layar penuh memutar layarnya untuk video melebar, dan HP yang diputar
- * saat menonton membuka atau menutup layar penuh. Tablet dan layar terbagi dibiarkan apa adanya.
+ * saat menonton membuka atau menutup layar penuh. Selama halaman Shorts terbuka ([shorts]), layarnya
+ * tetap tegak. Tablet dan layar terbagi dibiarkan apa adanya.
  */
 @Composable
-fun ScreenTurning(vm: AppVm, play: PlayState, stage: Stage, inPicture: Boolean) {
+fun ScreenTurning(vm: AppVm, play: PlayState, stage: Stage, shorts: Boolean, inPicture: Boolean) {
     val activity = LocalActivity.current ?: return
     val config = LocalConfiguration.current
     val screen = if (config.orientation == Configuration.ORIENTATION_LANDSCAPE) Arah.MIRING else Arah.TEGAK
@@ -83,21 +84,25 @@ fun ScreenTurning(vm: AppVm, play: PlayState, stage: Stage, inPicture: Boolean) 
     val full = vm.watch.fullscreen
     var locked by rememberSaveable { mutableStateOf<Arah?>(null) }
     var before by rememberSaveable { mutableStateOf(false) }
+    var held by rememberSaveable { mutableStateOf(false) }
     var seen by remember { mutableStateOf(screen) }
     var wide by remember { mutableStateOf(true) }
 
     // Bentuk video berikutnya baru dipercaya setelah gambarnya tampil, supaya layarnya tidak bolak-balik.
     LaunchedEffect(play.drawn, play.aspect) { if (play.drawn) wide = play.aspect > 1.1f }
 
-    LaunchedEffect(full, wide, phone) {
+    LaunchedEffect(full, wide, phone, shorts) {
         if (inPicture || activity.isInPictureInPictureMode) return@LaunchedEffect
         locked = when {
             !phone || activity.isInMultiWindowMode -> null
+            shorts -> Arah.TEGAK
             full -> Arah.entered(wide, screen, follows(activity), locked)
             before -> Arah.left(screen, follows(activity))
+            held -> null
             else -> locked
         }
         before = full
+        held = shorts
     }
 
     LaunchedEffect(screen, stage == Stage.FULL, inPicture) {
@@ -117,7 +122,7 @@ fun ScreenTurning(vm: AppVm, play: PlayState, stage: Stage, inPicture: Boolean) 
         }
     }
 
-    val grip = remember(locked) { locked?.let(::Pegangan) }
+    val grip = remember(locked, shorts) { locked?.takeIf { !shorts }?.let(::Pegangan) }
     LifecycleStartEffect(grip) {
         val listener = if (grip == null) null else object : OrientationEventListener(activity) {
             override fun onOrientationChanged(orientation: Int) {

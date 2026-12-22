@@ -133,6 +133,9 @@ class Lembar(spot: MiniPlace = MiniPlace()) {
     /** Tinggi video kecil beserta keterangannya, dalam piksel. */
     var height by mutableIntStateOf(0)
 
+    /** [Bentuk.strip] Shorts yang sedang terbuka. */
+    var strip by mutableIntStateOf(0)
+
     /** Videonya baru dibuka dan belum pernah kecil, jadi keterangan kecilnya tidak ikut tampil. */
     var fresh by mutableStateOf(true)
 
@@ -171,13 +174,22 @@ class Bentuk(
     val side: Int,
     /** Videonya mengisi seluruh jendela. */
     val filled: Boolean,
+    /** Tinggi bilah navigasi kalau yang ditonton Shorts, yang memenuhi sisanya. Null untuk video biasa. */
+    private val shorts: Int? = null,
 ) {
     /** Lebar kolom videonya. */
     val main: Int get() = width - side
 
+    /** Tinggi lembar komentar di bawah Shorts. */
+    val sheet: Int = (height * 0.64f).roundToInt()
+
+    /** Sisa ruang di bawah gambar Shorts tegak, di layar yang lebih panjang dari gambarnya. */
+    val strip: Int = if (shorts == null) 0 else (height - shorts - upright(IntRect(0, 0, width, height - shorts), PlayState.TALL, top).bottom).coerceAtLeast(0)
+
     /** Kotak video saat halamannya terbuka, untuk gambar dengan perbandingan [aspect]. */
     fun open(aspect: Float): IntRect {
         if (filled) return IntRect(0, 0, width, height)
+        if (shorts != null) return IntRect(0, 0, width, height - shorts)
         val most = height * if (side > 0) 0.72f else 0.6f
         val usual = (main * 9f / 16f).coerceAtMost(most)
         val tall = (main / aspect).coerceIn(usual, most)
@@ -219,8 +231,38 @@ class Bentuk(
         return lerp(small, open(aspect), open)
     }
 
+    /** Ruang Shorts di [box] selama lembarnya terbuka sebanyak [slide]: sampai di atas lembarnya. */
+    fun above(box: IntRect, slide: Float): IntRect = if (slide <= 0f) box else lerp(box, IntRect(0, top, width, height - sheet), slide)
+
     companion object {
         private const val NEAR = 0.988f
+
+        /** Video yang lebih lebar dari ini tidak dibesarkan melebihi layarnya. */
+        private const val SLIM = 0.62f
+
+        /** Shorts dibesarkan paling banyak sekian, supaya garis hitamnya menyempit tanpa banyak yang terpotong. */
+        private const val MOST = 1.15f
+
+        /**
+         * Letak Shorts dengan perbandingan [aspect] di [area]. Gambar tegak dibesarkan sedikit supaya
+         * layarnya lebih penuh, jadi tepinya bisa keluar dari [area]. Sisa ruangnya di bawah, setelah
+         * bilah status setinggi [status] di tepi atas jendela.
+         */
+        fun upright(area: IntRect, aspect: Float, status: Int): IntRect {
+            val wide = area.width.toFloat() / area.height.coerceAtLeast(1)
+            val ratio = if (aspect >= wide) aspect / wide else wide / aspect
+            val zoom = when {
+                aspect > SLIM -> 1f
+                aspect >= wide || ratio <= MOST -> ratio.coerceAtMost(MOST)
+                // Ruangnya jauh lebih lebar dari videonya: pembesarannya berkurang sampai habis.
+                else -> (2 * MOST - ratio).coerceAtLeast(1f)
+            }
+            val h = (if (aspect >= wide) area.width / aspect else area.height.toFloat()) * zoom
+            val w = h * aspect
+            val rest = area.height - h
+            val top = if (aspect <= SLIM && rest > 0) rest.coerceAtMost((status - area.top).coerceAtLeast(0).toFloat()) else rest / 2
+            return IntRect(IntOffset(area.left + ((area.width - w) / 2).roundToInt(), area.top + top.roundToInt()), IntSize(w.roundToInt(), h.roundToInt()))
+        }
 
         /** Kotak dengan perbandingan [aspect] di tengah [box], sebesar mungkin. */
         fun fit(box: IntRect, aspect: Float): IntRect {
@@ -240,7 +282,7 @@ class Bentuk(
  * ulang isinya. Permukaan video tidak boleh di dalam lapisan yang tembus pandang atau digeser saat
  * menggambar, jadi semua yang bergerak bersamanya memakai ini.
  */
-private fun Modifier.at(rect: () -> IntRect): Modifier = layout { measurable, constraints ->
+fun Modifier.at(rect: () -> IntRect): Modifier = layout { measurable, constraints ->
     val place = rect()
     val placeable = measurable.measure(Constraints.fixed(place.width.coerceAtLeast(1), place.height.coerceAtLeast(1)))
     layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(place.left, place.top) }
@@ -253,6 +295,8 @@ fun WatchLayer(vm: AppVm, play: PlayState, video: Video, opened: Opened?, lembar
     val watch = vm.watch
     val full = watch.stage(play) == Stage.FULL
     val filled = watch.fullscreen || inPicture
+    // Di gambar kecil sistem, Shorts sama saja dengan video biasa.
+    val deck = if (inPicture) null else watch.deck(play)
     val density = LocalDensity.current
     val top = WindowInsets.statusBarsIgnoringVisibility.getTop(density)
     val bottom = WindowInsets.navigationBarsIgnoringVisibility.getBottom(density)
@@ -264,18 +308,29 @@ fun WatchLayer(vm: AppVm, play: PlayState, video: Video, opened: Opened?, lembar
         // Lemparan yang terpotong karena videonya dibesarkan diselesaikan tanpa terlihat.
         if (full) lembar.spot.snapTo(vm.settings.mini.let { Offset(it.x, it.y) })
     }
+    // Terbukanya lembar di bawah Shorts, dari nol sampai satu.
+    val slide = remember { Animatable(0f) }
+    LaunchedEffect(watch.sheet != null) { slide.animateTo(if (watch.sheet != null) 1f else 0f, spring(Spring.DampingRatioNoBouncy, 420f)) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= DUA_KOLOM
+        val wide = maxWidth >= DUA_KOLOM && deck == null
         val side = with(density) { if (wide) (maxWidth * 0.34f).coerceIn(330.dp, 470.dp).roundToPx() else 0 }
         val shape = with(density) {
             val mini = miniSize(maxWidth, maxHeight).let { IntSize(it.width.roundToPx(), it.height.roundToPx()) }
-            Bentuk(constraints.maxWidth, constraints.maxHeight, top, bottom + MENU.roundToPx(), mini, JARAK_KECIL.roundToPx(), side, filled)
+            Bentuk(constraints.maxWidth, constraints.maxHeight, top, bottom + MENU.roundToPx(), mini, JARAK_KECIL.roundToPx(), side, filled, bottom.takeIf { deck != null })
         }
-        if (!filled) SideEffect { lembar.height = shape.card(Offset.Zero).height }
+        if (!filled) {
+            SideEffect {
+                lembar.height = shape.card(Offset.Zero).height
+                lembar.strip = shape.strip
+            }
+        }
         // Video yang belum terbuka memakai bentuk biasa dulu, lalu menyesuaikan perlahan.
         val aspect = if (watch.pending != null) (if (video.short) PlayState.TALL else PlayState.WIDE) else play.aspect
-        val shaped = animateFloatAsState(aspect.coerceIn(0.4f, 3f), tween(Gerak.HALAMAN), label = "bentuk video")
+        val smooth = animateFloatAsState(aspect.coerceIn(0.4f, 3f), tween(Gerak.HALAMAN), label = "bentuk video")
+        // Shorts berikutnya digambar di letaknya sendiri, jadi bentuknya langsung berganti.
+        val exact = rememberUpdatedState(aspect.coerceIn(0.4f, 3f))
+        val shaped = if (deck == null) smooth else exact
         val now by rememberUpdatedState(shape)
         val captions = maxWidth * 0.86f
         val box = { now.box(if (now.filled) 1f else lembar.open.value, shaped.value, lembar.spot.value) }
@@ -285,34 +340,52 @@ fun WatchLayer(vm: AppVm, play: PlayState, video: Video, opened: Opened?, lembar
             if (now.filled || (inside != null && inside != box())) 0f else corner * (1 - lembar.open.value)
         }
 
+        val pages = if (deck != null && deck.videos.isNotEmpty() && full && lembar.covers) rememberPages(vm, deck) else null
+        val area = { now.above(box(), slide.value) }
+        val inside = if (deck == null) {
+            { Bentuk.fit(box(), shaped.value) }
+        } else {
+            {
+                // Videonya ikut bergeser bersama halamannya.
+                val away = if (pages == null) 0f else deck.index - pages.currentPage - pages.currentPageOffsetFraction
+                Bentuk.upright(area(), shaped.value, now.top).translate(0, (away * box().height).roundToInt())
+            }
+        }
+
         if (!filled) {
-            Box(Modifier.fillMaxSize().drawBehind { if (lembar.open.value > 0f) drawRect(Warna.Latar, alpha = (lembar.open.value * 1.6f).coerceAtMost(1f)) })
+            val back = if (deck == null) Warna.Latar else Color.Black
+            Box(Modifier.fillMaxSize().drawBehind { if (lembar.open.value > 0f) drawRect(back, alpha = (lembar.open.value * 1.6f).coerceAtMost(1f)) })
             if (full) Box(Modifier.fillMaxSize().penahan())
-            if (!lembar.small) WatchPage(vm, play, video, opened, shape, lembar, shaped, bacaan)
+            if (!lembar.small && deck == null) WatchPage(vm, play, video, opened, shape, lembar, shaped, bacaan)
             MiniCard(vm, play, video, full, lembar, Modifier.at { now.card(lembar.spot.value) }.geser(vm, lembar, shape))
         }
 
-        Box(Modifier.at(box).bulat { rounded(null) }.background(Color.Black).onGloballyPositioned { watch.bounds = it.boundsInWindow() })
-        val inside = { Bentuk.fit(box(), shaped.value) }
-        VideoSurface(vm, play, video, Modifier.at(inside).bulat { rounded(inside()) })
-        // Sampulnya menutupi sisa gambar video sebelumnya sampai gambar yang baru tampil.
+        val noted = Modifier.onGloballyPositioned { watch.bounds = it.boundsInWindow() }
+        Box(Modifier.at(box).bulat { rounded(null) }.background(Color.Black).then(if (deck == null) noted else Modifier))
+        VideoSurface(vm, play, video, Modifier.at(inside).bulat { rounded(inside()) }.then(if (deck == null) Modifier else noted))
+        // Sampulnya menutupi sisa gambar video sebelumnya sampai gambar yang baru tampil. Di halaman
+        // Shorts yang sudah terbuka, tiap Shorts punya gambar diamnya sendiri.
+        val upright = remember(lembar) { Tegak { (now.top - now.box(lembar.open.value, PlayState.TALL, lembar.spot.value).top).coerceAtLeast(0) } }
         AnimatedVisibility(
-            visible = watch.pending != null || !play.drawn,
+            visible = pages == null && (watch.pending != null || !play.drawn),
             modifier = Modifier.at(box).bulat { rounded(null) },
             enter = EnterTransition.None,
             exit = fadeOut(tween(Gerak.HILANG)),
         ) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
-                Picture(
-                    if (video.short) Images.upright(video.id) else Images.video(video.id, SAMPUL),
-                    Modifier.fillMaxSize(),
-                    if (video.short) ContentScale.Fit else ContentScale.Crop,
-                )
+                when {
+                    deck != null -> Picture(watch.still(video.id), Modifier.fillMaxSize(), upright, upright)
+                    video.short -> Picture(Images.upright(video.id), Modifier.fillMaxSize(), ContentScale.Fit)
+                    else -> Picture(Images.video(video.id, SAMPUL), Modifier.fillMaxSize())
+                }
             }
         }
 
-        if (opened != null && play.drawn && (inPicture || lembar.covers || filled)) {
-            Captions(vm, video, opened, kendali.takeIf { !inPicture }, captions, Modifier.at(box))
+        if (deck == null) {
+            if (full && !inPicture) Shade(vm, video, kendali, Modifier.at(box))
+            if (opened != null && play.drawn && (inPicture || lembar.covers || filled)) {
+                Captions(vm, video, opened, kendali.takeIf { !inPicture }, captions, Modifier.at(box))
+            }
         }
 
         if (inPicture) return@BoxWithConstraints
@@ -322,7 +395,9 @@ fun WatchLayer(vm: AppVm, play: PlayState, video: Video, opened: Opened?, lembar
                     .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(LENGKUNG)),
             )
         }
-        if (full) {
+        if (full && deck != null) {
+            if (pages != null) ShortsLayer(vm, play, deck, pages, kendali, bacaan, shape, slide, area) else if (deck.videos.isEmpty()) ShortsWaiting(vm, shape)
+        } else if (full) {
             Controls(vm, play, video, opened, kendali, Modifier.at(box).seret(vm, lembar, shape))
         } else {
             // Permukaan video menangkap sentuhan, jadi gambarnya punya lapisan sendiri di atasnya. Pembaca

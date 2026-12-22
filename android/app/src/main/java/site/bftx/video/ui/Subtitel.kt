@@ -2,6 +2,7 @@ package site.bftx.video.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -14,16 +15,26 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import site.bftx.video.data.Bahasa
+import site.bftx.video.data.CaptionEdge
+import site.bftx.video.data.CaptionLook
 import site.bftx.video.data.Cue
 import site.bftx.video.data.Opened
 import site.bftx.video.data.Settings
@@ -39,15 +50,12 @@ object Subtitel {
         if (tracks.isEmpty()) return null
         for (language in listOfNotNull(wanted, "id", "en")) {
             for (automatic in listOf(false, true)) {
-                val at = tracks.indexOfFirst { it.automatic == automatic && base(it.language) == base(language) }
+                val at = tracks.indexOfFirst { it.automatic == automatic && Bahasa.base(it.language) == Bahasa.base(language) }
                 if (at >= 0) return at
             }
         }
         return 0
     }
-
-    /** Bahasa tanpa wilayahnya: "en-GB" menjadi "en". */
-    private fun base(language: String): String = language.substringBefore('-').lowercase()
 
     /** Baris yang tampil di detik [at], paling banyak dua yang terakhir mulai. [cues] urut dari awal. */
     fun active(cues: List<Cue>, at: Double): List<Cue> {
@@ -88,18 +96,44 @@ fun CaptionText(vm: AppVm, opened: Opened, settings: Settings, size: TextUnit, w
             }
         }
     }
-    if (shown.isEmpty()) return
+    if (shown.isNotEmpty()) CaptionLines(shown.map { it.text }, settings.captionLook, size, width, modifier)
+}
+
+/** Huruf yang lebih kecil dari ini, dalam sp, tidak terbaca. */
+private const val TERKECIL = 8f
+
+/** Baris-baris subtitle dengan tampilan [look]. [size] tinggi huruf ukuran sedang. */
+@Composable
+fun CaptionLines(lines: List<String>, look: CaptionLook, size: TextUnit, width: Dp, modifier: Modifier = Modifier) {
+    val height = (size.value * look.size.scale).coerceAtLeast(TERKECIL).sp
     Column(modifier.widthIn(max = width), verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        for (cue in shown) {
-            Text(
-                cue.text,
-                style = gaya(size, FontWeight.SemiBold, Color.White, size * 1.35f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier
+        for (line in lines) {
+            Lettering(
+                line,
+                height,
+                Color(look.ink.argb),
+                look.edge,
+                Modifier
                     .clip(RoundedCornerShape(5.dp))
-                    .background(Color.Black.copy(alpha = 0.72f))
+                    .background(Color.Black.copy(alpha = look.backing.alpha))
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
+    }
+}
+
+/** Tulisan dengan tepi hitamnya. */
+@Composable
+fun Lettering(text: String, size: TextUnit, ink: Color, edge: CaptionEdge, modifier: Modifier = Modifier) {
+    val pixels = with(LocalDensity.current) { size.toPx() }
+    val style = gaya(size, FontWeight.SemiBold, ink, size * 1.35f)
+    Box(modifier) {
+        if (edge == CaptionEdge.OUTLINE) {
+            // Separuh garisnya jatuh di dalam huruf, dan tertutup tulisan di atasnya.
+            val line = Stroke(pixels * 0.13f, join = StrokeJoin.Round)
+            Text(text, style = style.copy(color = Color.Black, drawStyle = line), textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
+        }
+        val shadow = Shadow(Color.Black.copy(alpha = 0.9f), Offset(pixels * 0.07f, pixels * 0.07f), pixels * 0.09f)
+        Text(text, style = if (edge == CaptionEdge.SHADOW) style.copy(shadow = shadow) else style, textAlign = TextAlign.Center)
     }
 }

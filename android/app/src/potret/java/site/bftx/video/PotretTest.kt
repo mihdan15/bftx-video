@@ -67,6 +67,12 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
+import site.bftx.video.data.CaptionBacking
+import site.bftx.video.data.CaptionEdge
+import site.bftx.video.data.CaptionInk
+import site.bftx.video.data.CaptionLook
+import site.bftx.video.data.CaptionSize
+import site.bftx.video.data.CaptionSpot
 import site.bftx.video.data.Cue
 import site.bftx.video.data.Feed
 import site.bftx.video.data.Filter
@@ -77,6 +83,7 @@ import site.bftx.video.data.Mark
 import site.bftx.video.data.SearchPage
 import site.bftx.video.data.Settings
 import site.bftx.video.data.Shelf
+import site.bftx.video.data.SoundChoice
 import site.bftx.video.data.Store
 import site.bftx.video.data.Topic
 import site.bftx.video.data.Video
@@ -108,6 +115,7 @@ import site.bftx.video.ui.Section
 import site.bftx.video.ui.RepliesView
 import site.bftx.video.ui.Screen
 import site.bftx.video.ui.SearchView
+import site.bftx.video.ui.Sheet
 import site.bftx.video.ui.Stretch
 import site.bftx.video.ui.Tab
 import site.bftx.video.ui.TemaVideo
@@ -149,6 +157,8 @@ class PotretTest {
         Scene("10-gambar-kecil", "w240dp-h135dp-land-xhdpi", 1f) { gambarKecil() },
         Scene("11-sempit", "w320dp-h568dp-xhdpi") { sempit() },
         Scene("12-ikon", scale = 1f) { ikon() },
+        Scene("13-shorts") { shorts() },
+        Scene("14-shorts-lebar", "sw720dp-w1100dp-h720dp-land-hdpi", 0.6f) { shortsLebar() },
         Scene("situs-film") { situs() },
     )
 
@@ -244,7 +254,7 @@ class PotretTest {
     }
 
     private fun play(state: PlayState, time: PlayTime = PlayTime()) {
-        put(vm.watch, "pending", null)
+        put(vm.watch, "request", null)
         hidden<MutableStateFlow<PlayState>>(vm.hub, Hub::class.java, "_state").value = state
         hidden<MutableStateFlow<PlayTime>>(vm.hub, Hub::class.java, "_time").value = time
     }
@@ -357,6 +367,13 @@ class PotretTest {
         shot("beranda akun digulung")
         vm.go(Screen.Settings)
         shot("pengaturan")
+        scroll(560)
+        shot("pengaturan digulung")
+        settings { it.copy(sound = SoundChoice("ja.3", "Jepang"), captionLook = CaptionLook(CaptionSize.LARGE, CaptionInk.YELLOW, CaptionBacking.NONE, CaptionEdge.OUTLINE)) }
+        scroll(240)
+        shot("subtitle lain")
+        press("Kembalikan seperti semula")
+        check(vm.settings.captionLook == CaptionLook())
         put(vm.akun, "state", AccountState.SignedOut)
         put(vm, "home", null)
         hidden<MutableMap<Topic, Load<Any>>>(vm, AppVm::class.java, "topics").putAll(Topic.entries.associateWith { Load.Failed(offline = true) })
@@ -399,7 +416,7 @@ class PotretTest {
     private fun tonton() {
         open()
         shot("baru dibuka")
-        settle(3_400)
+        await("Tampilkan kendali")
         shot("kendali hilang")
         press("Selengkapnya")
         shot("deskripsi")
@@ -423,11 +440,25 @@ class PotretTest {
         shot("kualitas")
         vm.watch.panel = Panel.SPEED
         shot("kecepatan")
-        settings { it.copy(captions = true, quality = 480, rate = 1.25f) }
+        settings { it.copy(captions = true, quality = 480, rate = 1.25f, sound = SoundChoice("en", "Inggris")) }
         vm.watch.panel = Panel.CAPTIONS
         shot("subtitle")
         vm.watch.panel = Panel.MAIN
         shot("setelan lain")
+        press("Audio")
+        shot("audio")
+        press("Spanyol (Amerika Latin)")
+        check(vm.settings.sound == SoundChoice("es-419.10", "Spanyol (Amerika Latin)") && vm.watch.panel == null)
+        press("Setelan video")
+        press("Subtitle")
+        press("Tampilan")
+        shot("tampilan subtitle")
+        for (choice in listOf("Ukuran: Sangat besar", "Warna: Kuning", "Latar: Tidak ada", "Tepi huruf: Garis")) press(choice)
+        shot("tampilan lain")
+        press("Kembalikan seperti semula")
+        check(vm.settings.captionLook == CaptionLook())
+        press("Kembali ke subtitle")
+        check(vm.watch.panel == Panel.CAPTIONS)
     }
 
     private fun cues(video: Video) {
@@ -457,7 +488,7 @@ class PotretTest {
         PlayNotes.failure.value = null
         val short = Contoh.shorts[1]
         open(short, playing(short).copy(aspect = PlayState.TALL))
-        shot("Shorts")
+        shot("Shorts di playlist")
         val live = Contoh.live[0]
         open(live, playing(live).copy(live = true))
         play(playing(live).copy(live = true), PlayTime(3_000_000, 3_010_000, 3_600_000, behind = true))
@@ -471,6 +502,12 @@ class PotretTest {
         cues(video)
         open()
         shot("subtitle")
+        await("Tampilkan kendali")
+        shot("kendali hilang")
+        settings { it.copy(captionLook = CaptionLook(CaptionSize.LARGE, CaptionInk.PINK, CaptionBacking.THIN, CaptionEdge.SHADOW, CaptionSpot.TOP)) }
+        shot("subtitle di atas")
+        press("Tampilkan kendali")
+        shot("subtitle di bawah tombol")
     }
 
     private fun penuh() {
@@ -479,12 +516,18 @@ class PotretTest {
         open()
         vm.watch.showFullscreen(true)
         shot("layar penuh")
-        settle(3_400)
+        await("Tampilkan kendali")
         shot("kendali hilang")
         press("Tampilkan kendali")
         vm.watch.panel = Panel.QUALITY
         shot("kualitas")
+        vm.watch.panel = Panel.LOOK
+        settings { it.copy(captionLook = CaptionLook(CaptionSize.HUGE, backing = CaptionBacking.NONE, edge = CaptionEdge.OUTLINE)) }
+        shot("tampilan subtitle")
         vm.watch.panel = null
+        shot("subtitle bergaris")
+        settings { it.copy(captionLook = CaptionLook(spot = CaptionSpot.TOP)) }
+        shot("subtitle di atas")
         PlayNotes.finished.value = video.id
         PlayNotes.countdown.value = Countdown(Contoh.recommended[9], SystemClock.elapsedRealtime() + 6_000)
         play(playing().copy(playing = false, wanted = false), time(1437))
@@ -496,6 +539,72 @@ class PotretTest {
         shot("mendatar biasa")
         vm.watch.shrink()
         shot("mendatar, video kecil")
+    }
+
+    /** Deretan Shorts yang sedang berjalan, yang ke-[index] yang tampil. */
+    private fun reel(index: Int = 1) = playing(Contoh.shorts[index]).copy(
+        queue = Contoh.shorts.map { Queued(it, false) },
+        index = index,
+        deck = true,
+        aspect = PlayState.TALL,
+        hasPrevious = index > 0,
+    )
+
+    private fun openReel(state: PlayState = reel()) {
+        for (short in Contoh.shorts) {
+            read(short, talk)
+            Openings.put(Contoh.opened(short))
+        }
+        play(state, PlayTime(9_000, 14_000, 23_000))
+        vm.watch.expand()
+        settle()
+    }
+
+    private fun shorts() {
+        vm.watch.browse()
+        shot("dicari")
+        await("Coba lagi")
+        shot("tanpa internet")
+        vm.shorts(Contoh.shorts, 1)
+        shot("baru diketuk")
+        openReel()
+        shot("Shorts")
+        hold(200 to 620, 200 to 330) { shot("digeser", 200) }
+        openReel(reel(2).copy(drawn = false))
+        shot("berikutnya dimuat", 1_200)
+        openReel(reel(1).copy(playing = false, wanted = false))
+        vm.toggle(Mark.Liked(Contoh.shorts[1]))
+        vm.toggle(Mark.Later(Contoh.shorts[1]))
+        vm.toggle(Mark.Following(Contoh.channel("Kisah Kota")))
+        shot("dijeda, disukai")
+        openReel()
+        hold(90 to 806, 250 to 806) { shot("garis waktu ditarik", 200) }
+        settings { it.copy(captions = true) }
+        for (short in Contoh.shorts) cues(short)
+        shot("subtitle")
+        settings { it.copy(captions = false) }
+        vm.watch.sheet = Sheet.COMMENTS
+        shot("komentar", 1_200)
+        vm.watch.sheet = Sheet.ABOUT
+        shot("deskripsi")
+        vm.watch.sheet = null
+        settle()
+        PlayNotes.failure.value = refusal(Contoh.shorts[1].id, EngineError("unplayable", "Video ini tidak tersedia", "UNPLAYABLE"))
+        shot("gagal")
+        PlayNotes.failure.value = null
+        vm.say("Disimpan di Tonton nanti")
+        shot("pesan singkat", 300)
+        vm.watch.shrink()
+        shot("video kecil")
+    }
+
+    private fun shortsLebar() {
+        settings { it.copy(captions = true) }
+        for (short in Contoh.shorts) cues(short)
+        openReel()
+        shot("Shorts")
+        vm.watch.sheet = Sheet.COMMENTS
+        shot("komentar", 1_200)
     }
 
     private fun koleksi() {
@@ -563,6 +672,8 @@ class PotretTest {
         open()
         inPicture = true
         shot("gambar kecil")
+        settings { it.copy(captionLook = CaptionLook(CaptionSize.SMALL, CaptionInk.GREEN, spot = CaptionSpot.TOP)) }
+        shot("subtitle kecil di atas")
     }
 
     private fun sempit() {
@@ -575,6 +686,8 @@ class PotretTest {
         settle()
         press("Setelan video")
         shot("setelan")
+        vm.watch.panel = Panel.LOOK
+        shot("tampilan subtitle")
         val failed = refusal(video.id, EngineError("unplayable", "Login untuk mengonfirmasi usia", "LOGIN_REQUIRED"))
         vm.watch.panel = null
         PlayNotes.failure.value = failed
@@ -584,6 +697,12 @@ class PotretTest {
         PlayNotes.countdown.value = Countdown(Contoh.recommended[2], SystemClock.elapsedRealtime() + 6_000)
         play(playing().copy(playing = false, wanted = false), time(1437))
         shot("hitungan mundur")
+        PlayNotes.finished.value = null
+        PlayNotes.countdown.value = null
+        settings { it.copy(captions = true) }
+        for (short in Contoh.shorts) cues(short)
+        openReel()
+        shot("Shorts")
     }
 
     private fun ikon() {
@@ -662,6 +781,16 @@ class PotretTest {
         settle(400)
     }
 
+    /** Menunggu sampai [label] ada di layar. Sebagian jeda di aplikasi memakai jam sungguhan. */
+    private fun await(label: String) {
+        val until = System.currentTimeMillis() + 20_000
+        while (nodes().none { SemanticsActions.OnClick in it.config && label in names(it) }) {
+            check(System.currentTimeMillis() < until) { "\"$label\" tidak muncul di antara ${nodes().filter { SemanticsActions.OnClick in it.config }.map(::names)}" }
+            settle(160)
+            Thread.sleep(40)
+        }
+    }
+
     @Suppress("unused")
     private fun type(label: String, text: String) {
         find(label, SemanticsActions.SetText).config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
@@ -678,7 +807,10 @@ class PotretTest {
     }
 
     /** Menyeret dari [from] ke [to], dalam dp, lalu berhenti sebentar sebelum diangkat. */
-    private fun drag(from: Pair<Int, Int>, to: Pair<Int, Int>) {
+    private fun drag(from: Pair<Int, Int>, to: Pair<Int, Int>) = hold(from, to) {}
+
+    /** Sama dengan [drag], dengan [during] selama jarinya masih menempel di [to]. */
+    private fun hold(from: Pair<Int, Int>, to: Pair<Int, Int>, during: () -> Unit) {
         val density = controller.get().resources.displayMetrics.density
         val start = SystemClock.uptimeMillis()
         fun touch(action: Int, share: Float) {
@@ -692,6 +824,7 @@ class PotretTest {
         touch(MotionEvent.ACTION_DOWN, 0f)
         for (step in 1..12) touch(MotionEvent.ACTION_MOVE, step / 12f)
         repeat(8) { touch(MotionEvent.ACTION_MOVE, 1f) }
+        during()
         touch(MotionEvent.ACTION_UP, 1f)
         settle(500)
     }

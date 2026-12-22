@@ -17,6 +17,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -50,8 +51,10 @@ import site.bftx.video.R
 import site.bftx.video.VideoApp
 import site.bftx.video.data.Broadcast
 import site.bftx.video.data.Details
+import site.bftx.video.data.From
 import site.bftx.video.data.Json
 import site.bftx.video.data.Leaving
+import site.bftx.video.data.Onward
 import site.bftx.video.data.Opened
 import site.bftx.video.data.Repo
 import site.bftx.video.data.Video
@@ -83,8 +86,12 @@ class PlaybackService : MediaSessionService() {
     private var counting: Job? = null
     private var leaving: Job? = null
 
+    /** Lanjutan Shorts yang sedang diputar. Null kalau antreannya bukan deretan Shorts. */
+    private var deck: Deretan? = null
+    private var extending: Job? = null
+
     /** Keadaan terakhir video yang sedang diputar, untuk riwayat. */
-    private class Seen(val video: Video, val positionMs: Long, val lengthMs: Long, val live: Boolean)
+    private class Seen(val video: Video, val positionMs: Long, val lengthMs: Long, val live: Boolean, val short: Boolean)
 
     private var seen: Seen? = null
     private var recordedAt = 0L
@@ -155,8 +162,20 @@ class PlaybackService : MediaSessionService() {
         metered = network.isActiveNetworkMetered
         runCatching { network.registerDefaultNetworkCallback(networkWatch) }
         scope.launch { Presence.current.collect(::presenceChanged) }
-        scope.launch { Openings.known.collect { known -> player.currentMediaItem?.let { known[it.mediaId] }?.let(::arrived) } }
+        scope.launch {
+            Openings.known.collect { known ->
+                opened()?.let(::arrived)
+                // Shorts berikutnya sudah dibuka lebih dulu, jadi judulnya siap sebelum digeser.
+                if (deck != null) known.values.forEach(::name)
+            }
+        }
         scope.launch { store.settings.map { it.quality to it.mobileCap }.distinctUntilChanged().collect { applyTracks() } }
+        scope.launch {
+            store.settings.map { it.sound?.id }.distinctUntilChanged().collect {
+                applyTracks()
+                opened()?.let(::applyLoudness)
+            }
+        }
         scope.launch { store.settings.map { it.rate }.distinctUntilChanged().collect { applySpeed() } }
         scope.launch { store.settings.map { it.autoplay }.distinctUntilChanged().collect { on -> if (on) suggest(again = true) else dropSuggestions() } }
         scope.launch {
@@ -227,6 +246,12 @@ class PlaybackService : MediaSessionService() {
                     args.getInt(Commands.INDEX, 0),
                     args.getString(Commands.TITLE),
                 )
+                Commands.SHORTS -> openShorts(
+                    Json.videos(runCatching { JSONArray(args.getString(Commands.VIDEOS)) }.getOrNull()),
+                    args.getInt(Commands.INDEX, 0),
+                    From.entries.firstOrNull { it.key == args.getString(Commands.SOURCE) }
+                        ?.let { from -> args.getString(Commands.TOKEN)?.let { Onward(from, it) } },
+                )
                 Commands.PLAY_NEXT -> video != null && add(video, next = true)
                 Commands.ENQUEUE -> video != null && add(video, next = false)
                 Commands.REMOVE -> remove(args.getInt(Commands.INDEX, -1), video?.id)
@@ -251,7 +276,7 @@ class PlaybackService : MediaSessionService() {
             if (oldPosition.mediaItem?.mediaId != left.video.id || newPosition.mediaItem?.mediaId == left.video.id) return
             // Yang habis diputar tercatat selesai, yang ditinggalkan tercatat sampai tempat terakhirnya.
             val at = if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) left.lengthMs else oldPosition.positionMs
-            record(Seen(left.video, at, left.lengthMs, left.live))
+            record(Seen(left.video, at, left.lengthMs, left.live, left.short))
             seen = null
         }
 
@@ -261,10 +286,10 @@ class PlaybackService : MediaSessionService() {
             val id = mediaItem?.mediaId ?: return
             applySpeed()
             Openings.known(id)?.let(::arrived) ?: run { player.volume = 1f }
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
-                resumeAt(id)?.let { if (player.currentPosition < 1000) player.seekTo(it) }
-            }
+            val moved = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+            if (moved && deck == null) resumeAt(id)?.let { if (player.currentPosition < 1000) player.seekTo(it) }
             suggest()
+            extend()
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) = pauseAtEnd()
@@ -305,7 +330,9 @@ class PlaybackService : MediaSessionService() {
 
     /** Memutar [video] dari detik [from], atau dari tempat terakhir ditonton. */
     private fun open(video: Video, from: Int?): Boolean {
-        val place = indexOf(video.id)
+        // Deretan Shorts ditinggalkan seluruhnya, seperti playlist.
+        val alone = leaveDeck()
+        val place = if (alone) null else indexOf(video.id)
         val begin = from?.let { it * 1000L } ?: resumeAt(video.id)
         val same = place != null && place == player.currentMediaItemIndex &&
             player.playerError == null && player.playbackState != Player.STATE_ENDED && PlayNotes.finished.value == null
@@ -313,7 +340,7 @@ class PlaybackService : MediaSessionService() {
             same -> if (from != null) player.seekTo(from * 1000L)
             place != null -> if (begin != null) player.seekTo(place, begin) else player.seekToDefaultPosition(place)
             else -> {
-                val placed = Antrean.opened(items(), player.currentMediaItemIndex, Items.of(video), isPlaylist, Items::isAuto)
+                val placed = Antrean.opened(items(), player.currentMediaItemIndex, Items.of(video), isPlaylist || alone, Items::isAuto)
                 player.setMediaItems(placed.items, placed.index, begin ?: C.TIME_UNSET)
                 if (isPlaylist) player.playlistMetadata = MediaMetadata.EMPTY
             }
@@ -324,11 +351,72 @@ class PlaybackService : MediaSessionService() {
 
     private fun openPlaylist(videos: List<Video>, index: Int, title: String?): Boolean {
         if (videos.isEmpty()) return false
+        leaveDeck()
         val at = index.coerceIn(videos.indices)
         player.setMediaItems(videos.map { Items.of(it) }, at, resumeAt(videos[at].id) ?: C.TIME_UNSET)
         player.playlistMetadata = MediaMetadata.Builder().setTitle(title).build()
         start()
         return true
+    }
+
+    // Deretan Shorts.
+
+    /**
+     * Memutar deretan Shorts. Tiap Shorts diulang sampai digeser, dan yang sesudahnya disiapkan lebih
+     * dulu supaya langsung jalan.
+     */
+    private fun openShorts(videos: List<Video>, index: Int, rest: Onward?): Boolean {
+        if (videos.isEmpty()) return false
+        leaveDeck()
+        deck = Deretan(Repo, rest)
+        player.playlistMetadata = Items.DECK
+        player.preloadConfiguration = ExoPlayer.PreloadConfiguration(AHEAD_US)
+        player.setMediaItems(videos.map { Items.of(it) }, index.coerceIn(videos.indices), C.TIME_UNSET)
+        start()
+        return true
+    }
+
+    /** Antreannya bukan deretan Shorts lagi. Mengembalikan benar kalau tadinya memang deretan Shorts. */
+    private fun leaveDeck(): Boolean {
+        if (deck == null) return false
+        deck = null
+        extending?.cancel()
+        extending = null
+        player.playlistMetadata = MediaMetadata.EMPTY
+        player.preloadConfiguration = ExoPlayer.PreloadConfiguration.DEFAULT
+        return true
+    }
+
+    /** Menyambung deretan Shorts begitu yang menunggu tinggal sedikit. */
+    private fun extend() {
+        val from = deck ?: return
+        if (extending?.isActive == true || player.mediaItemCount - player.currentMediaItemIndex > SHORTS_WAITING) return
+        val listed = items().mapTo(HashSet()) { it.mediaId }
+        val last = player.getMediaItemAt(player.mediaItemCount - 1).mediaId
+        val watched = store.library.value.history.filter { it.video.short }.mapTo(HashSet()) { it.video.id }
+        extending = scope.launch {
+            // Yang gagal dicoba lagi saat digeser berikutnya.
+            val more = try {
+                from.next(last, listed, watched)
+            } catch (_: EngineError) {
+                return@launch
+            }
+            if (deck === from) player.addMediaItems(more.map { Items.of(it) })
+        }
+    }
+
+    /** Shorts selesai: diulang dari awal selama masih dilihat, dan berhenti kalau tidak. */
+    private fun replay() {
+        // Akhir Shorts terakhir diberitahukan dua kali.
+        if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) return
+        look()
+        record(seen)
+        if (Presence.current.value == Presence.AWAY) {
+            PlayNotes.finished.value = player.currentMediaItem?.mediaId
+            return
+        }
+        player.seekTo(0)
+        player.play()
     }
 
     private fun start() {
@@ -344,6 +432,11 @@ class PlaybackService : MediaSessionService() {
     private fun add(video: Video, next: Boolean): Boolean {
         if (player.mediaItemCount == 0) return open(video, null)
         if (player.currentMediaItem?.mediaId == video.id) return false
+        if (leaveDeck()) {
+            // Dari deretan Shorts hanya yang sedang ditonton yang ikut ke antrean biasa.
+            player.removeMediaItems(player.currentMediaItemIndex + 1, player.mediaItemCount)
+            player.removeMediaItems(0, player.currentMediaItemIndex)
+        }
         indexOf(video.id)?.let(player::removeMediaItem)
         val current = player.currentMediaItemIndex
         val place = if (next) current + 1 else Antrean.end(items(), current, Items::isAuto)
@@ -373,6 +466,7 @@ class PlaybackService : MediaSessionService() {
         seen = null
         asked = null
         clearNotes()
+        leaveDeck()
         player.stop()
         player.clearMediaItems()
         player.playlistMetadata = MediaMetadata.EMPTY
@@ -392,6 +486,11 @@ class PlaybackService : MediaSessionService() {
         if (asked == id) return
         asked = id
         scope.launch {
+            if (deck != null) {
+                // Shorts yang langsung digeser lagi tidak perlu ditanyakan.
+                delay(SKIM_MS)
+                if (asked != id) return@launch
+            }
             val details = try {
                 Repo.details(id)
             } catch (_: EngineError) {
@@ -399,7 +498,7 @@ class PlaybackService : MediaSessionService() {
                 return@launch
             }
             learned(id, details)
-            val wanted = store.settings.value.autoplay && player.currentMediaItem?.mediaId == id && !player.hasNextMediaItem()
+            val wanted = deck == null && store.settings.value.autoplay && player.currentMediaItem?.mediaId == id && !player.hasNextMediaItem()
             if (!wanted || isLive()) return@launch
             player.addMediaItem(Items.of(following(details) ?: return@launch, auto = true))
             // Videonya sudah keburu selesai sebelum sarannya datang.
@@ -425,16 +524,17 @@ class PlaybackService : MediaSessionService() {
     /**
      * Sebelum pindah ke video saran, pemutar berhenti sebentar supaya hitungan mundurnya bisa
      * dibatalkan. Pilihan pengguna sendiri langsung dilanjutkan, begitu juga saat aplikasinya tidak
-     * terlihat.
+     * terlihat. Shorts selalu berhenti di akhirnya, karena diulang.
      */
     private fun pauseAtEnd() {
         val next = player.nextMediaItemIndex
         val suggestion = next != C.INDEX_UNSET && next < player.mediaItemCount && Items.isAuto(player.getMediaItemAt(next))
-        player.pauseAtEndOfMediaItems = suggestion && Presence.current.value == Presence.VISIBLE
+        player.pauseAtEndOfMediaItems = deck != null || (suggestion && Presence.current.value == Presence.VISIBLE)
     }
 
     /** Videonya selesai dan tidak langsung dilanjutkan. */
     private fun finished() {
+        if (deck != null) return replay()
         PlayNotes.finished.value = player.currentMediaItem?.mediaId
         val next = player.nextMediaItemIndex
         val video = if (next == C.INDEX_UNSET) null else Items.video(player.getMediaItemAt(next))
@@ -473,20 +573,27 @@ class PlaybackService : MediaSessionService() {
 
     // Keterangan video.
 
+    /** Video yang sedang diputar, kalau alamatnya sudah datang. */
+    private fun opened(): Opened? = player.currentMediaItem?.let { Openings.known(it.mediaId) }
+
     /** Alamat video yang sedang diputar sudah datang. */
     private fun arrived(opened: Opened) {
         applyLoudness(opened)
         applySpeed()
-        change(opened.id) { video ->
-            video.copy(
-                title = video.title.ifEmpty { opened.title },
-                owner = if (video.owner.name.isEmpty()) video.owner.copy(name = opened.channel, id = video.owner.id ?: opened.channelId) else video.owner,
-            )
-        }
+        name(opened)
+    }
+
+    /** Mengisi judul dan kanal video di antrean yang belum diketahui. */
+    private fun name(opened: Opened) = change(opened.id) { video ->
+        video.copy(
+            title = video.title.ifEmpty { opened.title },
+            owner = if (video.owner.name.isEmpty()) video.owner.copy(name = opened.channel, id = video.owner.id ?: opened.channelId) else video.owner,
+        )
     }
 
     private fun learned(id: String, details: Details) {
-        if (store.settings.value.keepHistory) store.change { it.rememberRelated(id, details.related) }
+        // Yang berkaitan dengan sebuah Shorts jarang cocok untuk anjuran di beranda.
+        if (deck == null && store.settings.value.keepHistory) store.change { it.rememberRelated(id, details.related) }
         change(id) { it.completed(details) }
     }
 
@@ -503,7 +610,8 @@ class PlaybackService : MediaSessionService() {
 
     /** Video yang lebih nyaring dari acuan YouTube dipelankan sebesar selisihnya. */
     private fun applyLoudness(opened: Opened) {
-        val excess = ((opened.loudness ?: REFERENCE_LUFS) - REFERENCE_LUFS).coerceIn(0.0, MOST_DAMPING_DB)
+        val sound = opened.sounds.getOrNull(Suara.choose(opened.sounds, store.settings.value.sound?.id))
+        val excess = ((sound?.loudness ?: opened.loudness ?: REFERENCE_LUFS) - REFERENCE_LUFS).coerceIn(0.0, MOST_DAMPING_DB)
         player.volume = 10.0.pow(-excess / 20).toFloat()
     }
 
@@ -517,7 +625,7 @@ class PlaybackService : MediaSessionService() {
         player.setPlaybackSpeed(if (isLive()) 1f else store.settings.value.rate)
     }
 
-    // Kualitas.
+    // Kualitas dan suara.
 
     private fun networkChanged(counted: Boolean) {
         if (counted != metered) {
@@ -526,6 +634,7 @@ class PlaybackService : MediaSessionService() {
         }
         // Sambungannya kembali setelah videonya sempat gagal.
         if (PlayNotes.failure.value?.offline == true && Presence.current.value != Presence.AWAY) player.prepare()
+        extend()
     }
 
     private fun applyTracks() {
@@ -539,6 +648,9 @@ class PlaybackService : MediaSessionService() {
             // Gambar dan suara siaran langsung sering jadi satu, jadi gambarnya tidak bisa ditinggalkan.
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, hidden && !live)
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            // Bahasa dubnya disebut sebelum jalurnya diketahui, supaya suara aslinya tidak ikut diunduh dulu.
+            .setPreferredAudioLanguage(settings.sound?.language)
         if (most == null) next.clearVideoSizeConstraints() else next.setMaxVideoSize(Quality.side(most), Quality.side(most))
         val least = lock?.let(Quality::floor) ?: 0
         next.setMinVideoSize(least, least)
@@ -548,8 +660,20 @@ class PlaybackService : MediaSessionService() {
                 next.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, it))
             }
         }
+        sound(now)?.let(next::setOverrideForType)
         val built = next.build()
         if (built != now) player.trackSelectionParameters = built
+    }
+
+    /**
+     * Jalur suara yang dipasang dengan tepat. Nama tiap jalur nomor urutnya di [Opened.sounds]. Null
+     * kalau pilihan pemutar sendiri sudah benar.
+     */
+    private fun sound(now: TrackSelectionParameters): TrackSelectionOverride? {
+        val name = Suara.choose(opened()?.sounds.orEmpty(), store.settings.value.sound?.id).toString()
+        val group = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.getTrackFormat(0).label == name } ?: return null
+        if (group.isSelected && group.mediaTrackGroup !in now.overrides) return null
+        return TrackSelectionOverride(group.mediaTrackGroup, 0)
     }
 
     /**
@@ -600,7 +724,7 @@ class PlaybackService : MediaSessionService() {
     private fun look() {
         val video = Items.video(player.currentMediaItem) ?: return
         val length = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-        seen = Seen(video, player.currentPosition, length, isLive())
+        seen = Seen(video, player.currentPosition, length, isLive(), short = deck != null)
     }
 
     /** Mencatat sampai mana videonya ditonton. */
@@ -610,8 +734,11 @@ class PlaybackService : MediaSessionService() {
         val now = System.currentTimeMillis() / 1000
         when {
             at.live -> store.change { it.watched(at.video, 0, 0, now) }
-            at.positionMs >= 3000 && at.lengthMs > 0 ->
-                store.change { it.watched(at.video, (at.positionMs / 1000).toInt(), (at.lengthMs / 1000).toInt(), now) }
+            at.positionMs >= 3000 && at.lengthMs > 0 -> {
+                // Shorts tidak dilanjutkan dari tengah, jadi selalu tercatat selesai.
+                val position = if (at.short) at.lengthMs else at.positionMs
+                store.change { it.watched(at.video, (position / 1000).toInt(), (at.lengthMs / 1000).toInt(), now) }
+            }
         }
     }
 
@@ -635,7 +762,8 @@ class PlaybackService : MediaSessionService() {
             }
             else -> {
                 val failure = failure(id, error)
-                if (Presence.current.value != Presence.VISIBLE && !failure.offline && player.hasNextMediaItem()) return goOn()
+                val away = Presence.current.value != Presence.VISIBLE && deck == null
+                if (away && !failure.offline && player.hasNextMediaItem()) return goOn()
                 PlayNotes.failure.value = failure
             }
         }
@@ -649,6 +777,15 @@ class PlaybackService : MediaSessionService() {
         private const val START_MS = 1_000
         private const val RESTART_MS = 2_000
         private const val BEHIND_MS = 20_000
+
+        /** Yang disiapkan dari Shorts berikutnya, dalam mikrodetik. */
+        private const val AHEAD_US = 5_000_000L
+
+        /** Deretan Shorts disambung kalau yang tersisa tinggal sebanyak ini, termasuk yang sedang ditonton. */
+        private const val SHORTS_WAITING = 5
+
+        /** Shorts yang ditinggalkan sebelum selama ini tidak ditanyakan keterangannya. */
+        private const val SKIM_MS = 400L
 
         private const val COUNTDOWN_MS = 6_000L
         private const val LOOK_EVERY_MS = 1_000L

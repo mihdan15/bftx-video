@@ -36,7 +36,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import site.bftx.video.VideoApp
+import site.bftx.video.data.Bahasa
+import site.bftx.video.data.CaptionLook
 import site.bftx.video.data.Leaving
+import site.bftx.video.data.SoundChoice
 import site.bftx.video.play.Quality
 
 private const val SITUS = "https://video.bftx.site"
@@ -66,6 +69,17 @@ fun SettingsScreen(vm: AppVm) {
                 listOf(null to "Tanpa batas") + listOf(720, 480, 360, 240).map { it to "${it}p" },
                 settings.mobileCap,
             ) { choice -> vm.store.update { it.copy(mobileCap = choice) } }
+            val dub = settings.sound?.let { Bahasa.base(it.language) }
+            val sounds = listOf("id" to "Indonesia", "en" to "Inggris")
+            Choice(
+                "Bahasa audio",
+                "Dub dalam bahasa ini diputar kalau videonya punya. Video lain tetap memakai suara asli.",
+                listOf(null to "Asli") + sounds + listOfNotNull(settings.sound?.let { dub to it.name }.takeIf { sounds.none { (code) -> code == dub } }),
+                dub,
+            ) { choice ->
+                val name = sounds.firstOrNull { (code) -> code == choice }?.second
+                vm.store.update { if (choice == dub) it else it.copy(sound = name?.let { SoundChoice(choice.orEmpty(), name) }) }
+            }
             Choice(
                 "Saat aplikasi ditinggalkan",
                 when (settings.leaving) {
@@ -81,11 +95,21 @@ fun SettingsScreen(vm: AppVm) {
                 "Setelah video selesai, video berikutnya di antrean atau video terkait diputar.",
                 settings.autoplay,
             ) { on -> vm.store.update { it.copy(autoplay = on) } }
+
+            Group("Subtitle")
             Toggle(
                 "Tampilkan subtitle",
                 "Dipakai kalau videonya punya subtitle. Bahasanya bisa dipilih saat menonton.",
                 settings.captions,
             ) { on -> vm.store.update { it.copy(captions = on) } }
+            Text("Tampilan subtitle", style = Gaya.Utama, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
+            LookPreview(settings.captionLook, Modifier.height(150.dp))
+            LookOptions(settings.captionLook, Modifier.padding(top = 8.dp)) { look -> vm.store.update { it.copy(captionLook = look) } }
+            if (settings.captionLook != CaptionLook()) {
+                Pill("Kembalikan seperti semula", Modifier.padding(top = 10.dp), icon = Ikon.Ulangi, look = PillLook.QUIET) {
+                    vm.store.update { it.copy(captionLook = CaptionLook()) }
+                }
+            }
 
             Group("Riwayat")
             Toggle(

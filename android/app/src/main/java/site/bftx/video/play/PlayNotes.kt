@@ -38,6 +38,9 @@ object Commands {
     /** Membuka sebuah video. [FROM] detik mulainya, atau kurang dari nol untuk melanjutkan. */
     const val OPEN = "site.bftx.video.BUKA"
     const val PLAYLIST = "site.bftx.video.PLAYLIST"
+
+    /** Memutar deretan Shorts, yang terus disambung. [SOURCE] dan [TOKEN] lanjutan daftarnya, kalau ada. */
+    const val SHORTS = "site.bftx.video.SHORTS"
     const val PLAY_NEXT = "site.bftx.video.BERIKUTNYA"
     const val ENQUEUE = "site.bftx.video.ANTREKAN"
     const val REMOVE = "site.bftx.video.HAPUS"
@@ -49,11 +52,13 @@ object Commands {
     /** Videonya ditutup dan antreannya dikosongkan. */
     const val CLOSE = "site.bftx.video.TUTUP"
 
-    val all = listOf(OPEN, PLAYLIST, PLAY_NEXT, ENQUEUE, REMOVE, CLEAR_UPCOMING, STAY, CLOSE)
+    val all = listOf(OPEN, PLAYLIST, SHORTS, PLAY_NEXT, ENQUEUE, REMOVE, CLEAR_UPCOMING, STAY, CLOSE)
 
     const val VIDEO = "video"
     const val VIDEOS = "daftar"
     const val FROM = "dari"
     const val INDEX = "urutan"
     const val TITLE = "judul"
+    const val SOURCE = "asal"
+    const val TOKEN = "lanjutan"
 }

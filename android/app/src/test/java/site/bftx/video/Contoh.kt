@@ -20,6 +20,8 @@ import site.bftx.video.data.PlaylistPage
 import site.bftx.video.data.SearchPage
 import site.bftx.video.data.Shelf
 import site.bftx.video.data.Sort
+import site.bftx.video.data.Sound
+import site.bftx.video.data.SoundKind
 import site.bftx.video.data.Topic
 import site.bftx.video.data.Track
 import site.bftx.video.data.Variant
@@ -160,7 +162,8 @@ object Contoh {
         related = recommended.drop(1),
         moreRelated = null,
         comments = "kunci-komentar",
-        chapters = chapters,
+        commentCount = "5,2 rb",
+        chapters = if (video.short) emptyList() else chapters,
         forKids = false,
     )
 
@@ -190,16 +193,29 @@ object Contoh {
 
     val answers = Comments(list = listOf(comment("@dewi", "Setuju.", "4 hari lalu"), comment("@jalanrel", "Itu memang kejadian sungguhan.", "3 hari lalu").copy(byOwner = true)))
 
+    val sounds = listOf(
+        Sound("id.4", "Indonesia", "id", SoundKind.ORIGINAL),
+        Sound("ar.10", "Arab", "ar", SoundKind.AUTO),
+        Sound("en.3", "Inggris", "en", SoundKind.DUB),
+        Sound("ja.10", "Jepang", "ja", SoundKind.AUTO),
+        Sound("zh-Hant.10", "Mandarin (Tradisional)", "zh-Hant", SoundKind.AUTO),
+        Sound("es-419.10", "Spanyol (Amerika Latin)", "es-419", SoundKind.AUTO),
+        Sound("es-US.10", "Spanyol (AS)", "es-US", SoundKind.AUTO),
+    )
+
     fun opened(video: Video, live: Boolean = false) = Opened(
         id = video.id,
         title = video.title,
         channel = video.owner.name,
         channelId = video.owner.id,
-        seconds = video.seconds,
+        seconds = if (video.short) 23 else video.seconds,
         live = live,
         userAgent = "uji",
         master = "",
-        variants = listOf(Variant(360, 640, 360, 25f), Variant(720, 1280, 720, 25f), Variant(1080, 1920, 1080, 25f)),
+        variants = listOf(360 to 640, 720 to 1280, 1080 to 1920).map { (small, big) ->
+            if (video.short) Variant(small, small, big, 25f) else Variant(small, big, small, 25f)
+        },
+        sounds = if (live) emptyList() else sounds,
         loudness = null,
         board = null,
         tracks = listOf(Track("Indonesia", "id", false), Track("Inggris (dibuat otomatis)", "en", true)),

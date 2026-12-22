@@ -11,6 +11,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import site.bftx.video.data.Broadcast
+import site.bftx.video.data.CaptionBacking
+import site.bftx.video.data.CaptionEdge
+import site.bftx.video.data.CaptionInk
+import site.bftx.video.data.CaptionLook
+import site.bftx.video.data.CaptionSize
+import site.bftx.video.data.CaptionSpot
 import site.bftx.video.data.Channel
 import site.bftx.video.data.Json
 import site.bftx.video.data.Leaving
@@ -22,6 +28,7 @@ import site.bftx.video.data.MiniPlace
 import site.bftx.video.data.Owner
 import site.bftx.video.data.Playlist
 import site.bftx.video.data.Settings
+import site.bftx.video.data.SoundChoice
 import site.bftx.video.data.Store
 import site.bftx.video.data.Video
 import site.bftx.video.data.relative
@@ -135,6 +142,8 @@ class KoleksiTest {
         val store = Store(folder)
         assertEquals("belum ada berkas", Settings() to Library(), store.settings.value to store.library.value)
         store.update { it.copy(quality = 720, mobileCap = null, rate = 1.5f, captions = true, captionLanguage = "id", leaving = Leaving.SOUND, mini = MiniPlace(0.25f, 0f)) }
+        val look = CaptionLook(CaptionSize.HUGE, CaptionInk.YELLOW, CaptionBacking.NONE, CaptionEdge.OUTLINE, CaptionSpot.TOP)
+        store.update { it.copy(sound = SoundChoice("es-419.10", "Spanyol (Amerika Latin)"), captionLook = look) }
         store.change { it.watched(Contoh.videos[0], 30, 1437, 1).searched("kucing").rememberRelated("x", Contoh.videos.take(3)) }
         store.mark(Mark.Later(Contoh.videos[1]), true)
         store.mark(Mark.Following(Contoh.channel("Jalan Rel")), true)
@@ -159,6 +168,8 @@ class KoleksiTest {
         assertEquals(Settings(autoplay = false, rate = 2f), Store(folder).settings.value)
         File(folder, Store.SETTINGS).writeText("""{"mobileCap": null, "leaving": "entah"}""")
         assertEquals(Settings(mobileCap = null), Store(folder).settings.value)
+        File(folder, Store.SETTINGS).writeText("""{"sound": {"name": "Indonesia"}, "captionLook": {"size": "large", "ink": "ungu"}}""")
+        assertEquals(Settings(captionLook = CaptionLook(size = CaptionSize.LARGE)), Store(folder).settings.value)
         File(folder, Store.SETTINGS).writeText("""{"mini": [0.5]}""")
         assertEquals(Settings(mini = MiniPlace(0.5f, 1f)), Store(folder).settings.value)
         File(folder, Store.SETTINGS).writeText("""{"mini": [3, -1]}""")
@@ -214,10 +225,14 @@ class KoleksiTest {
         val details = Json.details(JSONObject("""{"title": "Judul", "channel": {"id": "", "name": "Kanal"}, "liked": null, "subscribed": true}"""))
         assertEquals("Kanal", details.channel.name)
         assertEquals(null to true, details.liked to details.subscribed)
-        assertNull(details.comments)
+        assertEquals(null to null, details.comments to details.commentCount)
+        assertEquals("5,2 rb", Json.details(JSONObject("""{"title": "Judul", "comments": "kunci", "commentCount": "5,2 rb"}""")).commentCount)
         assertEquals("nama kanal yang kosong tetap ada pemiliknya", Owner("Lama"), Video("a", owner = Owner("Lama")).completed(details).owner)
 
         assertEquals(Link.ToVideo("a", 90), Json.link(JSONObject("""{"kind": "video", "id": "a", "start": 90}""")))
+        val short = Json.link(JSONObject("""{"kind": "video", "id": "a", "start": null, "short": true}"""))
+        assertEquals(Link.ToVideo("a", null, short = true), short)
+        assertEquals("https://www.youtube.com/shorts/a", Video("a", short = true).address)
         assertEquals(Link.ToHandle("@kanal"), Json.link(JSONObject("""{"kind": "handle", "id": "@kanal"}""")))
         assertNull(Json.link(JSONObject("""{"kind": "entah", "id": "a"}""")))
     }

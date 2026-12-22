@@ -14,6 +14,7 @@ use bftx_video_app::account::{Personal, Section, Stream as Row};
 use bftx_video_app::images::Fetcher;
 use bftx_video_app::store::Lists;
 use bftx_video_app::view::{Home, Load};
+use bftx_video_core::hls::{Sound, SoundKind};
 use bftx_video_core::model::{
     Account, Broadcast, Channel, Chapter, Comment, Comments, Details, Feed, Item, Owner, Playlist, Shelf, Topic, Video,
 };
@@ -296,6 +297,7 @@ pub fn details(video: &Video) -> Details {
         related: videos()[1..].to_vec(),
         more_related: None,
         comments: Some("kunci-komentar".to_owned()),
+        comment_count: Some("5,2 rb".to_owned()),
         chapters: chapters(),
         for_kids: false,
     }
@@ -353,6 +355,27 @@ pub fn stream(video: &Video) -> Stream {
     parse_player(&answer, &video.id, "uji").expect("jawaban karangan ini lengkap")
 }
 
+/// Suara asli berbahasa Indonesia dengan beberapa dub.
+pub fn sounds() -> Vec<Sound> {
+    let sound = |id: &str, name: &str, kind: SoundKind| Sound {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        language: id.split('.').next().unwrap_or_default().to_owned(),
+        kind,
+        loudness: None,
+        url: "https://contoh.invalid/suara".to_owned(),
+    };
+    vec![
+        sound("id.4", "Indonesia", SoundKind::Original),
+        sound("ar.10", "Arab", SoundKind::AutoDub),
+        sound("en.3", "Inggris", SoundKind::Dub),
+        sound("ja.10", "Jepang", SoundKind::AutoDub),
+        sound("zh-Hant.10", "Mandarin (Tradisional)", SoundKind::AutoDub),
+        sound("es-419.10", "Spanyol (Amerika Latin)", SoundKind::AutoDub),
+        sound("es-US.10", "Spanyol (AS)", SoundKind::AutoDub),
+    ]
+}
+
 /// Pengambil gambar yang melukis sendiri.
 pub fn painter() -> Fetcher {
     Arc::new(|url: &str| Ok(painted(url)))
@@ -360,7 +383,7 @@ pub fn painter() -> Fetcher {
 
 /// Berkas PNG yang warnanya ditentukan alamatnya: dua warna yang berbaur dari
 /// atas ke bawah, dengan bulatan dan sebuah bukit. Foto kanal berbentuk
-/// persegi, gambar lain melebar.
+/// persegi, gambar Shorts tegak, dan gambar lain melebar.
 pub fn painted(url: &str) -> Vec<u8> {
     // Ukuran gambar video yang berbeda tetap memakai warna yang sama.
     let name = url.rsplit_once('/').map_or(url, |(name, file)| if file.contains('=') { url } else { name });
@@ -369,8 +392,13 @@ pub fn painted(url: &str) -> Vec<u8> {
     let seed = hasher.finish().to_le_bytes();
     let color = |at: usize| [50 + seed[at] / 2, 40 + seed[at + 1] / 2, 70 + seed[at + 2] / 2];
     let (top, bottom, dot) = (color(0), color(3), color(5));
-    let square = url.contains("ggpht");
-    let (width, height) = if square { (96_u32, 96_u32) } else { (320, 180) };
+    let (width, height) = if url.contains("ggpht") {
+        (96_u32, 96_u32)
+    } else if url.ends_with("/oar2.jpg") || url.ends_with("/frame0.jpg") {
+        (180, 320)
+    } else {
+        (320, 180)
+    };
     let (sun_x, sun_y) = (width as f32 * (0.25 + f32::from(seed[6]) / 510.0), height as f32 * 0.42);
     let radius = height as f32 * 0.22;
     let picture = image::RgbaImage::from_fn(width, height, |x, y| {

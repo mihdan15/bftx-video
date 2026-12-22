@@ -4,10 +4,12 @@
 //! H.264 sampai 1080p, VP9 sampai 4K (tidak untuk video anak), suara AAC di
 //! daftar terpisah, dan subtitle. Pemutar bawaan Windows hanya bisa memutar
 //! varian H.264-nya, jadi daftar utamanya ditulis ulang di sini sebelum
-//! diberikan ke pemutar: hanya H.264, satu suara, dan satu varian per
-//! kualitas.
+//! diberikan ke pemutar: hanya H.264, satu varian per kualitas, dan suara yang
+//! dipilih.
 
 pub mod ts;
+
+use crate::language;
 
 /// itag suara di daftar HLS: AAC-LC sekitar 128 kbps, lalu HE-AAC sekitar
 /// 48 kbps.
@@ -39,22 +41,126 @@ pub struct Subtitle {
     pub url: String,
 }
 
-/// Daftar utama yang sudah siap diberikan ke pemutar.
+/// Jenis sebuah suara. Urutannya juga urutan di menu untuk bahasa yang sama.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SoundKind {
+    /// Suara asli videonya.
+    Original,
+    /// Dub dari pengunggahnya.
+    Dub,
+    /// Dub yang dibuat YouTube dengan mesin.
+    AutoDub,
+    /// Dengan narator yang menceritakan gambarnya.
+    Described,
+    Other,
+}
+
+/// Satu suara yang bisa dipilih: suara asli atau dub.
 #[derive(Debug, Clone, PartialEq)]
+pub struct Sound {
+    /// Tanda dari YouTube: bahasa lalu angka jenisnya, misalnya `id.10`.
+    /// Tandanya sama di video lain, jadi dipakai untuk mengingat pilihan.
+    pub id: String,
+    /// Nama bahasanya, dengan wilayahnya kalau bahasa yang sama ditawarkan
+    /// lebih dari sekali.
+    pub name: String,
+    pub language: String,
+    pub kind: SoundKind,
+    /// Kekerasan suara ini, dalam LUFS.
+    pub loudness: Option<f32>,
+    /// Alamat daftar segmennya.
+    pub url: String,
+}
+
+/// Baris satu varian gambar di daftar utama, dan alamat daftar segmennya.
+#[derive(Debug, Clone, PartialEq)]
+struct Picture {
+    line: String,
+    url: String,
+}
+
+/// Daftar utama yang sudah siap diberikan ke pemutar.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Master {
-    /// Isi daftar utama yang baru.
-    pub playlist: String,
+    /// Urut seperti `variants`.
+    pictures: Vec<Picture>,
     /// Pilihan kualitas, dari yang terkecil.
     pub variants: Vec<Variant>,
+    /// Pilihan suara: yang asli, lalu yang lain menurut abjad. Kosong kalau
+    /// suaranya menyatu dengan gambar, seperti siaran langsung.
+    pub sounds: Vec<Sound>,
     pub subtitles: Vec<Subtitle>,
-    /// Kekerasan suara menurut YouTube, dalam LUFS.
+    /// Kekerasan suara asli menurut YouTube, dalam LUFS.
     pub loudness: Option<f32>,
+}
+
+impl Master {
+    /// Isi daftar utama dengan suara ke-`sound` saja, untuk pemutar Windows.
+    pub fn playlist(&self, sound: usize) -> String {
+        self.written(self.sound(sound).map_or(&[], std::slice::from_ref))
+    }
+
+    /// Suara ke-`index`, atau yang asli kalau tidak ada.
+    pub fn sound(&self, index: usize) -> Option<&Sound> {
+        self.sounds.get(index).or(self.sounds.first())
+    }
+
+    /// Alamat daftar segmen varian dengan bandwidth itu.
+    pub fn picture(&self, bandwidth: u32) -> Option<&str> {
+        let index = self.variants.iter().position(|variant| variant.bandwidth == bandwidth)?;
+        self.pictures.get(index).map(|picture| picture.url.as_str())
+    }
+
+    /// Isi daftar utama dengan semua suaranya, untuk pemutar Android, yang
+    /// bisa berganti suara tanpa memuat ulang gambarnya. Nama tiap suara di
+    /// sana nomor urutnya di [`Master::sounds`].
+    pub fn playlist_with_every_sound(&self) -> String {
+        self.written(&self.sounds)
+    }
+
+    fn written(&self, sounds: &[Sound]) -> String {
+        let mut playlist = String::from("#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+        for (index, sound) in sounds.iter().enumerate() {
+            let default = if index == 0 { "YES" } else { "NO" };
+            let language = match sound.language.as_str() {
+                "" => String::new(),
+                language => format!(",LANGUAGE=\"{language}\""),
+            };
+            playlist.push_str(&format!(
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"suara\",NAME=\"{index}\"{language},DEFAULT={default},AUTOSELECT=YES,URI=\"{}\"\n",
+                sound.url
+            ));
+        }
+        for Picture { line, url } in &self.pictures {
+            playlist.push_str(&format!("{line}\n{url}\n"));
+        }
+        playlist
+    }
+}
+
+/// Suara yang dipasang kalau yang terakhir dipilih pengguna `wanted`, yaitu
+/// [`Sound::id`] atau kode bahasa saja. Tanpa pilihan, dan untuk video yang
+/// tidak punya bahasa itu, dipakai suara aslinya.
+pub fn choose_sound(sounds: &[Sound], wanted: Option<&str>) -> usize {
+    let Some(wanted) = wanted else { return 0 };
+    if let Some(exact) = sounds.iter().position(|sound| sound.id == wanted) {
+        return exact;
+    }
+    let code = wanted.split('.').next().unwrap_or_default();
+    let base = language::base(code);
+    let same = |sound: &Sound| language::base(&sound.language) == base;
+    // Video yang memang berbahasa itu tidak perlu dub.
+    if base.is_empty() || sounds.first().is_some_and(same) {
+        return 0;
+    }
+    let exact = sounds.iter().position(|sound| sound.language == code);
+    exact.or_else(|| sounds.iter().position(same)).unwrap_or(0)
 }
 
 /// Menulis ulang daftar utama HLS di alamat `base`. `None` kalau tidak ada
 /// varian H.264 di dalamnya.
 pub fn prepare(master: &str, base: &str) -> Option<Master> {
-    let mut audio: Vec<(String, bool, String)> = Vec::new();
+    let mut audio: Vec<(String, bool, Sound)> = Vec::new();
     let mut subtitles: Vec<Subtitle> = Vec::new();
     let mut streams: Vec<(String, String)> = Vec::new();
     let mut loudness = None;
@@ -68,7 +174,7 @@ pub fn prepare(master: &str, base: &str) -> Option<Master> {
                 Some("AUDIO") => {
                     let group = attribute(list, "GROUP-ID").unwrap_or_default();
                     let default = attribute(list, "DEFAULT").as_deref() == Some("YES");
-                    audio.push((group, default, url));
+                    audio.push((group, default, sound(list, url)));
                 }
                 Some("SUBTITLES") => {
                     let language = attribute(list, "LANGUAGE").unwrap_or_default();
@@ -87,10 +193,8 @@ pub fn prepare(master: &str, base: &str) -> Option<Master> {
     }
 
     let group = AUDIO_GROUPS.iter().find(|group| audio.iter().any(|(found, ..)| found == *group));
-    let sound = group.and_then(|group| {
-        let mut tracks = audio.iter().filter(|(found, ..)| found == group);
-        let first = tracks.clone().next()?;
-        Some(tracks.find(|(_, default, _)| *default).unwrap_or(first))
+    let sounds = group.map_or_else(Vec::new, |group| {
+        arranged(audio.iter().filter(|(found, ..)| found == group).map(|(_, default, sound)| (*default, sound.clone())))
     });
 
     let mut kept: Vec<(Variant, Codec, String)> = Vec::new();
@@ -112,24 +216,76 @@ pub fn prepare(master: &str, base: &str) -> Option<Master> {
     }
     kept.sort_by_key(|(variant, ..)| variant.bandwidth);
 
-    let mut playlist = String::from("#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n");
-    if let Some((_, _, url)) = sound {
-        playlist.push_str(&format!(
-            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"suara\",NAME=\"Suara\",DEFAULT=YES,AUTOSELECT=YES,URI=\"{url}\"\n"
-        ));
-    }
-    for (variant, codec, url) in &kept {
+    let mut pictures = Vec::new();
+    let mut variants = Vec::new();
+    for (variant, codec, url) in kept {
         let Variant { bandwidth, width, height, fps, .. } = variant;
-        let (codecs, audio) = match sound {
-            Some(_) => (format!("{},mp4a.40.2", codec.picture), ",AUDIO=\"suara\""),
-            None => (codec.muxed(), ""),
+        let (codecs, audio) = if sounds.is_empty() {
+            (codec.muxed(), "")
+        } else {
+            (format!("{},mp4a.40.2", codec.picture), ",AUDIO=\"suara\"")
         };
-        playlist.push_str(&format!(
-            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},CODECS=\"{codecs}\",RESOLUTION={width}x{height},FRAME-RATE={fps}{audio}\n{url}\n"
-        ));
+        let line = format!(
+            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},CODECS=\"{codecs}\",RESOLUTION={width}x{height},FRAME-RATE={fps}{audio}"
+        );
+        pictures.push(Picture { line, url });
+        variants.push(variant);
     }
-    let variants = kept.into_iter().map(|(variant, ..)| variant).collect();
-    Some(Master { playlist, variants, subtitles, loudness })
+    Some(Master { pictures, variants, sounds, subtitles, loudness })
+}
+
+/// Suara yang dijelaskan `list`, dengan nama bahasanya saja.
+fn sound(list: &str, url: String) -> Sound {
+    let language = attribute(list, "LANGUAGE").unwrap_or_default();
+    let id = attribute(list, "YT-EXT-AUDIO-CONTENT-ID").unwrap_or_else(|| language.clone());
+    let title = attribute(list, "NAME").unwrap_or_default();
+    // Bentuknya "American English - original".
+    let (own, mark) = title.rsplit_once(" - ").unwrap_or((&title, ""));
+    let kind = match (mark, id.rsplit_once('.').map_or("", |(_, number)| number)) {
+        ("original", _) | ("", "4") => SoundKind::Original,
+        ("dubbed", _) | ("", "3") => SoundKind::Dub,
+        ("dubbed-auto", _) | ("", "10") => SoundKind::AutoDub,
+        ("descriptive", _) => SoundKind::Described,
+        _ => SoundKind::Other,
+    };
+    Sound {
+        name: language::name(&language).map_or_else(|| own.to_owned(), str::to_owned),
+        loudness: attribute(list, "YT-EXT-ABSOLUTE-LOUDNESS").and_then(|loudness| loudness.parse().ok()),
+        id,
+        language,
+        kind,
+        url,
+    }
+}
+
+/// Mengurutkan suara: yang asli, lalu yang lain menurut abjad. `tracks` suara
+/// dengan tanda bawaan dari daftarnya. Tanda itu tidak selalu ada, dan yang
+/// pertama di daftar YouTube sering dub, jadi yang dilihat lebih dulu jenisnya.
+fn arranged(tracks: impl Iterator<Item = (bool, Sound)>) -> Vec<Sound> {
+    let (defaults, mut sounds): (Vec<bool>, Vec<Sound>) = tracks.unzip();
+    let original = sounds
+        .iter()
+        .position(|sound| sound.kind == SoundKind::Original)
+        .or_else(|| defaults.iter().position(|default| *default))
+        .unwrap_or(0);
+    if let Some(sound) = sounds.get_mut(original) {
+        sound.kind = SoundKind::Original;
+    }
+    // Bahasa yang ditawarkan dengan beberapa wilayah dibedakan wilayahnya.
+    let twice: Vec<bool> = sounds
+        .iter()
+        .map(|sound| sounds.iter().any(|other| other.name == sound.name && other.language != sound.language))
+        .collect();
+    for (sound, twice) in sounds.iter_mut().zip(twice) {
+        if let Some(place) = language::place(&sound.language).filter(|_| twice) {
+            sound.name = format!("{} ({place})", sound.name);
+        }
+    }
+    sounds.sort_by(|a, b| {
+        let key = |sound: &Sound| (sound.kind != SoundKind::Original, sound.name.to_lowercase(), sound.kind);
+        key(a).cmp(&key(b))
+    });
+    sounds
 }
 
 /// Benar kalau `url` alamat segmen suara packed audio dari YouTube, yang
@@ -264,13 +420,16 @@ https://m.contoh.test/itag/628.m3u8
         assert_eq!(master.subtitles.len(), 1);
         assert_eq!(master.subtitles[0].language, "id");
 
-        let text = &master.playlist;
+        let text = &master.playlist(0);
         assert_eq!(text.matches("#EXT-X-STREAM-INF").count(), 3);
         assert_eq!(text.matches("#EXT-X-MEDIA").count(), 1, "hanya suara aslinya");
+        assert!(text.contains("LANGUAGE=\"id\",DEFAULT=YES"));
         assert!(text.contains("URI=\"https://m.contoh.test/itag/234/id/index.m3u8\""));
         assert!(text.contains("\nhttps://manifest.contoh.test/itag/299.m3u8\n"), "alamat relatif dilengkapi");
         assert!(!text.contains("133a") && !text.contains("vp09"));
         assert_eq!(text.matches("AUDIO=\"suara\"").count(), 3);
+        assert_eq!(master.picture(7_210_000), Some("https://manifest.contoh.test/itag/299.m3u8"));
+        assert_eq!(master.picture(1), None);
     }
 
     #[test]
@@ -278,7 +437,7 @@ https://m.contoh.test/itag/628.m3u8
         let silent =
             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1.4D401E\",RESOLUTION=640x360\nhttps://a.test/v\n";
         let master = prepare(silent, BASE).unwrap();
-        assert!(!master.playlist.contains("AUDIO"));
+        assert!(!master.playlist(0).contains("AUDIO"));
         assert_eq!(master.variants[0].fps, 30.0);
         let vp9 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"vp09.00\",RESOLUTION=640x360\nhttps://a.test/v\n";
         assert!(prepare(vp9, BASE).is_none());
@@ -288,8 +447,87 @@ https://m.contoh.test/itag/628.m3u8
     fn a_broadcast_keeps_the_sound_inside_its_picture() {
         let live = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp4a.40.2,avc1.4D401E\",RESOLUTION=640x360\nhttps://a.test/v\n";
         let master = prepare(live, BASE).unwrap();
-        assert!(master.playlist.contains("CODECS=\"avc1.4D401E,mp4a.40.2\""), "{}", master.playlist);
-        assert!(!master.playlist.contains("AUDIO="));
+        let text = master.playlist_with_every_sound();
+        assert!(text.contains("CODECS=\"avc1.4D401E,mp4a.40.2\""), "{text}");
+        assert!(master.sounds.is_empty() && !text.contains("AUDIO="));
+    }
+
+    /// Daftar dengan suara dari `tracks`: bahasa, nama dan jenis menurut
+    /// YouTube, lalu angka jenisnya. Bentuknya seperti yang datang dari
+    /// YouTube: tidak ada yang bertanda bawaan, dan yang asli di belakang.
+    fn dubbed(tracks: &[(&str, &str, u32)]) -> Vec<Sound> {
+        let mut list = String::from("#EXTM3U\n");
+        for (language, title, number) in tracks {
+            list.push_str(&format!(
+                "#EXT-X-MEDIA:URI=\"https://m.contoh.test/{language}.{number}\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"{language}\",NAME=\"{title}\",YT-EXT-AUDIO-CONTENT-ID=\"{language}.{number}\",YT-EXT-ABSOLUTE-LOUDNESS=-14.0,DEFAULT=NO,AUTOSELECT=YES\n"
+            ));
+        }
+        list.push_str("#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1.4D401E,mp4a.40.2\",RESOLUTION=640x360,AUDIO=\"234\"\nhttps://a.test/v\n");
+        prepare(&list, BASE).unwrap().sounds
+    }
+
+    const DUBS: [(&str, &str, u32); 6] = [
+        ("ar", "العربية - dubbed", 3),
+        ("es", "Español - dubbed", 3),
+        ("es-US", "es-US - dubbed-auto", 10),
+        ("id", "Indonesia - dubbed-auto", 10),
+        ("xx", "Klingon - dubbed", 3),
+        ("en-US", "American English - original", 4),
+    ];
+
+    #[test]
+    fn the_original_sound_comes_first() {
+        let sounds = dubbed(&DUBS);
+        let seen: Vec<(&str, SoundKind)> = sounds.iter().map(|sound| (sound.name.as_str(), sound.kind)).collect();
+        use SoundKind::{AutoDub, Dub, Original};
+        assert_eq!(
+            seen,
+            [
+                ("Inggris", Original),
+                ("Arab", Dub),
+                ("Indonesia", AutoDub),
+                ("Klingon", Dub),
+                ("Spanyol", Dub),
+                ("Spanyol (AS)", AutoDub),
+            ]
+        );
+        assert_eq!((sounds[2].id.as_str(), sounds[2].loudness), ("id.10", Some(-14.0)));
+
+        // Tanpa keterangan jenis, yang bertanda bawaan dianggap asli.
+        let sounds = prepare(MASTER, BASE).unwrap().sounds;
+        assert_eq!((sounds[0].name.as_str(), sounds[1].name.as_str()), ("Indonesia", "Inggris"));
+        assert_eq!(sounds[0].kind, Original);
+    }
+
+    #[test]
+    fn a_dub_plays_only_when_asked_for() {
+        let sounds = dubbed(&DUBS);
+        let pick = |wanted: Option<&str>| sounds[choose_sound(&sounds, wanted)].id.as_str();
+        assert_eq!(pick(None), "en-US.4");
+        assert_eq!(pick(Some("id.10")), "id.10");
+        assert_eq!(pick(Some("id.3")), "id.10", "bahasanya sama, jenis dubnya lain");
+        assert_eq!(pick(Some("es-US.10")), "es-US.10");
+        assert_eq!(pick(Some("es-MX.3")), "es.3", "wilayah yang tidak ada diganti yang mana saja");
+        assert_eq!(pick(Some("ja.3")), "en-US.4", "tanpa dub bahasa itu dipakai yang asli");
+        assert_eq!(pick(Some("en-GB.3")), "en-US.4", "yang asli sudah berbahasa itu");
+        assert_eq!(choose_sound(&[], Some("id")), 0);
+    }
+
+    #[test]
+    fn playlists_name_the_chosen_sound() {
+        let list = MASTER.replace("DEFAULT=YES", "DEFAULT=NO");
+        let master = prepare(&list, BASE).unwrap();
+        assert_eq!(master.sounds[0].name, "Inggris", "tanpa tanda apa pun dipakai yang pertama");
+        let second = master.playlist(1);
+        assert!(second.contains("/234/id/") && !second.contains("/234/en/"), "{second}");
+        assert!(master.playlist(9).contains("/234/en/"), "nomor yang tidak ada kembali ke yang asli");
+
+        let all = master.playlist_with_every_sound();
+        assert!(
+            all.contains("NAME=\"0\",LANGUAGE=\"en\",DEFAULT=YES")
+                && all.contains("NAME=\"1\",LANGUAGE=\"id\",DEFAULT=NO")
+        );
+        assert_eq!(all.matches("#EXT-X-STREAM-INF").count(), 3);
     }
 
     #[test]

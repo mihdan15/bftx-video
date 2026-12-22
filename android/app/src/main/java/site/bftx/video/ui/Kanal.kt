@@ -34,7 +34,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import site.bftx.video.data.ChannelPage
+import site.bftx.video.data.From
 import site.bftx.video.data.Item
+import site.bftx.video.data.Onward
 import site.bftx.video.data.Video
 import site.bftx.video.data.videos
 
@@ -119,7 +121,7 @@ private fun LazyListScope.content(vm: AppVm, id: String, view: ChannelView, page
             LazyRow(contentPadding = PaddingValues(horizontal = TEPI, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(content.sorts) { sort ->
                     val on = content.sort == sort.name || (content.sort == null && sort == content.sorts.first())
-                    TextButton(sort.name, color = if (on) Warna.AksenTeks else Warna.Redup) { vm.sortTab(id, tab, sort) }
+                    TextButton(sort.name, color = if (on) Warna.AksenTeks else Warna.Redup) { if (!on) vm.sortTab(id, tab, sort) }
                 }
             }
         }
@@ -131,7 +133,7 @@ private fun LazyListScope.content(vm: AppVm, id: String, view: ChannelView, page
             val items = list.value.items
             if (items.isEmpty()) item(key = "kosong") { Note("Belum ada isinya.") }
             if (items.videos.isNotEmpty() && items.videos.all { it.short }) {
-                shorts(vm, items.videos, kolom, tab.key)
+                shorts(vm, items.videos, list.value.more, kolom, tab.key)
             } else if (kolom.kartu == 1) {
                 rows(vm, items, kolom, tab.key)
             } else {
@@ -142,13 +144,16 @@ private fun LazyListScope.content(vm: AppVm, id: String, view: ChannelView, page
     }
 }
 
-/** Kisi Shorts bergambar tegak. */
-private fun LazyListScope.shorts(vm: AppVm, videos: List<Video>, kolom: Kolom, key: String) {
+/** Kisi Shorts bergambar tegak. Yang dibuka bisa digeser ke Shorts lain di kanal ini. [more] lanjutan daftarnya. */
+private fun LazyListScope.shorts(vm: AppVm, videos: List<Video>, more: String?, kolom: Kolom, key: String) {
     val columns = (kolom.lebar / 130.dp).toInt().coerceIn(2, 8)
-    items(videos.distinctBy { it.id }.chunked(columns), key = { "$key-${it.first().id}" }, contentType = { "shorts" }) { row ->
+    val all = videos.distinctBy { it.id }
+    items(all.chunked(columns), key = { "$key-${it.first().id}" }, contentType = { "shorts" }) { row ->
         Row(Modifier.padding(horizontal = TEPI, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val width = (kolom.lebar - TEPI * 2 - 12.dp * (columns - 1)) / columns
-            for (video in row) ShortCard(vm, video, width)
+            for (video in row) {
+                ShortCard(vm, video, width) { vm.shorts(all, all.indexOf(video), more?.let { Onward(From.CHANNEL, it) }) }
+            }
         }
     }
 }

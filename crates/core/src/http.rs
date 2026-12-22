@@ -2,17 +2,23 @@
 
 use std::io::Read;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ureq::Agent;
 use ureq::config::IpFamily;
+use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::{Agent, Body};
 
 use crate::error::{Error, Result};
 
 /// User-Agent peramban desktop, dipakai untuk www.youtube.com.
 pub const UA_WEB: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+
+/// Paling lama menunggu server mulai menjawab untuk satu potongan video.
+/// Biasanya jauh di bawah satu detik, jadi yang lebih lama dari ini lebih baik
+/// diminta lagi.
+const PIECE_WAIT: Duration = Duration::from_secs(6);
 
 /// Membuat klien HTTP. Klien ini murah untuk disalin dan aman dipakai dari
 /// beberapa utas sekaligus; koneksi yang sudah terbuka dipakai ulang.
@@ -66,7 +72,26 @@ fn ip_family() -> IpFamily {
 /// Mengambil isi `url` dengan User-Agent `user_agent`, paling besar `limit`
 /// byte. Status selain 200 menjadi galat.
 pub fn fetch(agent: &Agent, url: &str, user_agent: &str, limit: u64, what: &'static str) -> Result<Vec<u8>> {
-    let mut response = agent.get(url).header("User-Agent", user_agent).call()?;
+    content(agent.get(url).header("User-Agent", user_agent).call()?, limit, what)
+}
+
+/// Seperti [`fetch`], untuk potongan video, dengan lama isinya mengalir dalam
+/// detik. Server yang diam lebih lama dari [`PIECE_WAIT`] tidak ditunggu.
+pub fn fetch_piece(
+    agent: &Agent,
+    url: &str,
+    user_agent: &str,
+    limit: u64,
+    what: &'static str,
+) -> Result<(Vec<u8>, f64)> {
+    let request = agent.get(url).config().timeout_recv_response(Some(PIECE_WAIT)).build();
+    let response = request.header("User-Agent", user_agent).call()?;
+    let clock = Instant::now();
+    let bytes = content(response, limit, what)?;
+    Ok((bytes, clock.elapsed().as_secs_f64()))
+}
+
+fn content(mut response: Response<Body>, limit: u64, what: &'static str) -> Result<Vec<u8>> {
     let code = response.status().as_u16();
     if code != 200 {
         return Err(Error::Status { code, what });

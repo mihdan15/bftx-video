@@ -60,12 +60,23 @@ pub fn parse_details(answer: &Value) -> Option<Details> {
         related: videos(related.items),
         more_related: related.more,
         comments,
+        comment_count: comment_count(answer),
         chapters: chapters(answer),
         for_kids: results
             .iter()
             .flat_map(|entry| find_all(entry, "teaserType"))
             .any(|kind| kind.as_str() == Some(KIDS_PROMO)),
     })
+}
+
+/// Jumlah komentar, yang tertulis di kepala panelnya.
+fn comment_count(answer: &Value) -> Option<String> {
+    let panels = answer.get("engagementPanels")?.as_array()?;
+    let panel = panels.iter().filter_map(|panel| panel.get("engagementPanelSectionListRenderer")).find(|panel| {
+        panel.get("panelIdentifier").and_then(Value::as_str) == Some("engagement-panel-comments-section")
+    })?;
+    text_at(panel, "/header/engagementPanelTitleHeaderRenderer/contextualInfo")
+        .filter(|count| count.bytes().any(|byte| byte.is_ascii_digit()))
 }
 
 /// Tanggal unggah. Untuk siaran langsung YouTube menulis "Streaming dimulai 45
@@ -305,6 +316,13 @@ mod tests {
                 { "chapterRenderer": { "title": { "simpleText": "Awal" }, "timeRangeStartMillis": 0 } },
                 { "chapterRenderer": { "title": { "simpleText": "Awal lagi" }, "timeRangeStartMillis": 0 } },
             ] },
+            "engagementPanels": [
+                { "adsEngagementPanelRenderer": {} },
+                { "engagementPanelSectionListRenderer": {
+                    "panelIdentifier": "engagement-panel-comments-section",
+                    "header": { "engagementPanelTitleHeaderRenderer": { "contextualInfo": { "runs": [{ "text": "1,2\u{a0}rb" }] } } },
+                } },
+            ],
         });
         let mut answer = answer;
         let details = parse_details(&answer).unwrap();
@@ -314,6 +332,7 @@ mod tests {
         assert_eq!(parse_details(&answer).as_ref(), Some(&details), "tanpa akun, suka dan langganannya tidak dikenal");
         assert_eq!((details.title.as_str(), details.channel.id.as_str()), ("Judul", "UCabc"));
         assert_eq!((details.likes.as_deref(), details.comments.as_deref()), (Some("111 rb"), Some("KOMENTAR")));
+        assert_eq!(details.comment_count.as_deref(), Some("1,2 rb"));
         assert_eq!(details.description, "Baris satu\nBaris dua");
         assert_eq!((details.related.len(), details.more_related.as_deref()), (1, Some("LAGI")));
         assert_eq!(details.related[0].facts(), "3 bulan lalu");

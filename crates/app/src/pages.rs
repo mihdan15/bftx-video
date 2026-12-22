@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use bftx_video_core::language;
 use bftx_video_core::model::{
-    Channel, ChannelPage, ChannelTab, Feed, Filter, Item, LATER, LIKED, Playlist, Shelf, Topic, Video,
+    Channel, ChannelPage, ChannelTab, Feed, Filter, Item, LATER, LIKED, More, Playlist, Shelf, Topic, Video,
 };
 use bftx_video_core::time;
 use eframe::egui::{
@@ -13,12 +14,13 @@ use eframe::egui::{
 };
 
 use crate::account::{self, AccountState, Personal, Section};
+use crate::captions::{self, CaptionLook};
 use crate::gerak;
 use crate::paint::{self, Side};
 use crate::parts::{self, Credit, Cx, INSET, LineLook};
 use crate::view::{Action, ChannelView, Content, Load, Route, Search, TabView, ViewState, topic_icon};
 use crate::widgets::{self, Icon, PillLook};
-use crate::{theme, watch};
+use crate::{shorts, theme, watch};
 
 /// Jarak isi halaman dari tepi kiri dan kanan lembar isi.
 const PAD: f32 = 22.0;
@@ -42,6 +44,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         Route::Settings => settings(ui, cx, content),
         Route::Channel(id) => channel(ui, cx, id, content.channel),
         Route::Playlist(id) => playlist(ui, cx, id, content),
+        Route::Shorts(number) => shorts::page(ui, *number, state, cx, content),
         Route::Watch(_) => watch::page(ui, state, cx, content),
     }
 }
@@ -903,7 +906,11 @@ fn channel_tab(ui: &mut Ui, cx: &mut Cx<'_>, tab: ChannelTab, view: Option<&TabV
         return parts::notice(ui, "Belum ada isinya.", None, false);
     }
     match tab {
-        ChannelTab::Shorts => parts::shorts_grid(ui, cx, feed.feed.videos()),
+        ChannelTab::Shorts => {
+            let videos: Vec<&Video> = feed.feed.videos().collect();
+            let more = feed.feed.more.clone().map(|token| (More::Channel, token));
+            parts::shorts_grid(ui, cx, &videos, more);
+        }
         ChannelTab::Playlists => parts::playlist_grid(ui, cx, playlists_of(&feed.feed)),
         _ => parts::grid(ui, cx, feed.feed.videos(), Credit::None),
     }
@@ -1302,6 +1309,9 @@ fn missing(ui: &mut Ui, cx: &mut Cx<'_>, personal: &Personal, section: Section, 
 /// Kualitas yang bisa dikunci di Pengaturan. Kosong berarti otomatis.
 const QUALITIES: [Option<u32>; 6] = [None, Some(1080), Some(720), Some(480), Some(360), Some(240)];
 
+/// Bahasa audio yang selalu ditawarkan di Pengaturan, selain suara asli.
+const SOUNDS: [&str; 2] = ["id", "en"];
+
 const KEYS: [(&str, &str); 14] = [
     ("Spasi atau K", "Putar dan jeda"),
     ("J dan L", "Mundur dan maju 10 detik"),
@@ -1338,14 +1348,19 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
                     ui.add_space(SHELF_GAP);
                     group_title(ui, "Memutar video");
                     quality_row(ui, cx, settings.quality);
+                    sound_row(ui, cx, settings.sound.as_deref());
                     let about = "Setelah video selesai, video berikutnya di antrean atau video terkait diputar.";
                     if widgets::switch_row(ui, "Lanjut ke video berikutnya", about, settings.autoplay).clicked() {
                         cx.actions.push(Action::SetAutoplay(!settings.autoplay));
                     }
+
+                    ui.add_space(SHELF_GAP);
+                    group_title(ui, "Subtitle");
                     let about = "Dipakai kalau videonya punya subtitle. Bahasanya bisa dipilih saat menonton.";
                     if widgets::switch_row(ui, "Tampilkan subtitle", about, settings.captions).clicked() {
                         cx.actions.push(Action::ToggleCaptions);
                     }
+                    look_card(ui, cx, settings.caption_look);
 
                     ui.add_space(SHELF_GAP);
                     group_title(ui, "Riwayat");
@@ -1388,52 +1403,103 @@ fn group_title(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
 }
 
-fn quality_row(ui: &mut Ui, cx: &mut Cx<'_>, chosen: Option<u32>) {
-    Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(14).inner_margin(Margin::symmetric(20, 16)).show(
-        ui,
-        |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new("Kualitas video").font(theme::semibold(15.0)).color(theme::WHITE));
-            let about =
-                "Otomatis menyesuaikan dengan kecepatan internet dan besar gambarnya di layar. Paling tinggi 1080p.";
-            ui.label(RichText::new(about).font(theme::regular(13.0)).color(theme::MUTED));
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for quality in QUALITIES {
-                    let label = quality.map_or_else(|| "Otomatis".to_owned(), |quality| format!("{quality}p"));
-                    if widgets::chip(ui, &label, quality == chosen).clicked() && quality != chosen {
-                        cx.actions.push(Action::SetQuality(quality));
-                    }
+/// Kotak tempat sebuah pengaturan yang isinya lebih dari satu baris.
+fn card() -> Frame {
+    Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(14).inner_margin(Margin::symmetric(20, 16))
+}
+
+/// Judul, keterangan, dan deretan pilihannya. Mengembalikan pilihan yang baru.
+fn chips_row<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    title: &str,
+    about: &str,
+    options: &[(String, T)],
+    chosen: &T,
+) -> Option<T> {
+    let mut picked = None;
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new(title).font(theme::semibold(15.0)).color(theme::WHITE));
+        ui.label(RichText::new(about).font(theme::regular(13.0)).color(theme::MUTED));
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (label, value) in options {
+                if widgets::chip(ui, label, value == chosen).clicked() && value != chosen {
+                    picked = Some(value.clone());
                 }
-            });
-        },
-    );
+            }
+        });
+    });
+    picked
+}
+
+fn quality_row(ui: &mut Ui, cx: &mut Cx<'_>, chosen: Option<u32>) {
+    let about = "Otomatis menyesuaikan dengan kecepatan internet dan besar gambarnya di layar. Paling tinggi 1080p.";
+    let name = |quality: u32| format!("{quality}p");
+    let options = QUALITIES.map(|quality| (quality.map_or_else(|| "Otomatis".to_owned(), name), quality));
+    if let Some(quality) = chips_row(ui, "Kualitas video", about, &options, &chosen) {
+        cx.actions.push(Action::SetQuality(quality));
+    }
+}
+
+/// Bahasa suara. `chosen` seperti di [`Settings::sound`], jadi bisa juga
+/// bahasa lain yang pernah dipilih saat menonton.
+///
+/// [`Settings::sound`]: crate::store::Settings::sound
+fn sound_row(ui: &mut Ui, cx: &mut Cx<'_>, chosen: Option<&str>) {
+    let about = "Dub dalam bahasa ini diputar kalau videonya punya. Video lain tetap memakai suara asli.";
+    let chosen = chosen.map(|chosen| language::base(chosen.split('.').next().unwrap_or_default()));
+    let mut options = vec![("Asli".to_owned(), None)];
+    let own = chosen.as_deref().filter(|code| !SOUNDS.contains(code));
+    for code in SOUNDS.into_iter().chain(own) {
+        options.push((language::name(code).unwrap_or(code).to_owned(), Some(code.to_owned())));
+    }
+    if let Some(sound) = chips_row(ui, "Bahasa audio", about, &options, &chosen) {
+        cx.actions.push(Action::SetSound(sound));
+    }
+}
+
+/// Contoh subtitle dan pilihan tampilannya.
+fn look_card(ui: &mut Ui, cx: &mut Cx<'_>, look: CaptionLook) {
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 12.0;
+        ui.label(RichText::new("Tampilan subtitle").font(theme::semibold(15.0)).color(theme::WHITE));
+        captions::preview(ui, look);
+        ui.add_space(2.0);
+        if let Some(look) = captions::options(ui, look, 40.0, true) {
+            cx.actions.push(Action::SetCaptionLook(look));
+        }
+        if look != CaptionLook::default() {
+            let label = "Kembalikan seperti semula";
+            if widgets::small_pill(ui, Some(Icon::Replay), label, label, PillLook::Quiet).clicked() {
+                cx.actions.push(Action::SetCaptionLook(CaptionLook::default()));
+            }
+        }
+    });
 }
 
 fn folder_row(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
     let Some(folder) = content.data_folder else { return };
-    Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(14).inner_margin(Margin::symmetric(20, 16)).show(
-        ui,
-        |ui| {
-            ui.horizontal(|ui| {
-                let room = (ui.available_width() - 150.0).max(120.0);
-                ui.allocate_ui_with_layout(vec2(room, 42.0), Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label(RichText::new("Folder data").font(theme::semibold(15.0)).color(theme::WHITE));
-                    let path = folder.display().to_string();
-                    ui.add(parts::plain_label(RichText::new(&path).font(theme::regular(13.0)).color(theme::MUTED)))
-                        .on_hover_text(path);
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::small_pill(ui, None, "Buka folder", "Buka folder", PillLook::Quiet).clicked() {
-                        cx.actions.push(Action::OpenDataFolder);
-                    }
-                });
+    card().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let room = (ui.available_width() - 150.0).max(120.0);
+            ui.allocate_ui_with_layout(vec2(room, 42.0), Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(RichText::new("Folder data").font(theme::semibold(15.0)).color(theme::WHITE));
+                let path = folder.display().to_string();
+                ui.add(parts::plain_label(RichText::new(&path).font(theme::regular(13.0)).color(theme::MUTED)))
+                    .on_hover_text(path);
             });
-        },
-    );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::small_pill(ui, None, "Buka folder", "Buka folder", PillLook::Quiet).clicked() {
+                    cx.actions.push(Action::OpenDataFolder);
+                }
+            });
+        });
+    });
 }
 
 fn keys_table(ui: &mut Ui) {

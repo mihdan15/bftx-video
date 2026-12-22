@@ -85,6 +85,8 @@ fn dispatch(method: &str, args: &str) -> Answer {
             let (from, token) = (more(&text(&args, "from")?)?, text(&args, "token")?);
             youtube.more(from, &token).map(|feed| dto::feed(&feed)).map_err(error)
         }
+        "shorts" => youtube.shorts().map(|feed| dto::feed(&feed)).map_err(error),
+        "shorts_after" => youtube.shorts_after(&text(&args, "id")?).map(|feed| dto::feed(&feed)).map_err(error),
         "channel" => youtube.channel(&text(&args, "id")?).map(|page| dto::channel_page(&page)).map_err(error),
         "channel_tab" => {
             let (id, params) = (text(&args, "id")?, text(&args, "params")?);
@@ -190,6 +192,7 @@ fn more(name: &str) -> Result<More, Value> {
         "search" => More::Search,
         "related" => More::Related,
         "playlist" => More::Playlist,
+        "shorts" => More::Shorts,
         "account" => More::Account,
         other => return Err(failure("args", format!("asal lanjutan tidak dikenal: {other}"))),
     })
@@ -244,7 +247,7 @@ pub extern "system" fn Java_site_bftx_video_Native_call<'local>(
 
 #[cfg(test)]
 mod tests {
-    use bftx_video_core::hls::Master;
+    use bftx_video_core::hls;
     use bftx_video_core::youtube::{Stream, parse_player};
 
     use super::*;
@@ -268,6 +271,7 @@ mod tests {
             ("more", r#"{"from": "mana", "token": "x"}"#),
             ("latest", r#"{"channels": "UCa"}"#),
             ("open", r#"{"id": "bukan id"}"#),
+            ("shorts_after", r#"{"id": "bukan id"}"#),
             ("captions", r#"{"id": "aaaaaaaaaaa", "track": 0}"#),
             ("tile", r#"{"id": "aaaaaaaaaaa", "at": 1}"#),
             ("mark", r#"{"kind": "liked", "id": "aaaaaaaaaaa"}"#),
@@ -282,8 +286,9 @@ mod tests {
         let link = |text: &str| answer("link", &json!({ "text": text }).to_string())["ok"].clone();
         assert_eq!(
             link("https://youtu.be/aqz-KE-bpKQ?t=90"),
-            json!({ "kind": "video", "id": "aqz-KE-bpKQ", "start": 90 })
+            json!({ "kind": "video", "id": "aqz-KE-bpKQ", "start": 90, "short": false })
         );
+        assert_eq!(link("https://www.youtube.com/shorts/aqz-KE-bpKQ")["short"], true);
         assert_eq!(link("https://www.youtube.com/@BlenderOfficial")["kind"], "handle");
         assert!(link("lagu 90-an").is_null());
     }
@@ -300,11 +305,29 @@ mod tests {
                 { "baseUrl": "https://www.contoh.test/teks?ip=1", "name": { "simpleText": "Indonesia" }, "languageCode": "id" }] } },
         });
         let stream: Stream = parse_player(&player, "aqz-KE-bpKQ", "ua").unwrap();
-        let master =
-            Master { playlist: "#EXTM3U\n".to_owned(), variants: Vec::new(), subtitles: Vec::new(), loudness: None };
+        let list = r#"#EXTM3U
+#EXT-X-MEDIA:URI="https://m.contoh.test/en.m3u8",TYPE=AUDIO,GROUP-ID="234",LANGUAGE="en",NAME="English - dubbed-auto",YT-EXT-AUDIO-CONTENT-ID="en.10"
+#EXT-X-MEDIA:URI="https://m.contoh.test/id.m3u8",TYPE=AUDIO,GROUP-ID="234",LANGUAGE="id",NAME="Indonesia - original",YT-EXT-AUDIO-CONTENT-ID="id.4",YT-EXT-ABSOLUTE-LOUDNESS=-16.500
+#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.4D401E,mp4a.40.2",RESOLUTION=640x360,AUDIO="234"
+https://m.contoh.test/360.m3u8
+"#;
+        let master = hls::prepare(list, "https://manifest.contoh.test/index.m3u8").unwrap();
         let playable = Arc::new(Playable { stream, master });
-        let shown = dto::playable(&playable).to_string();
-        assert!(!shown.contains("teks?ip") && !shown.contains("manifest.contoh"), "{shown}");
+        let mut shown = dto::playable(&playable);
+        assert_eq!(
+            shown["sounds"],
+            json!([
+                { "id": "id.4", "name": "Indonesia", "language": "id", "kind": "original", "loudness": -16.5 },
+                { "id": "en.10", "name": "Inggris", "language": "en", "kind": "auto", "loudness": null },
+            ])
+        );
+        let given = shown["master"].take();
+        assert_eq!(
+            given.as_str().map(|given| given.matches("TYPE=AUDIO").count()),
+            Some(2),
+            "semua suara untuk pemutar"
+        );
+        assert!(!shown.to_string().contains("contoh.test"), "{shown}");
         remember(playable);
 
         let tile = answer("tile", r#"{"id": "aqz-KE-bpKQ", "at": 13.0, "length": 635.0}"#)["ok"].clone();

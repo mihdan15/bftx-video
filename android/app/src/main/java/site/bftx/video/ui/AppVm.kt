@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import site.bftx.video.VideoApp
+import site.bftx.video.data.ChannelFeed
 import site.bftx.video.data.ChannelPage
 import site.bftx.video.data.ChannelTab
 import site.bftx.video.data.Feed
@@ -26,6 +27,7 @@ import site.bftx.video.data.Library
 import site.bftx.video.data.Link
 import site.bftx.video.data.Lists
 import site.bftx.video.data.Mark
+import site.bftx.video.data.Onward
 import site.bftx.video.data.Playlist
 import site.bftx.video.data.PlaylistPage
 import site.bftx.video.data.Repo
@@ -400,27 +402,30 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun openTab(id: String, tab: ChannelTab) {
         editChannel(id) { it.copy(tab = tab.key) }
         val old = channels[id]?.tabs?.get(tab.key)
-        if (tab.key != ChannelView.HOME && (old == null || old.list is Load.Failed)) loadTab(id, tab.key, tab.params, null)
+        if (tab.key == ChannelView.HOME || (old != null && old.list !is Load.Failed)) return
+        loadTab(id, tab, old?.sorts?.firstOrNull { it.name == old.sort })
     }
 
-    fun sortTab(id: String, tab: ChannelTab, sort: Sort) = loadTab(id, tab.key, sort.key, sort.name)
+    fun sortTab(id: String, tab: ChannelTab, sort: Sort) = loadTab(id, tab, sort)
 
-    private fun loadTab(id: String, key: String, params: String, sort: String?) {
+    private fun loadTab(id: String, tab: ChannelTab, sort: Sort?) {
+        val key = tab.key
         editChannel(id) { view ->
-            view.copy(tabs = view.tabs + (key to TabView(sorts = view.tabs[key]?.sorts.orEmpty(), sort = sort)))
+            view.copy(tabs = view.tabs + (key to TabView(sorts = view.tabs[key]?.sorts.orEmpty(), sort = sort?.name)))
         }
         viewModelScope.launch {
-            val answer = Load.of { Repo.channelTab(id, params) }
+            // Kunci urutan sudah menunjuk kanal dan tabnya. Jawabannya daftarnya saja, tanpa pilihan urutan.
+            val answer = Load.of { if (sort == null) Repo.channelTab(id, tab.params) else ChannelFeed(Repo.more(From.CHANNEL, sort.token)) }
             editChannel(id) { view ->
                 val old = view.tabs[key]
-                if (old == null || old.sort != sort) return@editChannel view
+                if (old == null || old.sort != sort?.name) return@editChannel view
                 val list = when (answer) {
                     is Load.Ready -> Load.Ready(Stretch.of(answer.value.feed))
                     is Load.Failed -> answer
                     Load.Loading -> Load.Loading
                 }
                 val sorts = answer.value?.sorts?.ifEmpty { null } ?: old.sorts
-                view.copy(tabs = view.tabs + (key to TabView(list, sorts, sort)))
+                view.copy(tabs = view.tabs + (key to TabView(list, sorts, sort?.name)))
             }
         }
     }
@@ -563,7 +568,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     // Pemutaran.
 
-    fun open(video: Video, from: Int? = null) = watch.open(video, from)
+    /** Memutar [video]. Shorts dibuka di halamannya sendiri, dan disambung Shorts lain. */
+    fun open(video: Video, from: Int? = null) = if (video.short) shorts(listOf(video), 0) else watch.open(video, from)
+
+    /** Menonton [videos], semuanya Shorts, mulai dari yang ke-[index]. [rest] lanjutan daftarnya. */
+    fun shorts(videos: List<Video>, index: Int, rest: Onward? = null) {
+        if (index in videos.indices) watch.shorts(videos, index, rest)
+    }
 
     /** Memutar [videos] berurutan mulai dari yang ke-[index]. */
     fun play(videos: List<Video>, index: Int, title: String) {
@@ -614,7 +625,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     private fun follow(link: Link) {
         when (link) {
-            is Link.ToVideo -> open(known(link.id), link.start)
+            is Link.ToVideo -> open(known(link.id).let { if (link.short) it.copy(short = true) else it }, link.start)
             is Link.ToPlaylist -> go(Screen.OfPlaylist(link.id))
             is Link.ToChannel -> go(Screen.OfChannel(link.id))
             is Link.ToHandle -> viewModelScope.launch {

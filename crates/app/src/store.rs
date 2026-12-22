@@ -19,6 +19,7 @@ use bftx_video_core::model::{Account, Channel, Playlist, Video};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::captions::CaptionLook;
 use crate::vault;
 
 /// Nama folder data di `%APPDATA%`.
@@ -61,6 +62,10 @@ pub struct Settings {
     pub captions: bool,
     /// Bahasa subtitle yang terakhir dipilih, misalnya `id`.
     pub caption_language: Option<String>,
+    pub caption_look: CaptionLook,
+    /// Suara yang terakhir dipilih, berupa tandanya di YouTube (`id.10`) atau
+    /// kode bahasa saja. Kosong berarti suara asli tiap video.
+    pub sound: Option<String>,
     /// Kecepatan putar, 1 berarti biasa.
     pub rate: f64,
     /// Video selebar jendela di halaman tonton.
@@ -89,6 +94,8 @@ impl Default for Settings {
             autoplay: true,
             captions: false,
             caption_language: None,
+            caption_look: CaptionLook::default(),
+            sound: None,
             rate: 1.0,
             wide: false,
             mini: [1.0, 1.0],

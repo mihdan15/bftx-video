@@ -1,17 +1,19 @@
 //! Memeriksa pemutar tanpa jendela dan tanpa suara:
-//! `cargo run -p bftx-video-app --example putar -- <id video> [--lama]`.
+//! `cargo run -p bftx-video-app --example putar -- <id video> [--lama]`, atau
+//! `-- --shorts [id]` untuk menonton beberapa Shorts berturut-turut.
 //!
 //! Yang ditulis: berapa lama sampai gambar pertama, berapa gambar per detik
-//! yang sampai, kuat sinyal suaranya, lompat, ganti kualitas, dan RAM. Dengan
-//! `--lama` videonya hanya diputar 50 detik, untuk melihat RAM dan kualitas
-//! otomatis. Suaranya selalu dibisukan.
+//! yang sampai, kuat sinyal suaranya, lompat, ganti kualitas, ganti suara untuk
+//! video yang punya dub, dan RAM. Dengan `--lama` videonya hanya diputar 50
+//! detik, untuk melihat RAM dan kualitas otomatis. Suaranya selalu dibisukan.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use bftx_video_app::player::{Pace, Player, Source, State};
+use bftx_video_app::player::{Pace, Player, Source, Stash, State};
+use bftx_video_core::model::{More, Video};
 use bftx_video_core::{Engine, Playable};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
@@ -30,10 +32,14 @@ fn main() {
 
 fn check() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let id = args.iter().find(|arg| !arg.starts_with("--")).map_or("aqz-KE-bpKQ", String::as_str);
+    let id = args.iter().find(|arg| !arg.starts_with("--"));
     let long = args.iter().any(|arg| arg == "--lama");
 
     let engine = Arc::new(Engine::new());
+    if args.iter().any(|arg| arg == "--shorts") {
+        return shorts(&engine, id);
+    }
+    let id = id.map_or("aqz-KE-bpKQ", String::as_str);
     let started = Instant::now();
     let playable: Playable = engine.playable(id).map_err(|err| err.to_string())?;
     println!(
@@ -47,7 +53,7 @@ fn check() -> Result<(), String> {
     let mut player = Player::new(None, Arc::new(Pace::new(0)), move || {
         counter.fetch_add(1, Ordering::Relaxed);
     })?;
-    let source = Source::build(&engine, &playable, player.pace())?;
+    let source = Source::build(&engine, &playable, 0, player.pace(), None)?;
     let names: Vec<String> = source.variants.iter().map(|v| format!("{}p{:.0}", v.quality, v.fps)).collect();
     println!("Diterima   : {} ms, kualitas {}, live {}", started.elapsed().as_millis(), names.join(" "), source.live);
 
@@ -97,7 +103,7 @@ fn check() -> Result<(), String> {
     for (quality, height) in [(1080, 1080), (360, 360)] {
         player.set_quality(Some(quality));
         let clock = Instant::now();
-        let source = Source::build(&engine, &playable, player.pace())?;
+        let source = Source::build(&engine, &playable, 0, player.pace(), None)?;
         let at = player.snapshot().position;
         let built = clock.elapsed().as_millis();
         player.replace(source);
@@ -108,6 +114,24 @@ fn check() -> Result<(), String> {
         println!(
             "Kualitas   : {quality}p, sumber baru {built} ms, terlihat {took} ms kemudian di {:.1} dtk (tadi {at:.1})",
             player.snapshot().position
+        );
+    }
+
+    // Suara lain disambung di detik yang sama. Cukup empat yang pertama.
+    for (index, sound) in playable.master.sounds.iter().enumerate().take(4) {
+        let clock = Instant::now();
+        let source = Source::build(&engine, &playable, index, player.pace(), None)?;
+        let (at, before) = (player.snapshot().position, frames(&player));
+        let built = clock.elapsed().as_millis();
+        player.replace(source);
+        let took = wait(&player, 15, |player| near(player, at) && frames(player) > before + 10)?;
+        let now = player.snapshot().position;
+        let (_, peak, sounding) = loudness(Duration::from_secs(3)).map_err(|err| err.message())?;
+        println!(
+            "Suara      : {} ({:?}), sumber baru {built} ms, jalan lagi {took} ms kemudian di {now:.1} dtk (tadi {at:.1}), sinyal {:.0}% terdengar di {sounding:.0}% waktu",
+            sound.name,
+            sound.kind,
+            peak * 100.0
         );
     }
 
@@ -125,6 +149,98 @@ fn check() -> Result<(), String> {
     player.unload();
     sleep(Duration::from_millis(300));
     println!("Dilepas    : {:?}, {} MB", player.snapshot().state, memory());
+    Ok(())
+}
+
+/// Menonton beberapa Shorts berturut-turut seperti di halamannya, dengan dua
+/// pemutar yang bergantian: yang berikutnya sudah dipasang selagi yang sekarang
+/// diputar. Yang dipilih yang paling pendek dari deretannya, dan yang terakhir
+/// dibiarkan berulang.
+fn shorts(engine: &Arc<Engine>, first: Option<&String>) -> Result<(), String> {
+    let pace = Arc::new(Pace::new(0));
+    pace.set_height(1000);
+    let stash = Arc::new(Stash::default());
+    let open = || -> Result<Player, String> {
+        let player = Player::new(None, Arc::clone(&pace), || {})?;
+        player.set_volume(0.0, true);
+        player.set_repeat(true);
+        Ok(player)
+    };
+    let (mut player, mut behind) = (open()?, open()?);
+    let clock = Instant::now();
+    let feed = match first {
+        Some(id) => engine.youtube.shorts_after(id),
+        None => engine
+            .youtube
+            .shorts()
+            .and_then(|feed| engine.youtube.more(More::Shorts, feed.more.as_deref().unwrap_or_default())),
+    };
+    let videos: Vec<Video> = feed.map_err(|err| err.to_string())?.videos().take(8).cloned().collect();
+    println!("Deretan    : {} Shorts dalam {} ms", videos.len(), clock.elapsed().as_millis());
+    let mut found: Vec<(u128, Playable)> = std::thread::scope(|scope| {
+        let ask = |video: &Video| {
+            let (engine, id) = (Arc::clone(engine), video.id.clone());
+            scope.spawn(move || {
+                let clock = Instant::now();
+                let playable = engine.playable(&id).ok()?;
+                Some((clock.elapsed().as_millis(), playable))
+            })
+        };
+        let asked: Vec<_> = videos.iter().map(ask).collect();
+        asked.into_iter().filter_map(|thread| thread.join().ok()?).collect()
+    });
+    found.sort_by_key(|(_, playable)| std::cmp::Reverse(playable.stream.seconds));
+    let skipped = found.len().saturating_sub(6);
+    for (asked, playable) in found.iter().skip(skipped) {
+        let clock = Instant::now();
+        let source = Source::build(engine, playable, 0, &pace, Some(&stash))?;
+        let built = clock.elapsed().as_millis();
+        behind.hold(source);
+        let ready = wait(&behind, 15, |player| player.surfaces().latest().is_some())?;
+        sleep(Duration::from_millis(1500));
+        let before = frames(&behind);
+        player.pause();
+        behind.play();
+        let took = wait(&behind, 15, |player| player.snapshot().state == State::Playing && frames(player) > before)?;
+        player.unload();
+        std::mem::swap(&mut player, &mut behind);
+        let (pieces, bytes) = stash.size();
+        println!(
+            "{:<11}: alamat {asked} ms, sumber {built} ms, siap {ready} ms sesudah dipasang, jalan {took} ms sesudah digeser, {} dtk, {:?}, simpanan {pieces} potong {} MB, RAM {} MB",
+            playable.stream.video_id,
+            playable.stream.seconds.unwrap_or(0),
+            player.surfaces().latest().map(|latest| latest.size).unwrap_or_default(),
+            bytes / 1024 / 1024,
+            memory(),
+        );
+    }
+    let clock = Instant::now();
+    let (mut last, mut round, mut longest) = (0.0, 0, Duration::ZERO);
+    let (mut seen, mut changed) = (frames(&player), Instant::now());
+    while clock.elapsed() < Duration::from_secs(45) && round < 3 {
+        let now = player.snapshot();
+        if frames(&player) != seen {
+            longest = longest.max(changed.elapsed());
+            (seen, changed) = (frames(&player), Instant::now());
+        }
+        if now.position + 1.0 < last {
+            round += 1;
+            let (pieces, bytes) = stash.size();
+            println!(
+                "Putaran {round}  : dari {last:.2} ke {:.2} dtk, {:?}, {} segmen diminta, simpanan {pieces} potong {} MB, diam terlama {} ms, RAM {} MB",
+                now.position,
+                now.state,
+                player.requests(),
+                bytes / 1024 / 1024,
+                longest.as_millis(),
+                memory()
+            );
+            longest = Duration::ZERO;
+        }
+        last = now.position;
+        sleep(Duration::from_millis(4));
+    }
+    report(&player);
     Ok(())
 }
 

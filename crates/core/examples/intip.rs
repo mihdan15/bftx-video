@@ -8,6 +8,7 @@
 //! intip kanal <ID kanal atau @nama>
 //! intip playlist <ID playlist>
 //! intip tonton <ID video>
+//! intip shorts [ID video]
 //! ```
 
 use std::time::Instant;
@@ -27,8 +28,9 @@ fn main() {
         Some("kanal") => channel(&engine, &rest),
         Some("playlist") => playlist(&engine, &rest),
         Some("tonton") => watch(&engine, &rest),
+        Some("shorts") => shorts(&engine, &rest),
         _ => {
-            eprintln!("Pilih salah satu: topik, cari, saran, kanal, playlist, tonton");
+            eprintln!("Pilih salah satu: topik, cari, saran, kanal, playlist, tonton, shorts");
             return;
         }
     };
@@ -126,8 +128,8 @@ fn watch(engine: &Engine, id: &str) -> Result<()> {
     let details = engine.youtube.details(id)?;
     println!("== Keterangan ({:.2} detik)", start.elapsed().as_secs_f32());
     println!(
-        "{} | {:?} | {:?} | {:?} | suka {:?}",
-        details.title, details.views, details.date, details.age, details.likes
+        "{} | {:?} | {:?} | {:?} | suka {:?} | komentar {:?}",
+        details.title, details.views, details.date, details.age, details.likes, details.comment_count
     );
     println!("{:?}", details.channel);
     println!(
@@ -179,6 +181,22 @@ fn watch(engine: &Engine, id: &str) -> Result<()> {
             cues.len(),
             showing(&cues, 60.0).iter().map(|cue| &cue.text).collect::<Vec<_>>()
         );
+    }
+    Ok(())
+}
+
+fn shorts(engine: &Engine, id: &str) -> Result<()> {
+    let start = Instant::now();
+    let mut feed = if id.is_empty() { engine.youtube.shorts()? } else { engine.youtube.shorts_after(id)? };
+    println!("== Shorts ({}, {:.2} detik)", count(&feed.items), start.elapsed().as_secs_f32());
+    feed.items.iter().for_each(|item| println!("    {}", line(item)));
+    let mut seen: Vec<String> = feed.videos().map(|video| video.id.clone()).collect();
+    for _ in 0..3 {
+        let Some(token) = feed.more.take() else { break };
+        feed = engine.youtube.more(More::Shorts, &token)?;
+        let fresh = feed.videos().filter(|video| !seen.contains(&video.id)).count();
+        println!("    lanjutan: {}, {fresh} baru, masih ada {}", count(&feed.items), feed.more.is_some());
+        seen.extend(feed.videos().map(|video| video.id.clone()));
     }
     Ok(())
 }

@@ -4,9 +4,10 @@ use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 use eframe::egui::epaint::{Galley, Mesh};
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    Align2, Color32, CornerRadius, CursorIcon, EventFilter, Id, Key, Painter, Pos2, Rect, Response, Role, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, lerp, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Id, Key, Painter, Pos2, Rect, Response, Role,
+    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, lerp, pos2, vec2,
 };
 
 use bftx_video_core::model::Video;
@@ -28,6 +29,8 @@ pub enum Icon {
     Loading,
     Home,
     Search,
+    /// Layar tegak dengan tanda putar.
+    Shorts,
     /// Tumpukan video, untuk halaman Langganan.
     Subscriptions,
     /// Deretan buku, untuk halaman Koleksi.
@@ -63,6 +66,12 @@ pub enum Icon {
     /// Jam dengan panah mundur, untuk riwayat tontonan.
     History,
     Captions,
+    /// Balon percakapan, untuk komentar.
+    Comments,
+    /// Gelombang suara, untuk memilih suara asli atau dub.
+    Sound,
+    /// Huruf A, untuk tampilan subtitle.
+    Letter,
     /// Video kecil di pojok jendela.
     Mini,
     /// Video selebar jendela.
@@ -266,6 +275,28 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.add(arc(at(0.5, 0.52), 0.34 * area.width(), -0.42, 0.42, stroke));
             painter.add(filled(vec![at(0.12, 0.10), at(0.16, 0.44), at(0.44, 0.30)]));
         }
+        Icon::Shorts => {
+            frame(0.22, 0.10, 0.78, 0.90);
+            painter.add(filled(vec![at(0.42, 0.36), at(0.64, 0.50), at(0.42, 0.64)]));
+        }
+        Icon::Comments => {
+            let bubble = [
+                (0.20, 0.14),
+                (0.80, 0.14),
+                (0.90, 0.24),
+                (0.90, 0.60),
+                (0.80, 0.70),
+                (0.48, 0.70),
+                (0.28, 0.88),
+                (0.28, 0.70),
+                (0.20, 0.70),
+                (0.10, 0.60),
+                (0.10, 0.24),
+            ];
+            painter.add(Shape::closed_line(bubble.map(|(x, y)| at(x, y)).to_vec(), stroke));
+            painter.line_segment([at(0.30, 0.34), at(0.70, 0.34)], stroke);
+            painter.line_segment([at(0.30, 0.50), at(0.56, 0.50)], stroke);
+        }
         Icon::Subscriptions => {
             painter.line_segment([at(0.30, 0.14), at(0.70, 0.14)], stroke);
             painter.line_segment([at(0.20, 0.28), at(0.80, 0.28)], stroke);
@@ -310,6 +341,15 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
         Icon::Clock => {
             painter.circle_stroke(at(0.5, 0.5), 0.37 * area.width(), stroke);
             painter.add(Shape::line(vec![at(0.5, 0.27), at(0.5, 0.52), at(0.67, 0.60)], stroke));
+        }
+        Icon::Sound => {
+            for (x, half) in [(0.12, 0.10), (0.31, 0.27), (0.50, 0.38), (0.69, 0.20), (0.88, 0.08)] {
+                painter.line_segment([at(x, 0.5 - half), at(x, 0.5 + half)], stroke);
+            }
+        }
+        Icon::Letter => {
+            painter.add(Shape::line(vec![at(0.18, 0.84), at(0.50, 0.16), at(0.82, 0.84)], stroke));
+            painter.line_segment([at(0.30, 0.62), at(0.70, 0.62)], stroke);
         }
         Icon::History => {
             painter.add(arc(at(0.53, 0.5), 0.35 * area.width(), -0.44, 0.36, stroke));
@@ -661,6 +701,13 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Satu baris tulisan, dipotong dengan elipsis kalau lebih lebar dari `room`.
+fn one_line(painter: &Painter, text: &str, font: FontId, color: Color32, room: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(room.max(0.0));
+    painter.layout_job(job)
+}
+
 /// Satu pilihan di menu. `on` benar untuk pilihan yang sedang dipakai.
 pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, label: &str, detail: Option<&str>, on: bool) -> Response {
     const HEIGHT: f32 = 36.0;
@@ -676,10 +723,13 @@ pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, label: &str, detail: Option<&st
             paint_icon(painter, area, icon, color);
             left += 28.0;
         }
-        painter.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, label, theme::regular(14.0), theme::TEXT);
+        let at = pos2(left, rect.center().y);
+        let label = painter.text(at, Align2::LEFT_CENTER, label, theme::regular(14.0), theme::TEXT);
         if let Some(detail) = detail {
-            let at = pos2(rect.right() - 12.0, rect.center().y);
-            painter.text(at, Align2::RIGHT_CENTER, detail, theme::regular(13.0), theme::MUTED);
+            let right = rect.right() - 12.0;
+            let galley = one_line(painter, detail, theme::regular(13.0), theme::MUTED, right - label.right() - 12.0);
+            let at = pos2(right - galley.size().x, rect.center().y - galley.size().y / 2.0);
+            painter.galley(at, galley, theme::MUTED);
         }
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -698,13 +748,16 @@ pub fn option_row(ui: &mut Ui, label: &str, detail: Option<&str>, on: bool) -> R
             let area = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 8.0), Vec2::splat(16.0));
             paint_icon(painter, area, Icon::Check, theme::PINK);
         }
-        let at = pos2(rect.left() + 40.0, rect.center().y);
-        let font = if on { theme::semibold(14.0) } else { theme::regular(14.0) };
-        painter.text(at, Align2::LEFT_CENTER, label, font, theme::TEXT);
+        let mut right = rect.right() - 12.0;
         if let Some(detail) = detail {
-            let at = pos2(rect.right() - 12.0, rect.center().y);
-            painter.text(at, Align2::RIGHT_CENTER, detail, theme::regular(13.0), theme::MUTED);
+            let at = pos2(right, rect.center().y);
+            let detail = painter.text(at, Align2::RIGHT_CENTER, detail, theme::regular(13.0), theme::MUTED);
+            right = detail.left() - 8.0;
         }
+        let left = rect.left() + 40.0;
+        let font = if on { theme::semibold(14.0) } else { theme::regular(14.0) };
+        let galley = one_line(painter, label, font, theme::TEXT, right - left);
+        painter.galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }

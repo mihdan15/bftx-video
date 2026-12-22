@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use bftx_video_core::hls::Sound;
 use bftx_video_core::model::{
     Channel, ChannelFeed, ChannelPage, ChannelTab, Comments, Details, Filter, Playlist, PlaylistPage, SearchPage,
     Shelf, Topic, Video,
@@ -23,13 +24,15 @@ use eframe::egui::{
 };
 
 use crate::account::{self, AccountState};
+use crate::captions::CaptionLook;
 use crate::images::Images;
 use crate::parts::{self, Cx};
 use crate::player::{Picture, Snapshot, State};
 use crate::queue::Queue;
+use crate::reel::{Onward, Reel};
 use crate::store::{Library, Lists, Settings};
 use crate::widgets::{self, ButtonLook, Icon};
-use crate::{gerak, pages, paint, theme, watch};
+use crate::{gerak, pages, paint, shorts, theme, watch};
 
 /// Halaman yang bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -44,6 +47,9 @@ pub enum Route {
     Settings,
     Channel(String),
     Playlist(String),
+    /// Shorts, satu per satu. Tiap deretan punya nomornya sendiri, jadi kembali
+    /// ke sini melanjutkan deretan yang sama.
+    Shorts(u64),
     /// Halaman tonton sebuah video.
     Watch(String),
 }
@@ -172,6 +178,11 @@ pub struct Watching {
     /// Subtitle yang dipilih, menunjuk `tracks`.
     pub track: Option<usize>,
     pub cues: Load<Vec<Cue>>,
+    /// Suara yang bisa dipilih: yang asli, lalu dubnya. Kosong selama
+    /// videonya belum terbuka, dan untuk siaran langsung.
+    pub sounds: Vec<Sound>,
+    /// Suara yang dipasang, menunjuk `sounds`.
+    pub sound: usize,
     /// Alamat videonya masih dicari.
     pub opening: bool,
     pub failure: Option<Failure>,
@@ -193,6 +204,8 @@ impl Watching {
             tracks: Vec::new(),
             track: None,
             cues: Load::Ready(Vec::new()),
+            sounds: Vec::new(),
+            sound: 0,
             opening: true,
             failure: None,
         }
@@ -226,12 +239,17 @@ pub struct Content<'a> {
     pub data_folder: Option<&'a Path>,
     pub watching: Option<&'a Watching>,
     pub queue: &'a Queue,
+    /// Deretan Shorts di halaman ini.
+    pub reel: Option<&'a Reel>,
     /// Video yang akan diputar sesudah ini, dan sisa hitungan mundurnya dalam
     /// detik.
     pub countdown: Option<(&'a Video, f64)>,
     pub player: &'a Snapshot,
     /// Gambar video yang terakhir datang.
     pub picture: Option<Picture>,
+    /// Shorts yang baru ditinggalkan dan gambar terakhirnya, selama halamannya
+    /// bergeser.
+    pub left: Option<(&'a str, Picture)>,
     /// Pilihan kualitas video ini, dari yang terbesar.
     pub qualities: &'a [u32],
     pub fullscreen: bool,
@@ -262,6 +280,15 @@ pub enum Action {
     },
     /// Buka playlist lalu putar dari awal.
     PlayPlaylist(Playlist),
+    /// Tonton Shorts ke-`index` dari sebuah daftar. Yang lain di daftar itu
+    /// menyusul saat digeser, lalu lanjutannya, `more`.
+    WatchShorts {
+        videos: Vec<Video>,
+        index: usize,
+        more: Option<Onward>,
+    },
+    /// Tonton Shorts pilihan YouTube.
+    BrowseShorts,
     PlayNext(Video),
     /// Putar video ke-`index` di antrean.
     JumpTo(usize),
@@ -290,6 +317,10 @@ pub enum Action {
     SetQuality(Option<u32>),
     ToggleCaptions,
     SetTrack(Option<usize>),
+    SetCaptionLook(CaptionLook),
+    /// Pakai suara ini untuk video ini dan seterusnya, seperti di
+    /// [`Settings::sound`].
+    SetSound(Option<String>),
     Next,
     Previous,
     /// Batalkan hitungan mundur ke video berikutnya.
@@ -359,6 +390,7 @@ pub struct ViewState {
     pub(crate) hero: pages::Hero,
     /// Kendali di atas gambar video.
     pub deck: watch::Deck,
+    pub(crate) shorts: shorts::Stage,
     /// Video yang keterangannya sedang dibuka seluruhnya.
     pub(crate) description: Option<String>,
     /// Komentar panjang yang dibuka seluruhnya.
@@ -492,7 +524,10 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
 
     if content.fullscreen && content.watching.is_some() {
         let mut cx = Cx::new(images, content, &mut actions);
-        watch::screen(ui, window, state, &mut cx, content, watch::Place::Full);
+        match content.route {
+            Route::Shorts(number) => shorts::full(ui, *number, state, &mut cx, content),
+            _ => watch::screen(ui, window, state, &mut cx, content, watch::Place::Full),
+        }
         toast(ui, state, window);
         return actions;
     }
@@ -597,7 +632,9 @@ fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mu
     }
     if content.watching.is_some() {
         for (key, modifiers, repeat) in pressed {
-            watch::key(ui, state, content, key, modifiers, repeat, actions);
+            if !shorts::key(&mut state.shorts, content.route, key, repeat, actions) {
+                watch::key(ui, state, content, key, modifiers, repeat, actions);
+            }
         }
     }
 }
@@ -863,19 +900,23 @@ fn sidebar(
     let whole = ui.max_rect();
     let slot = ui.painter().add(Shape::Noop);
     let mut active: Option<(Id, Rect)> = None;
-    let mut go = |ui: &mut Ui, icon: Icon, label: &str, route: Route| {
-        let current = *content.route == route;
+    let mut item = |ui: &mut Ui, icon: Icon, label: &str, action: Action| {
+        let current = match &action {
+            Action::Go(route) => content.route == route,
+            _ => matches!(content.route, Route::Shorts(_)),
+        };
         let response = widgets::nav_item(ui, icon, label, current, rail);
         if current {
             active = Some((Id::unique(label), response.rect));
         }
         if response.clicked() {
-            actions.push(Action::Go(route));
+            actions.push(action);
         }
     };
-    go(ui, Icon::Home, "Beranda", Route::Home);
-    go(ui, Icon::Subscriptions, "Langganan", Route::Subscriptions);
-    go(ui, Icon::Library, "Koleksi", Route::Library);
+    item(ui, Icon::Home, "Beranda", Action::Go(Route::Home));
+    item(ui, Icon::Shorts, "Shorts", Action::BrowseShorts);
+    item(ui, Icon::Subscriptions, "Langganan", Action::Go(Route::Subscriptions));
+    item(ui, Icon::Library, "Koleksi", Action::Go(Route::Library));
     ui.add_space(10.0);
     let line = Rect::from_min_size(
         ui.cursor().min + vec2(if rail { 12.0 } else { 16.0 }, 0.0),
@@ -884,13 +925,13 @@ fn sidebar(
     ui.painter().rect_filled(line, 0, theme::LINE);
     ui.add_space(12.0);
     for topic in Topic::ALL {
-        go(ui, topic_icon(topic), topic.name(), Route::Topic(topic));
+        item(ui, topic_icon(topic), topic.name(), Action::Go(Route::Topic(topic)));
     }
 
     // Pengaturan menempati dasar sisi kiri.
     let bottom = Rect::from_min_max(pos2(whole.left(), whole.bottom() - ROW), whole.max);
     let mut foot = ui.new_child(UiBuilder::new().max_rect(bottom).layout(Layout::top_down(Align::Min)));
-    go(&mut foot, Icon::Settings, "Pengaturan", Route::Settings);
+    item(&mut foot, Icon::Settings, "Pengaturan", Action::Go(Route::Settings));
 
     // Kanal langganan mengisi sisanya, sebanyak yang muat.
     const CHANNEL: f32 = 40.0;

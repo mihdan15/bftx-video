@@ -132,7 +132,7 @@ fn main() {
             let (for_work, pace) = (Arc::clone(&engine), Arc::clone(player.pace()));
             std::thread::spawn(move || {
                 let playable = for_work.playable(&id).map_err(|err| err.to_string());
-                let _ = sender.send(playable.and_then(|playable| Source::build(&for_work, &playable, &pace)));
+                let _ = sender.send(playable.and_then(|playable| Source::build(&for_work, &playable, 0, &pace, None)));
             });
             let (for_shots, shots) = mpsc::channel();
             Ok(Box::new(Probe {

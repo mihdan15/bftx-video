@@ -94,7 +94,7 @@ private fun Sorts(vm: AppVm, id: String, comments: CommentsView) {
     LazyRow(contentPadding = PaddingValues(start = TEPI, end = TEPI, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(comments.sorts) { sort: Sort ->
             val on = sort.name == (comments.sort ?: comments.sorts.first().name)
-            Chip(sort.name, on) { if (!on) vm.watch.sortComments(id, sort.name, sort.key) }
+            Chip(sort.name, on) { if (!on) vm.watch.sortComments(id, sort.name, sort.token) }
         }
     }
 }

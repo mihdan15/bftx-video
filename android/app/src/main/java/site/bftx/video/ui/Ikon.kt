@@ -38,6 +38,9 @@ object Ikon {
         )
     }
     val Beranda by lazy { ikon("beranda", "M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z") }
+    val Shorts by lazy {
+        ikon("shorts", "M17,2H7C5.9,2 5,2.9 5,4v16c0,1.1 0.9,2 2,2h10c1.1,0 2,-0.9 2,-2V4C19,2.9 18.1,2 17,2zM10,16V8l5.5,4L10,16z")
+    }
     val Langganan by lazy {
         ikon(
             "langganan",
@@ -169,6 +172,7 @@ object Ikon {
             "M20.38,8.57l-1.23,1.85a8,8 0 0 1 -0.22,7.58H5.07A8,8 0 0 1 15.58,6.85l1.85,-1.23A10,10 0 0 0 3.35,19a2,2 0 0 0 1.72,1h13.85a2,2 0 0 0 1.74,-1 10,10 0 0 0 -0.27,-10.44zM10.59,15.41a2,2 0 0 0 2.83,0l5.66,-8.49 -8.49,5.66a2,2 0 0 0 0,2.83z",
         )
     }
+    val Suara by lazy { ikon("suara", "M7,18h2V6H7v12zM11,22h2V2h-2v20zM3,14h2v-4H3v4zM15,18h2V6h-2v12zM19,10v4h2v-4h-2z") }
     val Kualitas by lazy {
         ikon(
             "kualitas",
@@ -201,10 +205,10 @@ object Ikon {
     /** Semua ikon, untuk memeriksa jalurnya terbaca. */
     val all: List<ImageVector>
         get() = listOf(
-            Putar, Jeda, Berikutnya, Sebelumnya, Mundur, Maju, Ulangi, Acak, Cari, Beranda, Langganan, Koleksi,
+            Putar, Jeda, Berikutnya, Sebelumnya, Mundur, Maju, Ulangi, Acak, Cari, Beranda, Shorts, Langganan, Koleksi,
             Pengaturan, Kembali, Turun, Naik, Kanan, Tutup, Suka, SukaKosong, Nanti, Bagikan, Komentar, Simpan,
             Tersimpan, Antrean, TambahAntrean, Tambah, Lainnya, Orang, Salin, Buka, Riwayat, Hapus, Segarkan,
-            LayarPenuh, LayarBiasa, Subtitel, SubtitelMati, Kecepatan, Kualitas, Sematan, Isikan, Akun, Centang,
+            LayarPenuh, LayarBiasa, Subtitel, SubtitelMati, Kecepatan, Suara, Kualitas, Sematan, Isikan, Akun, Centang,
             Info, Daftar, Bab,
         )
 }

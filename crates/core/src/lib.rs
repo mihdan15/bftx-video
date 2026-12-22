@@ -6,6 +6,7 @@ pub mod error;
 pub mod hls;
 pub mod http;
 pub mod images;
+pub mod language;
 pub mod model;
 pub mod time;
 pub mod youtube;
@@ -20,6 +21,8 @@ use crate::youtube::Stream;
 const MAX_PLAYLIST: u64 = 8 * 1024 * 1024;
 /// Segmen suara biasanya di bawah 200 KB.
 const MAX_AUDIO_SEGMENT: u64 = 16 * 1024 * 1024;
+/// Segmen gambar 1080p60 biasanya di bawah 8 MB.
+const MAX_PICTURE_SEGMENT: u64 = 64 * 1024 * 1024;
 
 /// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
 pub struct Engine {
@@ -67,8 +70,18 @@ impl Engine {
     /// Mengambil satu segmen suara dan membungkusnya ulang ke MPEG-TS untuk
     /// pemutar Windows.
     pub fn audio_segment(&self, url: &str, user_agent: &str) -> Result<Vec<u8>> {
-        let segment = http::fetch(&self.agent, url, user_agent, MAX_AUDIO_SEGMENT, "segmen suara")?;
+        let (segment, _) = http::fetch_piece(&self.agent, url, user_agent, MAX_AUDIO_SEGMENT, "segmen suara")?;
         hls::ts::wrap(&segment).ok_or_else(|| Error::Parse("segmen suara tidak dikenal".to_owned()))
+    }
+
+    /// Mengambil satu segmen gambar, dengan lama isinya mengalir dalam detik.
+    pub fn picture_segment(&self, url: &str, user_agent: &str) -> Result<(Vec<u8>, f64)> {
+        http::fetch_piece(&self.agent, url, user_agent, MAX_PICTURE_SEGMENT, "segmen gambar")
+    }
+
+    /// Mengambil daftar segmen satu varian atau satu suara.
+    pub fn segment_list(&self, url: &str, user_agent: &str) -> Result<Vec<u8>> {
+        http::fetch_piece(&self.agent, url, user_agent, MAX_PLAYLIST, "daftar segmen").map(|(bytes, _)| bytes)
     }
 }
 

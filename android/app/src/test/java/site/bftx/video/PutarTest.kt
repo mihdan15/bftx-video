@@ -2,18 +2,32 @@ package site.bftx.video
 
 import androidx.media3.common.PlaybackException
 import java.io.IOException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONObject
 import site.bftx.video.data.Cue
+import site.bftx.video.data.Feed
+import site.bftx.video.data.From
+import site.bftx.video.data.Item
+import site.bftx.video.data.Json
+import site.bftx.video.data.Onward
+import site.bftx.video.data.Sound
+import site.bftx.video.data.SoundKind
 import site.bftx.video.data.Track
+import site.bftx.video.data.Video
 import site.bftx.video.play.Antrean
+import site.bftx.video.play.Deretan
 import site.bftx.video.play.OFFLINE
 import site.bftx.video.play.OpenException
 import site.bftx.video.play.PlaybackService
 import site.bftx.video.play.Quality
+import site.bftx.video.play.ShortsApi
+import site.bftx.video.play.Simpanan
+import site.bftx.video.play.Suara
 import site.bftx.video.play.failure
 import site.bftx.video.play.refusal
 import site.bftx.video.ui.Subtitel
@@ -48,6 +62,64 @@ class PutarTest {
         assertEquals("yang sedang ditonton tidak digeser", 1, end("A", 0))
         assertEquals(2, end("AB", 1))
         assertEquals(3, end("abc", 0))
+    }
+
+    /** Mesin tiruan yang mencatat permintaannya. Tiap permintaan mendapat jawaban berikutnya. */
+    private class Tiruan(private vararg val answers: Any) : ShortsApi {
+        val asked = ArrayList<String>()
+
+        private fun answer(question: String): Feed {
+            asked += question
+            return when (val next = answers[asked.size - 1]) {
+                is Throwable -> throw next
+                else -> next as Feed
+            }
+        }
+
+        override suspend fun more(from: From, token: String): Feed = answer("${from.key} $token")
+
+        override suspend fun shortsAfter(id: String): Feed = answer("sesudah $id")
+    }
+
+    private fun shorts(ids: String, more: String?) = Feed(ids.split(" ").filter(String::isNotEmpty).map { Item.OfVideo(Video(it, short = true)) }, more)
+
+    private suspend fun Deretan.after(last: String, listed: String, watched: String = "") =
+        next(last, listed.split(" ").toSet(), watched.split(" ").toSet()).joinToString(" ") { it.id }
+
+    @Test
+    fun `deretan Shorts menghabiskan daftarnya dulu`() = runBlocking {
+        val api = Tiruan(shorts("b c", "k2"), shorts("d", null), shorts("x y", "s1"), shorts("z", "s2"))
+        val deck = Deretan(api, Onward(From.CHANNEL, "k1"))
+        assertEquals("b c", deck.after("a", "a", watched = "b"))
+        assertEquals("d", deck.after("c", "a b c"))
+        assertEquals("x y", deck.after("d", "a b c d"))
+        assertEquals("z", deck.after("y", "a b c d x y"))
+        assertEquals(listOf("channel k1", "channel k2", "sesudah d", "shorts s1"), api.asked)
+    }
+
+    @Test
+    fun `pilihan YouTube yang sudah ditonton dilewati`() = runBlocking {
+        val api = Tiruan(shorts("a w", "s1"), shorts("v", "s2"), shorts("w n", "s3"), shorts("w", "s4"), shorts("", "s5"), shorts("v", "s6"))
+        val deck = Deretan(api, null)
+        assertEquals("n", deck.after("a", "a", watched = "w v"))
+        assertEquals("kalau tidak ada lagi, yang sudah ditonton tetap diputar", "w", deck.after("n", "a n", watched = "w v"))
+        assertEquals(listOf("sesudah a", "shorts s1", "shorts s2", "shorts s3", "shorts s4", "shorts s5"), api.asked)
+    }
+
+    @Test
+    fun `kunci Shorts yang ditolak dibuang`() = runBlocking {
+        val api = Tiruan(error("network"), error("other"), shorts("b", null))
+        val deck = Deretan(api, Onward(From.CHANNEL, "k1"))
+        repeat(2) { assertTrue(runCatching { deck.after("a", "a") }.exceptionOrNull() is EngineError) }
+        assertEquals("b", deck.after("a", "a"))
+        assertEquals("yang gagal karena jaringan dipakai lagi", listOf("channel k1", "channel k1", "sesudah a"), api.asked)
+    }
+
+    @Test
+    fun `alamat Shorts tidak tertulis di berkas sementaranya`() {
+        val key = Simpanan.key("https://rahasia.contoh/ip/203.0.113.7/potongan")
+        assertTrue(key, key.length == 64 && key.all { it in "0123456789abcdef" })
+        assertFalse(key == Simpanan.key("https://rahasia.contoh/ip/203.0.113.7/potongan-lain"))
     }
 
     @Test
@@ -89,6 +161,35 @@ class PutarTest {
             assertTrue("$quality", quality >= Quality.floor(quality))
         }
         assertTrue("720p tidak lolos batas bawah 1080p", 720 < Quality.floor(1080))
+    }
+
+    /** Sama dengan uji `a_dub_plays_only_when_asked_for` di mesinnya. */
+    @Test
+    fun `dub hanya diputar kalau dipilih`() {
+        val sounds = listOf("en-US.4", "id.10", "es-US.10", "es.3").map { Sound(it, it, it.substringBefore('.'), SoundKind.OTHER) }
+        fun pick(wanted: String?) = sounds[Suara.choose(sounds, wanted)].id
+        assertEquals("en-US.4", pick(null))
+        assertEquals("id.10", pick("id.10"))
+        assertEquals("bahasanya sama, jenis dubnya lain", "id.10", pick("id.3"))
+        assertEquals("kode bahasa saja, dari Pengaturan", "id.10", pick("id"))
+        assertEquals("kode lama untuk bahasa Indonesia", "id.10", pick("in"))
+        assertEquals("es.3", pick("es"))
+        assertEquals("wilayah yang tidak ada diganti yang mana saja", "es-US.10", pick("es-MX.3"))
+        assertEquals("tanpa dub bahasa itu dipakai yang asli", "en-US.4", pick("ja.3"))
+        assertEquals("yang asli sudah berbahasa itu", "en-US.4", pick("en-GB.3"))
+        assertEquals(0, Suara.choose(emptyList(), "id"))
+    }
+
+    @Test
+    fun `suara dari mesin terbaca`() {
+        val answer = """{"id": "a", "userAgent": "uji", "master": "#EXTM3U", "loudness": -12.5, "sounds": [
+            {"id": "en.4", "name": "Inggris", "language": "en", "kind": "original", "loudness": -12.5},
+            {"id": "id.10", "name": "Indonesia", "language": "id", "kind": "auto", "loudness": null},
+            {"id": "xx.99", "name": "xx", "language": "xx", "kind": "baru"}]}"""
+        val opened = Json.opened(JSONObject(answer))
+        val auto = Sound("id.10", "Indonesia", "id", SoundKind.AUTO)
+        assertEquals(listOf(Sound("en.4", "Inggris", "en", SoundKind.ORIGINAL, -12.5), auto, Sound("xx.99", "xx", "xx", SoundKind.OTHER)), opened.sounds)
+        assertTrue("siaran langsung", Json.opened(JSONObject("""{"id": "a", "userAgent": "uji", "master": ""}""")).sounds.isEmpty())
     }
 
     @Test

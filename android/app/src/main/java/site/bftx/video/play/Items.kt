@@ -17,6 +17,7 @@ object Items {
     const val SCHEME = "bftx"
     private const val EXTRA_VIDEO = "video"
     private const val EXTRA_AUTO = "otomatis"
+    private const val EXTRA_DECK = "shorts"
 
     private val parsed = LruCache<String, Video>(512)
 
@@ -49,4 +50,9 @@ object Items {
     }
 
     fun isAuto(item: MediaItem?): Boolean = item?.mediaMetadata?.extras?.getBoolean(EXTRA_AUTO) == true
+
+    /** Keterangan antrean yang berisi deretan Shorts. */
+    val DECK: MediaMetadata by lazy { MediaMetadata.Builder().setExtras(Bundle().apply { putBoolean(EXTRA_DECK, true) }).build() }
+
+    fun isDeck(queue: MediaMetadata): Boolean = queue.extras?.getBoolean(EXTRA_DECK) == true
 }

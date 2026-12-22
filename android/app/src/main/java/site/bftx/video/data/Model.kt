@@ -30,7 +30,7 @@ data class Video(
 ) {
     val isLive: Boolean get() = broadcast == Broadcast.LIVE
 
-    val address: String get() = "https://www.youtube.com/watch?v=$id"
+    val address: String get() = if (short) "https://www.youtube.com/shorts/$id" else "https://www.youtube.com/watch?v=$id"
 
     /** Umur video, atau kapan siarannya mulai. */
     fun age(now: Long = System.currentTimeMillis() / 1000): String? {
@@ -167,12 +167,16 @@ enum class From(val key: String) {
     RELATED("related"),
     PLAYLIST("playlist"),
     ACCOUNT("account"),
+    SHORTS("shorts"),
 }
+
+/** Lanjutan sebuah daftar: kuncinya, dan asal kunci itu. */
+data class Onward(val from: From, val token: String)
 
 data class ChannelTab(val key: String, val name: String, val params: String)
 
-/** Pilihan urutan, dengan kunci untuk memintanya. */
-data class Sort(val name: String, val key: String)
+/** Pilihan urutan, dengan kunci lanjutan yang meminta daftarnya. */
+data class Sort(val name: String, val token: String)
 
 data class ChannelPage(
     val channel: Channel,
@@ -182,7 +186,7 @@ data class ChannelPage(
     val shelves: List<Shelf>,
 )
 
-data class ChannelFeed(val feed: Feed, val sorts: List<Sort>)
+data class ChannelFeed(val feed: Feed, val sorts: List<Sort> = emptyList())
 
 data class PlaylistPage(val playlist: Playlist, val description: String?, val feed: Feed)
 
@@ -204,6 +208,7 @@ data class Details(
     val moreRelated: String?,
     /** Kunci komentar. Null kalau komentarnya dimatikan. */
     val comments: String?,
+    val commentCount: String?,
     val chapters: List<Chapter>,
     val forKids: Boolean,
 )
@@ -231,6 +236,30 @@ data class Comments(
 /** Satu pilihan kualitas gambar. [quality] angka yang ditulis di menu, misalnya 1080. */
 data class Variant(val quality: Int, val width: Int, val height: Int, val fps: Float)
 
+/** Jenis sebuah suara. [key] sebutan dari mesin, [label] yang ditulis di menu. */
+enum class SoundKind(val key: String, val label: String?) {
+    ORIGINAL("original", "asli"),
+    DUB("dub", "dub"),
+
+    /** Dub yang dibuat YouTube dengan mesin. */
+    AUTO("auto", "dub otomatis"),
+
+    /** Dengan narator yang menceritakan gambarnya. */
+    DESCRIBED("described", "deskripsi audio"),
+    OTHER("other", null),
+    ;
+
+    companion object {
+        fun of(key: String): SoundKind = entries.firstOrNull { it.key == key } ?: OTHER
+    }
+}
+
+/**
+ * Satu suara yang bisa dipilih: suara asli atau dub. [id] bahasa lalu angka jenisnya, misalnya
+ * `id.10`. Tandanya sama di video lain, jadi dipakai untuk mengingat pilihan. [loudness] dalam LUFS.
+ */
+data class Sound(val id: String, val name: String, val language: String, val kind: SoundKind, val loudness: Double? = null)
+
 /** Ukuran gambar pratinjau dan susunannya di satu lembar. */
 data class Board(val width: Int, val height: Int, val columns: Int, val rows: Int)
 
@@ -257,7 +286,9 @@ data class Opened(
     val userAgent: String,
     val master: String,
     val variants: List<Variant>,
-    /** Kekerasan suara menurut YouTube, dalam LUFS. */
+    /** Suara asli, lalu dubnya. Kosong kalau suaranya menyatu dengan gambar, seperti siaran langsung. */
+    val sounds: List<Sound>,
+    /** Kekerasan suara asli menurut YouTube, dalam LUFS. */
     val loudness: Double?,
     val board: Board?,
     val tracks: List<Track>,
@@ -267,7 +298,8 @@ data class Opened(
 
 /** Alamat YouTube yang ditempel atau dibagikan ke aplikasi ini. */
 sealed interface Link {
-    data class ToVideo(val id: String, val start: Int?) : Link
+    /** [short] kalau alamatnya alamat Shorts. */
+    data class ToVideo(val id: String, val start: Int?, val short: Boolean = false) : Link
 
     data class ToPlaylist(val id: String) : Link
 
@@ -283,6 +315,8 @@ object Json {
         if (o.isNull(name)) null else o.optString(name).takeIf { it.isNotEmpty() }
 
     private fun int(o: JSONObject, name: String): Int? = if (o.isNull(name)) null else o.optInt(name)
+
+    private fun decimal(o: JSONObject, name: String): Double? = if (o.isNull(name)) null else o.optDouble(name)
 
     private fun bool(o: JSONObject, name: String): Boolean? = if (o.isNull(name)) null else o.optBoolean(name)
 
@@ -374,7 +408,7 @@ object Json {
     fun search(o: JSONObject): SearchPage = SearchPage(feed(o), videos(o.optJSONArray("shorts")), str(o, "corrected"))
 
     private fun sorts(a: JSONArray?): List<Sort> =
-        list(a) { o -> Sort(str(o, "name") ?: return@list null, str(o, "key") ?: return@list null) }
+        list(a) { o -> Sort(str(o, "name") ?: return@list null, str(o, "token") ?: return@list null) }
 
     fun channelPage(o: JSONObject): ChannelPage? {
         val channel = o.optJSONObject("channel")?.let(::channel) ?: return null
@@ -405,6 +439,7 @@ object Json {
         related = videos(o.optJSONArray("related")),
         moreRelated = str(o, "moreRelated"),
         comments = str(o, "comments"),
+        commentCount = str(o, "commentCount"),
         chapters = list(o.optJSONArray("chapters")) { Chapter(str(it, "title") ?: "", it.optInt("start")) },
         forKids = o.optBoolean("forKids"),
     )
@@ -437,7 +472,10 @@ object Json {
         variants = list(o.optJSONArray("variants")) {
             Variant(it.optInt("quality"), it.optInt("width"), it.optInt("height"), it.optDouble("fps", 30.0).toFloat())
         },
-        loudness = if (o.isNull("loudness")) null else o.optDouble("loudness"),
+        sounds = list(o.optJSONArray("sounds")) {
+            Sound(it.getString("id"), str(it, "name") ?: "", str(it, "language") ?: "", SoundKind.of(it.optString("kind")), decimal(it, "loudness"))
+        },
+        loudness = decimal(o, "loudness"),
         board = o.optJSONObject("storyboard")?.let {
             Board(it.optInt("width"), it.optInt("height"), it.optInt("columns"), it.optInt("rows"))
         },
@@ -453,7 +491,7 @@ object Json {
     fun link(o: JSONObject): Link? {
         val id = str(o, "id") ?: return null
         return when (o.optString("kind")) {
-            "video" -> Link.ToVideo(id, int(o, "start"))
+            "video" -> Link.ToVideo(id, int(o, "start"), o.optBoolean("short"))
             "playlist" -> Link.ToPlaylist(id)
             "channel" -> Link.ToChannel(id)
             "handle" -> Link.ToHandle(id)

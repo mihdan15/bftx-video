@@ -15,6 +15,7 @@ import site.bftx.video.data.Details
 import site.bftx.video.data.Feed
 import site.bftx.video.data.From
 import site.bftx.video.data.Item
+import site.bftx.video.data.Onward
 import site.bftx.video.data.Opened
 import site.bftx.video.data.Repo
 import site.bftx.video.data.Settings
@@ -22,6 +23,7 @@ import site.bftx.video.data.Sort
 import site.bftx.video.data.Store
 import site.bftx.video.data.Track
 import site.bftx.video.data.Video
+import site.bftx.video.data.videos
 import site.bftx.video.play.Hub
 import site.bftx.video.play.PlayState
 
@@ -29,7 +31,34 @@ import site.bftx.video.play.PlayState
 enum class Stage { HIDDEN, MINI, FULL }
 
 /** Bagian lembar setelan video. */
-enum class Panel { MAIN, QUALITY, SPEED, CAPTIONS }
+enum class Panel {
+    MAIN,
+    QUALITY,
+    SPEED,
+    SOUND,
+    CAPTIONS,
+
+    /** Tampilan subtitle. */
+    LOOK,
+    ;
+
+    /** Bagian yang dibuka tombol kembali. Null untuk menutup lembarnya. */
+    val back: Panel?
+        get() = when (this) {
+            MAIN -> null
+            LOOK -> CAPTIONS
+            else -> MAIN
+        }
+}
+
+/** Lembar di bawah sebuah Shorts. */
+enum class Sheet { COMMENTS, ABOUT }
+
+/**
+ * Deretan Shorts yang sedang ditonton, dan yang ke-[index] yang tampil. Isinya baru bisa digeser
+ * kalau pemutarnya sudah [ready]. Kosong selama Shorts pertamanya masih dicari.
+ */
+class Deck(val videos: List<Video>, val index: Int, val ready: Boolean)
 
 /** Balasan sebuah komentar. */
 data class RepliesView(val open: Boolean, val page: Load<Comments> = Load.Loading, val busy: Boolean = false)
@@ -58,9 +87,12 @@ data class WatchView(
 /** Halaman tonton: video yang diminta, keterangan, komentar, dan subtitlenya. */
 @Stable
 class Tontonan(private val scope: CoroutineScope, private val hub: Hub, private val akun: Akun, private val store: Store) {
-    /** Video yang diminta tetapi belum dijawab layanan pemutar. */
-    var pending by mutableStateOf<Video?>(null)
-        private set
+    /** Yang diminta tetapi belum dijawab layanan pemutar. [deck] untuk deretan Shorts. */
+    private class Request(val video: Video, val deck: List<Video>? = null, val index: Int = 0)
+
+    private var request by mutableStateOf<Request?>(null)
+
+    val pending: Video? get() = request?.video
 
     private var full by mutableStateOf(false)
     private var closed by mutableStateOf(false)
@@ -70,6 +102,20 @@ class Tontonan(private val scope: CoroutineScope, private val hub: Hub, private 
 
     /** Lembar setelan video yang sedang terbuka. */
     var panel by mutableStateOf<Panel?>(null)
+
+    /** Lembar yang sedang terbuka di bawah Shorts. */
+    var sheet by mutableStateOf<Sheet?>(null)
+
+    /** Bertambah setiap kali deretan Shorts yang baru dibuka. */
+    var decks by mutableIntStateOf(0)
+        private set
+
+    /** Shorts pertama dari tombol Shorts tidak bisa diminta. */
+    var missing by mutableStateOf<Load.Failed?>(null)
+        private set
+
+    /** Shorts yang kartunya diketuk, jadi gambar tegaknya sudah tersimpan. */
+    private var tapped: String? = null
 
     /** Letak videonya di jendela, untuk menghaluskan perpindahan ke gambar kecil sistem. */
     var bounds: Rect? = null
@@ -89,34 +135,106 @@ class Tontonan(private val scope: CoroutineScope, private val hub: Hub, private 
         else -> Stage.MINI
     }
 
+    /** Deretan Shorts di halaman tonton. Null untuk video biasa. */
+    fun deck(play: PlayState): Deck? {
+        val asked = request
+        return when {
+            closed -> null
+            asked != null -> asked.deck?.let { Deck(it, asked.index, ready = false) }
+            play.deck -> Deck(play.queue.map { it.video }, play.index, ready = true)
+            else -> null
+        }
+    }
+
     /** Dipanggil setiap kali keadaan pemutar berubah. */
     fun follow(play: PlayState) {
         if (play.video == null) {
             closed = false
             if (pending == null) fullscreen = false
         }
-        if (play.video?.id == pending?.id) pending = null
+        val asked = request ?: return
+        if (play.video?.id == asked.video.id && play.deck == (asked.deck != null)) request = null
     }
 
     fun open(video: Video, from: Int?) {
         val play = hub.state.value
         val same = !closed && pending == null && play.video?.id == video.id
-        closed = false
-        full = true
+        show()
         if (same) {
             if (from != null) hub.seekTo(from * 1000L)
             if (!play.wanted) hub.togglePause()
         } else {
-            pending = video
+            request = Request(video)
             hub.open(video, from)
         }
     }
 
     fun playlist(videos: List<Video>, index: Int, title: String) {
+        show()
+        request = Request(videos[index])
+        hub.playlist(videos, index, title)
+    }
+
+    /** Memunculkan halaman tontonnya. */
+    private fun show() {
         closed = false
         full = true
-        pending = videos[index]
-        hub.playlist(videos, index, title)
+        sheet = null
+        missing = null
+    }
+
+    // Shorts.
+
+    /** Memutar deretan Shorts mulai dari yang ke-[index]. [rest] lanjutan daftarnya, kalau ada. */
+    fun shorts(videos: List<Video>, index: Int, rest: Onward?) {
+        val video = videos[index]
+        // Daftar yang dimuat bertahap kadang memuat Shorts yang sama dua kali.
+        val once = videos.distinctBy { it.id }
+        val at = once.indexOfFirst { it.id == video.id }
+        val play = hub.state.value
+        val same = !closed && pending == null && play.deck && play.video?.id == video.id
+        show()
+        fullscreen = false
+        if (same) {
+            if (!play.wanted) hub.togglePause()
+            return
+        }
+        tapped = video.id
+        decks++
+        request = Request(video, once, at)
+        hub.shorts(once, at, rest)
+    }
+
+    /** Menonton Shorts pilihan YouTube, atau kembali ke Shorts yang sedang kecil. */
+    fun browse() {
+        val play = hub.state.value
+        if (!closed && pending == null && play.deck) return expand()
+        hub.pause()
+        show()
+        fullscreen = false
+        decks++
+        val mine = Request(Video("", short = true), emptyList())
+        request = mine
+        scope.launch {
+            val answer = Load.of { Repo.shorts() }
+            // Selama ditunggu, halamannya ditutup atau video lain dibuka.
+            if (request !== mine) return@launch
+            val feed = answer.value
+            val videos = feed?.items?.videos.orEmpty()
+            if (videos.isEmpty()) {
+                missing = answer as? Load.Failed ?: Load.Failed(offline = false)
+            } else {
+                shorts(videos, 0, feed?.more?.let { Onward(From.SHORTS, it) })
+                tapped = null
+            }
+        }
+    }
+
+    /** Gambar diam sebuah Shorts selama videonya belum tampil: gambar pertamanya, atau gambar kartunya. */
+    fun still(id: String): String? = when (id) {
+        "" -> null
+        tapped -> Images.upright(id)
+        else -> Images.first(id)
     }
 
     fun expand() {
@@ -128,6 +246,9 @@ class Tontonan(private val scope: CoroutineScope, private val hub: Hub, private 
         full = false
         fullscreen = false
         panel = null
+        sheet = null
+        // Shorts yang masih dicari belum punya apa-apa untuk dikecilkan.
+        if (request?.video?.id == "") request = null
     }
 
     /** Menghentikan videonya dan menutup halaman tonton. */
@@ -136,7 +257,8 @@ class Tontonan(private val scope: CoroutineScope, private val hub: Hub, private 
         full = false
         fullscreen = false
         panel = null
-        pending = null
+        sheet = null
+        request = null
         hub.close()
     }
 
@@ -199,7 +321,7 @@ class Tontonan(private val scope: CoroutineScope, private val hub: Hub, private 
         loadComments(id, token, null)
     }
 
-    fun sortComments(id: String, name: String, key: String) = loadComments(id, key, name)
+    fun sortComments(id: String, name: String, token: String) = loadComments(id, token, name)
 
     private fun loadComments(id: String, token: String, sort: String?) {
         edit(id) { it.copy(comments = CommentsView(sort = sort, sorts = it.comments?.sorts.orEmpty())) }

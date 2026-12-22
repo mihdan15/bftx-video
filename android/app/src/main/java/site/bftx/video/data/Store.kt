@@ -21,6 +21,11 @@ enum class Leaving(val key: String, val label: String) {
     }
 }
 
+/** Dub yang terakhir dipilih: [Sound.id], atau kode bahasanya saja kalau dipilih di Pengaturan. */
+data class SoundChoice(val id: String, val name: String) {
+    val language: String get() = id.substringBefore('.')
+}
+
 /** Letak video kecil: 0 di tepi kiri atau atas, 1 di tepi kanan atau bawah. */
 data class MiniPlace(val x: Float = 1f, val y: Float = 1f)
 
@@ -32,10 +37,13 @@ data class Settings(
     val mobileCap: Int? = 720,
     /** Setelah video selesai, video berikutnya diputar. */
     val autoplay: Boolean = true,
+    /** Dub yang diputar kalau videonya punya. Null berarti suara asli. */
+    val sound: SoundChoice? = null,
     /** Subtitle ditampilkan kalau videonya punya. */
     val captions: Boolean = false,
     /** Bahasa subtitle yang terakhir dipilih, misalnya `id`. */
     val captionLanguage: String? = null,
+    val captionLook: CaptionLook = CaptionLook(),
     /** Kecepatan putar, 1 berarti biasa. */
     val rate: Float = 1f,
     val leaving: Leaving = Leaving.PICTURE,
@@ -325,8 +333,10 @@ class Store(private val folder: File) {
             .put("quality", put(s.quality))
             .put("mobileCap", put(s.mobileCap))
             .put("autoplay", s.autoplay)
+            .put("sound", put(s.sound?.let { JSONObject().put("id", it.id).put("name", it.name) }))
             .put("captions", s.captions)
             .put("captionLanguage", put(s.captionLanguage))
+            .put("captionLook", lookJson(s.captionLook))
             .put("rate", s.rate.toDouble())
             .put("leaving", s.leaving.key)
             .put("keepHistory", s.keepHistory)
@@ -339,14 +349,35 @@ class Store(private val folder: File) {
                 quality = number(o, "quality", usual.quality),
                 mobileCap = number(o, "mobileCap", usual.mobileCap),
                 autoplay = o.optBoolean("autoplay", usual.autoplay),
+                sound = o.optJSONObject("sound")?.let { sound -> Json.str(sound, "id")?.let { SoundChoice(it, sound.optString("name")) } },
                 captions = o.optBoolean("captions", usual.captions),
                 captionLanguage = Json.str(o, "captionLanguage"),
+                captionLook = o.optJSONObject("captionLook")?.let(::look) ?: usual.captionLook,
                 rate = o.optDouble("rate", usual.rate.toDouble()).toFloat().coerceIn(0.25f, 2f),
                 leaving = Leaving.of(o.optString("leaving")),
                 keepHistory = o.optBoolean("keepHistory", usual.keepHistory),
                 mini = o.optJSONArray("mini")?.let { MiniPlace(share(it.optDouble(0)), share(it.optDouble(1))) } ?: usual.mini,
             )
         }
+
+        private fun lookJson(look: CaptionLook): JSONObject = JSONObject()
+            .put("size", look.size.key)
+            .put("ink", look.ink.key)
+            .put("backing", look.backing.key)
+            .put("edge", look.edge.key)
+            .put("spot", look.spot.key)
+
+        private fun look(o: JSONObject): CaptionLook = CaptionLook(
+            size = part(o, "size", CaptionSize.MEDIUM),
+            ink = part(o, "ink", CaptionInk.WHITE),
+            backing = part(o, "backing", CaptionBacking.MEDIUM),
+            edge = part(o, "edge", CaptionEdge.NONE),
+            spot = part(o, "spot", CaptionSpot.BOTTOM),
+        )
+
+        /** Pilihan yang tidak dikenal, misalnya dari versi yang lebih baru, memakai [usual]. */
+        private inline fun <reified T> part(o: JSONObject, name: String, usual: T): T where T : Enum<T>, T : LookPart =
+            enumValues<T>().firstOrNull { it.key == o.optString(name) } ?: usual
 
         private fun share(number: Double): Float = if (number.isNaN()) 1f else number.toFloat().coerceIn(0f, 1f)
 

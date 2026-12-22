@@ -3,21 +3,21 @@
 //! Windows mengunduh dan mendekode gambarnya sendiri dari daftar HLS yang
 //! sudah ditulis ulang mesin. Segmen suaranya diambil lewat mesin dulu, karena
 //! harus dibungkus ulang ke bentuk yang diterima Windows (lihat
-//! `bftx_video_core::hls::ts`).
+//! `bftx_video_core::hls::ts`). Untuk Shorts semuanya diambil lewat mesin dan
+//! disimpan di RAM (lihat `stash`).
 
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
-use bftx_video_core::hls::{Variant, is_packed_audio};
+use bftx_video_core::hls::{self, Variant, is_packed_audio};
 use bftx_video_core::{Engine, Error, Playable};
 use windows::Foundation::{IReference, PropertyValue, TimeSpan, TypedEventHandler, Uri};
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::MediaPlaybackItem;
 use windows::Media::Streaming::Adaptive::{
     AdaptiveMediaSource, AdaptiveMediaSourceCreationStatus, AdaptiveMediaSourceDownloadCompletedEventArgs,
-    AdaptiveMediaSourceDownloadRequestedDeferral, AdaptiveMediaSourceDownloadRequestedEventArgs,
-    AdaptiveMediaSourceDownloadResult, AdaptiveMediaSourceResourceType,
+    AdaptiveMediaSourceDownloadRequestedEventArgs, AdaptiveMediaSourceResourceType,
 };
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::Streams::InMemoryRandomAccessStream;
@@ -26,28 +26,46 @@ use windows::Web::Http::HttpClient;
 use windows::core::{HSTRING, Interface, Ref, Result};
 
 use super::pace::Pace;
+use super::stash::Stash;
 
-/// Berapa kali satu segmen suara dicoba sebelum menyerah.
-const AUDIO_TRIES: usize = 3;
+/// Berapa kali satu potongan dicoba sebelum menyerah.
+const TRIES: usize = 3;
 /// Sejauh mana video diunduh di depan posisi putar, dalam satuan Windows.
 /// Tanpa batas ini Windows menimbun sampai satu setengah menit, yang memakan
 /// RAM dan kuota untuk bagian yang mungkin tidak ditonton.
 const AHEAD: i64 = 40 * 10_000_000;
+/// Batas yang sama untuk Shorts, yang lebih sering dilewati.
+const AHEAD_SHORT: i64 = 15 * 10_000_000;
+/// Bagian awal Shorts yang diambil sebelum videonya dipasang, dalam detik.
+const WARM: f64 = 5.0;
 
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Unduhan yang ditahan karena masih terlalu jauh di depan.
 pub(super) struct Queue {
+    /// Batas di depan posisi putar.
+    limit: i64,
     /// Posisi putar sekarang.
     position: AtomicI64,
     /// Posisi terdekat yang ditahan, supaya `advance` murah dipanggil.
     nearest: AtomicI64,
     held: Mutex<Vec<(i64, Job)>>,
+    /// Videonya sudah dilepas, jadi yang ditahan tidak perlu diunduh lagi.
+    closed: AtomicBool,
+    /// Jumlah segmen yang pernah diminta Windows.
+    pub(super) requests: AtomicU64,
 }
 
 impl Queue {
-    fn new() -> Queue {
-        Queue { position: AtomicI64::new(0), nearest: AtomicI64::new(i64::MAX), held: Mutex::new(Vec::new()) }
+    fn new(limit: i64) -> Queue {
+        Queue {
+            limit,
+            position: AtomicI64::new(0),
+            nearest: AtomicI64::new(i64::MAX),
+            held: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+            requests: AtomicU64::new(0),
+        }
     }
 
     fn held(&self) -> MutexGuard<'_, Vec<(i64, Job)>> {
@@ -56,9 +74,10 @@ impl Queue {
 
     /// Menjalankan `job` sekarang, atau nanti kalau `start` terlalu jauh.
     fn submit(&self, start: i64, job: Job) {
+        self.requests.fetch_add(1, Ordering::Relaxed);
         {
             let mut held = self.held();
-            if start > self.position.load(Ordering::Relaxed) + AHEAD {
+            if start > self.position.load(Ordering::Relaxed) + self.limit {
                 held.push((start, job));
                 self.nearest.fetch_min(start, Ordering::Relaxed);
                 return;
@@ -75,8 +94,8 @@ impl Queue {
     /// Mencatat posisi putar dan melepas unduhan yang sudah waktunya.
     pub(super) fn advance(&self, position: i64) {
         self.position.store(position, Ordering::Relaxed);
-        if self.nearest.load(Ordering::Relaxed) <= position + AHEAD {
-            self.release(position + AHEAD);
+        if self.nearest.load(Ordering::Relaxed) <= position + self.limit {
+            self.release(position + self.limit);
         }
     }
 
@@ -109,17 +128,31 @@ pub struct Source {
     chosen: Arc<AtomicU32>,
     pub video_id: String,
     pub live: bool,
+    /// Bagian awalnya sudah atau sedang diambil ke simpanan.
+    pub(super) warm: bool,
     /// Panjang menurut YouTube, dipakai sampai pemutar tahu sendiri.
     pub seconds: Option<u32>,
     /// Pilihan kualitas yang diterima Windows, dari yang terkecil.
     pub variants: Vec<Variant>,
+    /// Suara yang dipasang, menunjuk
+    /// [`sounds`](bftx_video_core::hls::Master::sounds) videonya.
+    pub sound: usize,
 }
 
 impl Source {
-    /// Menyerahkan video ke Windows. Menunggu jaringan, jadi dipanggil dari
+    /// Menyerahkan video ke Windows, dengan suara ke-`sound`. Dengan `stash`,
+    /// potongannya disimpan di sana, dan bagian awalnya langsung mulai diambil
+    /// walau videonya belum dipasang. Menunggu jaringan, jadi dipanggil dari
     /// utas kerja, bukan utas jendela.
-    pub fn build(engine: &Arc<Engine>, playable: &Playable, pace: &Arc<Pace>) -> std::result::Result<Source, String> {
-        build(engine, playable, pace).map_err(|err| format!("pemutar Windows menolak video ini: {}", err.message()))
+    pub fn build(
+        engine: &Arc<Engine>,
+        playable: &Playable,
+        sound: usize,
+        pace: &Arc<Pace>,
+        stash: Option<&Arc<Stash>>,
+    ) -> std::result::Result<Source, String> {
+        build(engine, playable, sound, pace, stash.filter(|_| !playable.stream.live))
+            .map_err(|err| format!("pemutar Windows menolak video ini: {}", err.message()))
     }
 
     /// Memilih ulang kualitas, dengan `ahead` detik sudah terunduh di depan.
@@ -136,6 +169,7 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
+        self.queue.closed.store(true, Ordering::Relaxed);
         self.queue.release_all();
         let _ = self.adaptive.Close();
     }
@@ -144,8 +178,13 @@ impl Drop for Source {
 /// Menyuruh Windows mengunduh varian pilihan `pace` mulai segmen berikutnya.
 fn steer(adaptive: &AdaptiveMediaSource, pace: &Pace, variants: &[Variant], chosen: &AtomicU32, ahead: f64) {
     let current = chosen.load(Ordering::Relaxed);
-    let Some(next) = pace.choose(variants, current, ahead).map(|variant| variant.bandwidth) else { return };
-    if next == current {
+    if let Some(next) = pace.choose(variants, current, ahead).map(|variant| variant.bandwidth) {
+        choose(adaptive, next, chosen);
+    }
+}
+
+fn choose(adaptive: &AdaptiveMediaSource, next: u32, chosen: &AtomicU32) {
+    if next == chosen.load(Ordering::Relaxed) {
         return;
     }
     let lock = || -> Result<()> {
@@ -161,8 +200,118 @@ fn steer(adaptive: &AdaptiveMediaSource, pace: &Pace, variants: &[Variant], chos
     }
 }
 
-fn build(engine: &Arc<Engine>, playable: &Playable, pace: &Arc<Pace>) -> Result<Source> {
-    let stream = &playable.stream;
+/// Yang diminta Windows dari satu alamat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    /// Daftar segmen satu varian atau satu suara.
+    List,
+    Picture,
+    Sound,
+}
+
+impl Piece {
+    fn of(kind: AdaptiveMediaSourceResourceType, url: &str) -> Option<Piece> {
+        match kind {
+            AdaptiveMediaSourceResourceType::Manifest => Some(Piece::List),
+            AdaptiveMediaSourceResourceType::MediaSegment if is_packed_audio(url) => Some(Piece::Sound),
+            AdaptiveMediaSourceResourceType::MediaSegment => Some(Piece::Picture),
+            _ => None,
+        }
+    }
+
+    fn mime(self) -> &'static str {
+        match self {
+            Piece::List => "application/vnd.apple.mpegurl",
+            Piece::Picture | Piece::Sound => "video/mp2t",
+        }
+    }
+}
+
+/// Mengunduh potongan lewat mesin.
+#[derive(Clone)]
+struct Loader {
+    engine: Arc<Engine>,
+    user_agent: &'static str,
+    pace: Arc<Pace>,
+    stash: Option<Arc<Stash>>,
+}
+
+impl Loader {
+    /// Isi `url` seperti yang diterima Windows, atau status galatnya.
+    fn load(&self, piece: Piece, url: &str) -> std::result::Result<Arc<Vec<u8>>, u32> {
+        match &self.stash {
+            Some(stash) => stash.fetch(url, || self.download(piece, url)),
+            None => self.download(piece, url).map(Arc::new),
+        }
+    }
+
+    fn download(&self, piece: Piece, url: &str) -> std::result::Result<Vec<u8>, u32> {
+        let mut status = 500;
+        for _ in 0..TRIES {
+            let loaded = match piece {
+                Piece::List => self.engine.segment_list(url, self.user_agent),
+                Piece::Sound => self.engine.audio_segment(url, self.user_agent),
+                Piece::Picture => self.engine.picture_segment(url, self.user_agent).map(|(bytes, seconds)| {
+                    self.pace.measure(bytes.len() as u64, seconds);
+                    bytes
+                }),
+            };
+            match loaded {
+                Ok(bytes) => return Ok(bytes),
+                Err(Error::Status { code, .. }) => {
+                    status = u32::from(code);
+                    // Ditolak, bukan gangguan sesaat.
+                    if (400..500).contains(&code) {
+                        break;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        Err(status)
+    }
+
+    /// Mengambil bagian awal video dari daftar segmen di `list` ke simpanan.
+    fn warm(&self, list: &str) {
+        // Windows menuliskan alamatnya dengan caranya sendiri.
+        let written =
+            |url: &str| -> Result<String> { Ok(Uri::CreateUri(&HSTRING::from(url))?.AbsoluteUri()?.to_string()) };
+        let Ok(list) = written(list) else { return };
+        let Ok(text) = self.load(Piece::List, &list) else { return };
+        let mut seconds = 0.0;
+        for (url, length) in hls::segments(&String::from_utf8_lossy(&text), &list) {
+            let Ok(url) = written(&url) else { return };
+            let piece = if is_packed_audio(&url) { Piece::Sound } else { Piece::Picture };
+            seconds += length;
+            if self.load(piece, &url).is_err() || seconds >= WARM {
+                return;
+            }
+        }
+    }
+}
+
+fn build(
+    engine: &Arc<Engine>,
+    playable: &Playable,
+    sound: usize,
+    pace: &Arc<Pace>,
+    stash: Option<&Arc<Stash>>,
+) -> Result<Source> {
+    let Playable { stream, master } = playable;
+    let first = pace.choose(&master.variants, 0, 0.0).map_or(0, |variant| variant.bandwidth);
+    let loader = Loader {
+        engine: Arc::clone(engine),
+        user_agent: stream.user_agent,
+        pace: Arc::clone(pace),
+        stash: stash.cloned(),
+    };
+    if stash.is_some() {
+        for list in [master.picture(first), master.sound(sound).map(|sound| sound.url.as_str())].into_iter().flatten() {
+            let (loader, list) = (loader.clone(), list.to_owned());
+            thread::spawn(move || loader.warm(&list));
+        }
+    }
+
     // Tanpa ini Windows menyimpan segmen video di tembolok peramban lama di
     // disk.
     let filter = HttpBaseProtocolFilter::new()?;
@@ -172,7 +321,8 @@ fn build(engine: &Arc<Engine>, playable: &Playable, pace: &Arc<Pace>) -> Result<
     http.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(stream.user_agent))?;
 
     let list = InMemoryRandomAccessStream::new()?;
-    list.WriteAsync(&CryptographicBuffer::CreateFromByteArray(playable.master.playlist.as_bytes())?)?.join()?;
+    let text = master.playlist(sound);
+    list.WriteAsync(&CryptographicBuffer::CreateFromByteArray(text.as_bytes())?)?.join()?;
     list.Seek(0)?;
     let address = Uri::CreateUri(&HSTRING::from(stream.manifest.as_str()))?;
     let made = AdaptiveMediaSource::CreateFromStreamWithDownloaderAsync(
@@ -188,52 +338,89 @@ fn build(engine: &Arc<Engine>, playable: &Playable, pace: &Arc<Pace>) -> Result<
     }
     let adaptive = made.MediaSource()?;
 
-    let queue = Arc::new(Queue::new());
-    adaptive.DownloadRequested(&{
-        let (engine, queue) = (Arc::clone(engine), Arc::clone(&queue));
-        let (user_agent, live) = (stream.user_agent, stream.live);
-        TypedEventHandler::new(move |_, args: Ref<AdaptiveMediaSourceDownloadRequestedEventArgs>| {
-            let args = args.ok()?;
-            if args.ResourceType()? != AdaptiveMediaSourceResourceType::MediaSegment {
-                return Ok(());
-            }
-            let url = args.ResourceUri()?.AbsoluteUri()?.to_string();
-            let deferral = args.GetDeferral()?;
-            let job: Job = if is_packed_audio(&url) {
-                audio_job(&engine, url, user_agent, args.Result()?, deferral)
-            } else {
-                Box::new(move || {
-                    let _ = deferral.Complete();
-                })
-            };
-            // Siaran langsung tidak punya bagian yang jauh di depan.
-            let start = if live { None } else { args.Position().and_then(|position| position.Value()).ok() };
-            queue.submit(start.map_or(0, |start| start.Duration), job);
-            Ok(())
-        })
-    })?;
-
     let accepted: Vec<u32> = adaptive.AvailableBitrates()?.into_iter().collect();
     let variants: Vec<Variant> =
-        playable.master.variants.iter().filter(|variant| accepted.contains(&variant.bandwidth)).cloned().collect();
+        master.variants.iter().filter(|variant| accepted.contains(&variant.bandwidth)).cloned().collect();
     let chosen = Arc::new(AtomicU32::new(0));
-    if let Some(first) = pace.choose(&variants, 0, 0.0) {
+    let first = variants.iter().find(|variant| variant.bandwidth == first).or(pace.choose(&variants, 0, 0.0));
+    if let Some(first) = first {
         adaptive.SetInitialBitrate(first.bandwidth)?;
+        choose(&adaptive, first.bandwidth, &chosen);
     }
-    steer(&adaptive, pace, &variants, &chosen, 0.0);
+
+    let queue = Arc::new(Queue::new(if stash.is_some() { AHEAD_SHORT } else { AHEAD }));
+    adaptive.DownloadRequested(&{
+        let (queue, live) = (Arc::clone(&queue), stream.live);
+        let (variants, chosen) = (variants.clone(), Arc::clone(&chosen));
+        TypedEventHandler::new(
+            move |adaptive: Ref<AdaptiveMediaSource>, args: Ref<AdaptiveMediaSourceDownloadRequestedEventArgs>| {
+                let args = args.ok()?;
+                let url = args.ResourceUri()?.AbsoluteUri()?.to_string();
+                let Some(piece) = Piece::of(args.ResourceType()?, &url) else { return Ok(()) };
+                if piece == Piece::List && loader.stash.is_none() {
+                    return Ok(());
+                }
+                let deferral = args.GetDeferral()?;
+                let start = args.Position().and_then(|position| position.Value()).ok();
+                let job: Job = if piece == Piece::Picture && loader.stash.is_none() {
+                    // Diunduh Windows sendiri.
+                    Box::new(move || {
+                        let _ = deferral.Complete();
+                    })
+                } else {
+                    let end = args.ResourceDuration().and_then(|length| length.Value()).ok();
+                    let end = start.zip(end).map(|(start, length)| start.Duration + length.Duration);
+                    let (adaptive, result) = (adaptive.ok()?.clone(), args.Result()?);
+                    let (loader, queue) = (loader.clone(), Arc::clone(&queue));
+                    let (variants, chosen) = (variants.clone(), Arc::clone(&chosen));
+                    Box::new(move || {
+                        let ready = loader.stash.as_ref().and_then(|stash| stash.get(&url));
+                        let give = move |ready: Option<Arc<Vec<u8>>>| {
+                            let loaded = match ready {
+                                Some(bytes) => Ok(bytes),
+                                None if queue.closed.load(Ordering::Relaxed) => Err(410),
+                                None => loader.load(piece, &url),
+                            };
+                            let handed = loaded.and_then(|bytes| {
+                                CryptographicBuffer::CreateFromByteArray(&bytes)
+                                    .and_then(|buffer| result.SetBuffer(&buffer))
+                                    .and_then(|()| result.SetContentType(&HSTRING::from(piece.mime())))
+                                    .map_err(|_| 500)
+                            });
+                            if let Err(status) = handed {
+                                let _ = result.SetExtendedStatus(status);
+                            }
+                            let _ = deferral.Complete();
+                            if let Some(end) = end.filter(|_| piece == Piece::Picture) {
+                                steer(&adaptive, &loader.pace, &variants, &chosen, queue.ahead(end));
+                            }
+                        };
+                        if ready.is_some() {
+                            give(ready);
+                        } else {
+                            thread::spawn(move || give(None));
+                        }
+                    })
+                };
+                // Siaran langsung tidak punya bagian yang jauh di depan.
+                queue.submit(start.filter(|_| !live).map_or(0, |start| start.Duration), job);
+                Ok(())
+            },
+        )
+    })?;
     adaptive.DownloadCompleted(&{
         let (queue, pace, variants, chosen) =
             (Arc::clone(&queue), Arc::clone(pace), variants.clone(), Arc::clone(&chosen));
         TypedEventHandler::new(
             move |adaptive: Ref<AdaptiveMediaSource>, args: Ref<AdaptiveMediaSourceDownloadCompletedEventArgs>| {
                 let (adaptive, args) = (adaptive.ok()?, args.ok()?);
-                if args.ResourceType()? != AdaptiveMediaSourceResourceType::MediaSegment
-                    || is_packed_audio(&args.ResourceUri()?.AbsoluteUri()?.to_string())
-                {
+                let url = args.ResourceUri()?.AbsoluteUri()?.to_string();
+                if Piece::of(args.ResourceType()?, &url) != Some(Piece::Picture) {
                     return Ok(());
                 }
                 // Dihitung sejak jawabannya mulai datang, supaya waktu saat
-                // unduhan ditahan tidak ikut.
+                // unduhan ditahan tidak ikut. Yang diserahkan aplikasi sendiri
+                // tidak punya angka ini.
                 let stats = args.Statistics()?;
                 let (from, to) = (stats.TimeToHeadersReceived()?.Value()?, stats.TimeToLastByteReceived()?.Value()?);
                 let seconds = |span: TimeSpan| span.Duration as f64 / super::TICKS;
@@ -252,48 +439,9 @@ fn build(engine: &Arc<Engine>, playable: &Playable, pace: &Arc<Pace>) -> Result<
         chosen,
         video_id: stream.video_id.clone(),
         live: stream.live,
+        warm: stash.is_some(),
         seconds: stream.seconds,
         variants,
-    })
-}
-
-/// Mengambil segmen suara di utas lain, lalu menyerahkannya ke Windows, yang
-/// menunggu sampai `deferral` diselesaikan.
-fn audio_job(
-    engine: &Arc<Engine>,
-    url: String,
-    user_agent: &'static str,
-    result: AdaptiveMediaSourceDownloadResult,
-    deferral: AdaptiveMediaSourceDownloadRequestedDeferral,
-) -> Job {
-    let engine = Arc::clone(engine);
-    let deliver = move || {
-        let mut status = 500;
-        for _ in 0..AUDIO_TRIES {
-            match engine.audio_segment(&url, user_agent) {
-                Ok(bytes) => {
-                    let handed = CryptographicBuffer::CreateFromByteArray(&bytes)
-                        .and_then(|buffer| result.SetBuffer(&buffer))
-                        .and_then(|()| result.SetContentType(&HSTRING::from("video/mp2t")));
-                    if handed.is_ok() {
-                        let _ = deferral.Complete();
-                        return;
-                    }
-                }
-                Err(Error::Status { code, .. }) => {
-                    status = u32::from(code);
-                    // Ditolak, bukan gangguan sesaat.
-                    if (400..500).contains(&code) {
-                        break;
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-        let _ = result.SetExtendedStatus(status);
-        let _ = deferral.Complete();
-    };
-    Box::new(move || {
-        thread::spawn(deliver);
+        sound,
     })
 }

@@ -18,9 +18,11 @@ use std::thread;
 use std::time::Duration;
 
 use bftx_video_app::account::{AccountState, Personal, Section, Stream};
+use bftx_video_app::captions::{Backing, CaptionLook, Edge, Ink, Size, Spot};
 use bftx_video_app::images::{Fetcher, Images};
 use bftx_video_app::player::{Picture, Snapshot, State};
 use bftx_video_app::queue::Queue;
+use bftx_video_app::reel::Reel;
 use bftx_video_app::store::{Library, Settings};
 use bftx_video_app::theme;
 use bftx_video_app::view::{
@@ -29,8 +31,8 @@ use bftx_video_app::view::{
 };
 use bftx_video_core::Engine;
 use bftx_video_core::model::{
-    ChannelFeed, ChannelPage, ChannelTab, Details, Feed, Filter, Item, LATER, LIKED, PlaylistPage, SearchPage, Shelf,
-    Topic, Video,
+    ChannelFeed, ChannelPage, ChannelTab, Details, Feed, Filter, Item, LATER, LIKED, More, PlaylistPage, SearchPage,
+    Shelf, Topic, Video,
 };
 use bftx_video_core::youtube::Cue;
 use eframe::egui::{
@@ -69,10 +71,13 @@ struct Setup {
     data_folder: Option<PathBuf>,
     watching: Option<Watching>,
     queue: Queue,
+    reel: Option<Reel>,
     countdown: Option<(Video, f64)>,
     player: Snapshot,
     /// Gambar videonya. Kosong selama belum ada gambar yang datang.
     picture: Option<ColorImage>,
+    /// Shorts yang baru ditinggalkan, dan gambarnya.
+    left: Option<(String, ColorImage)>,
     qualities: Vec<u32>,
     fullscreen: bool,
     fetch: Fetcher,
@@ -98,9 +103,11 @@ impl Default for Setup {
             data_folder: None,
             watching: None,
             queue: Queue::default(),
+            reel: None,
             countdown: None,
             player: Snapshot { rate: 1.0, ..Snapshot::default() },
             picture: None,
+            left: None,
             qualities: vec![1080, 720, 480, 360, 240, 144],
             fullscreen: false,
             fetch: Arc::new(|_: &str| Err("uji ini tidak memuat gambar".to_owned())),
@@ -113,6 +120,7 @@ struct Scene {
     images: Images,
     setup: Setup,
     texture: Option<TextureHandle>,
+    left: Option<TextureHandle>,
     /// Semua yang diminta pengguna sejak adegan dibuat.
     actions: Vec<Action>,
 }
@@ -123,6 +131,7 @@ impl eframe::App for Scene {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.images.begin_frame();
         let setup = &self.setup;
+        let picture = |texture: &TextureHandle| Picture { id: texture.id(), size: texture.resolution_vec2() };
         let content = Content {
             route: &setup.route,
             can_go_back: setup.can_go_back,
@@ -142,9 +151,11 @@ impl eframe::App for Scene {
             data_folder: setup.data_folder.as_deref(),
             watching: setup.watching.as_ref(),
             queue: &setup.queue,
+            reel: setup.reel.as_ref(),
             countdown: setup.countdown.as_ref().map(|(video, left)| (video, *left)),
             player: &setup.player,
-            picture: self.texture.as_ref().map(|texture| Picture { id: texture.id(), size: texture.resolution_vec2() }),
+            picture: self.texture.as_ref().map(picture),
+            left: setup.left.as_ref().zip(self.left.as_ref()).map(|((id, _), left)| (id.as_str(), picture(left))),
             qualities: &setup.qualities,
             fullscreen: setup.fullscreen,
         };
@@ -183,9 +194,10 @@ fn build(builder: HarnessBuilder<Scene>, setup: Setup) -> Harness<'static, Scene
         let ctx = &creation.egui_ctx;
         theme::install(ctx);
         let images = Images::new(ctx, Arc::clone(&setup.fetch));
-        let picture = setup.picture.clone();
-        let texture = picture.map(|picture| ctx.load_texture("video-uji", picture, TextureOptions::LINEAR));
-        Scene { state: ViewState::default(), images, setup, texture, actions: Vec::new() }
+        let load = |picture: ColorImage| ctx.load_texture("video-uji", picture, TextureOptions::LINEAR);
+        let texture = setup.picture.clone().map(load);
+        let left = setup.left.clone().map(|(_, picture)| load(picture));
+        Scene { state: ViewState::default(), images, setup, texture, left, actions: Vec::new() }
     })
 }
 
@@ -219,6 +231,11 @@ fn has_button(harness: &Harness<'_, Scene>, label: &str) -> bool {
 
 fn says(harness: &Harness<'_, Scene>, text: &str) -> bool {
     harness.query_by_label(text).is_some()
+}
+
+/// Ada tulisan `text` yang bukan tombol, misalnya judul sebuah rak.
+fn has_heading(harness: &Harness<'_, Scene>, text: &str) -> bool {
+    harness.query_by_role_and_label(Role::Label, text).is_some()
 }
 
 fn key(harness: &mut Harness<'_, Scene>, key: Key) {
@@ -287,6 +304,7 @@ fn watching() -> Watching {
         tracks: stream.captions,
         track: Some(0),
         cues: Load::Ready(vec![cue(100.0, "Baris yang sudah lewat"), cue(238.0, "Keretanya berangkat tepat waktu")]),
+        sounds: bahan::sounds(),
         opening: false,
         ..Watching::started(video)
     }
@@ -301,6 +319,37 @@ fn on_watch_page() -> Setup {
         watching: Some(watching),
         player: playing(),
         picture: Some(frame([640, 360])),
+        fetch: bahan::painter(),
+        ..Setup::default()
+    }
+}
+
+/// Deretan Shorts yang pertamanya belum ditemukan.
+fn empty_reel(search: Load<()>) -> Reel {
+    let mut reel = Reel::of(Vec::new(), 0, None);
+    reel.search = search;
+    reel
+}
+
+/// Halaman Shorts dengan yang kedua dari empat sedang diputar.
+fn on_shorts() -> Setup {
+    let reel = Reel::of(bahan::shorts(), 1, None);
+    let video = reel.current().unwrap().clone();
+    Setup {
+        route: Route::Shorts(1),
+        can_go_back: true,
+        watching: Some(Watching {
+            details: Load::Ready(bahan::details(&video)),
+            comments: Some(Load::Ready(bahan::comments())),
+            tracks: bahan::stream(&video).captions,
+            track: Some(0),
+            cues: Load::Ready(vec![Cue { start: 10.0, end: 20.0, text: "Ayamnya jalan duluan".to_owned() }]),
+            opening: false,
+            ..Watching::started(video)
+        }),
+        reel: Some(reel),
+        player: Snapshot { position: 12.0, length: 41.0, buffered: 30.0, quality: Some(1080), ..playing() },
+        picture: Some(frame([360, 640])),
         fetch: bahan::painter(),
         ..Setup::default()
     }
@@ -374,7 +423,7 @@ fn home_opens_with_a_big_video_and_shelves() {
     harness.run_ok();
     let hero = &bahan::home().hero[0];
     for title in ["Mirip dengan yang baru ditonton", "Shorts"] {
-        assert!(says(&harness, title), "{title}");
+        assert!(has_heading(&harness, title), "{title}");
     }
     for title in ["Video klip terbaru", "Video game yang ramai ditonton", "Sedang live", "Olahraga", "Playlist musik"] {
         assert!(has_button(&harness, &format!("Buka {title}")), "{title}");
@@ -554,6 +603,8 @@ fn sidebar_and_history_buttons_navigate() {
         press(&mut harness, name);
         assert_eq!(taken(&mut harness), [Action::Go(route)], "{name}");
     }
+    press(&mut harness, "Shorts");
+    assert_eq!(taken(&mut harness), [Action::BrowseShorts]);
     press(&mut harness, "Kembali");
     // Tombol maju ada tetapi belum bisa dipakai.
     harness.get_by_role_and_label(Role::Button, "Maju").click();
@@ -697,7 +748,7 @@ fn search_results_open_and_filter() {
         ],
         "penyaring yang sedang dipakai tidak meminta apa-apa"
     );
-    assert!(says(&harness, "Shorts"));
+    assert!(has_heading(&harness, "Shorts"));
 }
 
 #[test]
@@ -862,7 +913,7 @@ fn the_account_home_is_made_of_recommendations() {
     let mut harness = harness_sized(setup, TALL);
     harness.run_ok();
     for title in ["Rekomendasi", "Shorts", "Rekomendasi lainnya"] {
-        assert!(says(&harness, title), "{title}");
+        assert!(has_heading(&harness, title), "{title}");
     }
     for title in ["Lanjutkan menonton", "Terbaru dari langganan"] {
         assert!(has_button(&harness, &format!("Buka {title}")), "{title}");
@@ -1069,6 +1120,10 @@ fn settings_send_their_choices() {
     let mut harness = harness_sized(setup, TALL);
     harness.run_ok();
     press(&mut harness, "720p");
+    press(&mut harness, "Inggris");
+    press_role(&mut harness, Role::RadioButton, "Ukuran: Besar");
+    press_role(&mut harness, Role::RadioButton, "Letak: Atas");
+    assert!(!has_button(&harness, "Kembalikan seperti semula"), "tampilannya masih yang semula");
     for name in
         ["Lanjut ke video berikutnya", "Tampilkan subtitle", "Catat video yang ditonton", "Tampilkan di menu Start"]
     {
@@ -1081,6 +1136,9 @@ fn settings_send_their_choices() {
         taken(&mut harness),
         [
             Action::SetQuality(Some(720)),
+            Action::SetSound(Some("en".to_owned())),
+            Action::SetCaptionLook(CaptionLook { size: Size::Large, ..CaptionLook::default() }),
+            Action::SetCaptionLook(CaptionLook { spot: Spot::Top, ..CaptionLook::default() }),
             Action::SetAutoplay(false),
             Action::ToggleCaptions,
             Action::SetKeepHistory(false),
@@ -1090,6 +1148,24 @@ fn settings_send_their_choices() {
             Action::OpenOutside("https://bftx.site".to_owned()),
         ]
     );
+}
+
+/// Suara dan tampilan yang dipilih saat menonton juga terlihat di Pengaturan.
+#[test]
+fn settings_show_what_was_chosen_while_watching() {
+    let mut setup = Setup { route: Route::Settings, ..Setup::default() };
+    setup.settings.sound = Some("es-US.10".to_owned());
+    setup.settings.caption_look.ink = Ink::Yellow;
+    let mut harness = harness_sized(setup, TALL);
+    harness.run_ok();
+    // Bahasa selain Indonesia dan Inggris ikut ditawarkan selama dipakai, dan
+    // mengekliknya tidak mengubah apa-apa.
+    press(&mut harness, "Spanyol");
+    press_role(&mut harness, Role::RadioButton, "Warna: Kuning");
+    assert_eq!(taken(&mut harness), []);
+    press(&mut harness, "Asli");
+    press(&mut harness, "Kembalikan seperti semula");
+    assert_eq!(taken(&mut harness), [Action::SetSound(None), Action::SetCaptionLook(CaptionLook::default())]);
 }
 
 #[test]
@@ -1293,6 +1369,45 @@ fn gear_menu_sets_quality_speed_and_captions() {
     harness.run_ok();
     press_role(&mut harness, Role::RadioButton, "Inggris (dibuat otomatis)");
     assert_eq!(taken(&mut harness), [Action::SetQuality(Some(360)), Action::SetRate(1.5), Action::SetTrack(Some(1))]);
+}
+
+#[test]
+fn gear_menu_switches_between_the_original_and_its_dubs() {
+    let mut harness = harness(on_watch_page());
+    wake_controls(&mut harness);
+    press(&mut harness, "Setelan video");
+    press(&mut harness, "Audio");
+    press_role(&mut harness, Role::RadioButton, "Inggris");
+    assert_eq!(taken(&mut harness), [Action::SetSound(Some("en.3".to_owned()))]);
+    harness.state_mut().setup.watching.as_mut().unwrap().sound = 2;
+    harness.run_ok();
+    press(&mut harness, "Audio");
+    press_role(&mut harness, Role::RadioButton, "Indonesia");
+    assert_eq!(taken(&mut harness), [Action::SetSound(None)], "yang asli tidak mengunci bahasanya");
+
+    // Video dengan satu suara tidak punya yang dipilih.
+    harness.state_mut().setup.watching.as_mut().unwrap().sounds.truncate(1);
+    harness.run_ok();
+    assert!(has_button(&harness, "Kualitas") && !has_button(&harness, "Audio"));
+}
+
+#[test]
+fn gear_menu_changes_how_captions_look() {
+    let mut harness = harness(on_watch_page());
+    wake_controls(&mut harness);
+    open_look_menu(&mut harness);
+    press_role(&mut harness, Role::RadioButton, "Tepi huruf: Garis");
+    press_role(&mut harness, Role::RadioButton, "Latar: Tidak ada");
+    assert_eq!(
+        taken(&mut harness),
+        [
+            Action::SetCaptionLook(CaptionLook { edge: Edge::Outline, ..CaptionLook::default() }),
+            Action::SetCaptionLook(CaptionLook { backing: Backing::None, ..CaptionLook::default() }),
+        ]
+    );
+    // Kembali ke daftar subtitle, lalu ke daftar utama.
+    press(&mut harness, "Tampilan subtitle");
+    assert!(harness.query_by_role_and_label(Role::RadioButton, "Mati").is_some());
 }
 
 #[test]
@@ -1595,6 +1710,333 @@ fn a_scrolled_video_shrinks_in_place_of_flying() {
     assert!(has_button(&harness, "Sembunyikan video kecil"));
 }
 
+/// Tab Shorts sebuah kanal, yang daftarnya masih ada lanjutannya.
+fn shorts_tab() -> Setup {
+    let mut view = channel_view(ChannelTab::Shorts);
+    let feed = Feed { more: Some("LANJUT".to_owned()), ..bahan::feed(bahan::shorts()) };
+    let tab = TabView { feed: Load::Ready(ChannelFeed { feed, sorts: Vec::new() }), sort: 0, loading_more: false };
+    view.tabs.insert(ChannelTab::Shorts, tab);
+    Setup { route: Route::Channel("UCJalanRel".to_owned()), channel: Some(view), library: used_library(), ..at_home() }
+}
+
+/// Mengerjakan yang dikerjakan aplikasinya saat Shorts ke-`index` dibuka.
+fn open_short(harness: &mut Harness<'_, Scene>, index: usize) {
+    let scene = harness.state_mut();
+    scene.state.deck.reset();
+    scene.setup.route = Route::Shorts(1);
+    scene.setup.reel = Some(Reel::of(bahan::shorts(), index, None));
+    scene.setup.watching = Some(Watching::started(bahan::shorts()[index].clone()));
+}
+
+/// Nama kartu sebuah Shorts dari kanal Kisah Kota.
+fn short_name(video: &Video) -> String {
+    format!("{}, Kisah Kota", video.title)
+}
+
+/// Bilah judul Shorts, yang ikut bergeser bersama videonya.
+fn short_title(harness: &Harness<'_, Scene>, video: &Video) -> Option<Rect> {
+    harness.query_by_role_and_label(Role::Button, &format!("Deskripsi {}", video.title)).map(|node| node.rect())
+}
+
+/// Memutar roda tetikus `notches` takik di `at`. Positif ke atas.
+fn turn_wheel(harness: &mut Harness<'_, Scene>, at: Pos2, notches: f32) {
+    harness.hover_at(at);
+    harness.step();
+    harness.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, notches),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    });
+    harness.step();
+}
+
+#[test]
+fn a_shorts_card_opens_its_whole_row() {
+    let shorts = bahan::shorts();
+    let open = |index: usize, more: Option<(More, String)>| Action::WatchShorts { videos: shorts.clone(), index, more };
+    let mut harness = harness_sized(Setup { route: Route::Search, search: Some(found()), ..Setup::default() }, TALL);
+    harness.run_ok();
+    press(&mut harness, &short_name(&shorts[2]));
+    assert_eq!(taken(&mut harness), [open(2, None)]);
+
+    // Shorts sebuah kanal membawa lanjutan daftarnya.
+    let mut harness = harness_sized(shorts_tab(), TALL);
+    harness.run_ok();
+    taken(&mut harness);
+    press(&mut harness, &short_name(&shorts[1]));
+    let actions = taken(&mut harness);
+    assert!(actions.contains(&open(1, Some((More::Channel, "LANJUT".to_owned())))), "{actions:?}");
+}
+
+#[test]
+fn a_clicked_short_grows_into_its_page() {
+    let shorts = bahan::shorts();
+    let mut harness = in_motion(shorts_tab(), WINDOW);
+    let card = harness.get_by_role_and_label(Role::Button, &short_name(&shorts[1])).rect();
+    tap_at(&mut harness, card.center());
+    assert!(taken(&mut harness).iter().any(|action| matches!(action, Action::WatchShorts { index: 1, .. })));
+    open_short(&mut harness, 1);
+    // Selama gambarnya berpindah dari kartunya, tulisan di atasnya belum ada.
+    harness.run_steps(8);
+    assert!(short_title(&harness, &shorts[1]).is_none() && has_button(&harness, "Shorts berikutnya"));
+    harness.run_steps(16);
+    assert!(short_title(&harness, &shorts[1]).is_some());
+
+    // Dari tempat lain, misalnya tautan, halamannya langsung lengkap.
+    let mut harness = in_motion(Setup { route: Route::Settings, ..Setup::default() }, WINDOW);
+    open_short(&mut harness, 1);
+    harness.step();
+    assert!(short_title(&harness, &shorts[1]).is_some());
+}
+
+#[test]
+fn a_short_has_its_buttons_beside_it() {
+    let video = bahan::shorts()[1].clone();
+    let mut harness = harness(on_shorts());
+    harness.run_ok();
+    for label in [
+        "Suka, 111 rb",
+        "Tonton nanti",
+        "Salin tautan",
+        "Shorts sebelumnya",
+        "Shorts berikutnya",
+        "Langganan Kisah Kota",
+        "Buka kanal Kisah Kota",
+    ] {
+        press(&mut harness, label);
+    }
+    assert_eq!(
+        taken(&mut harness),
+        [
+            Action::ToggleLike(video.clone()),
+            Action::ToggleLater(video.clone()),
+            Action::Copy { text: format!("https://www.youtube.com/shorts/{}", video.id), note: "Tautan disalin" },
+            Action::Previous,
+            Action::Next,
+            Action::ToggleFollow(bahan::channel("Kisah Kota", "1,26 jt subscriber")),
+            Action::Go(Route::Channel("UCKisahKota".to_owned())),
+        ]
+    );
+    assert!(has_button(&harness, "Shorts"), "sisi kirinya tetap ada");
+    assert!(!has_button(&harness, "Tutup video"), "tidak ada video kecil");
+
+    // Kendali di tepi atas videonya.
+    let center = WINDOW.to_pos2() * 0.5 + vec2(112.0, 0.0);
+    harness.hover_at(center);
+    harness.step();
+    harness.hover_at(center + vec2(3.0, 2.0));
+    harness.run_steps(4);
+    for label in ["Jeda", "Bisukan", "Subtitle", "Layar penuh"] {
+        press(&mut harness, label);
+    }
+    let expected = [Action::TogglePause, Action::ToggleMute, Action::ToggleCaptions, Action::SetFullscreen(true)];
+    assert_eq!(taken(&mut harness), expected);
+    // Mengeklik videonya menjeda.
+    harness.hover_at(center);
+    harness.drag_at(center);
+    harness.drop_at(center);
+    harness.run_ok();
+    assert_eq!(taken(&mut harness), [Action::TogglePause]);
+
+    // Yang pertama tidak punya sebelumnya.
+    harness.state_mut().setup.reel.as_mut().unwrap().index = 0;
+    harness.run_steps(40);
+    harness.get_by_role_and_label(Role::Button, "Shorts sebelumnya").click();
+    harness.run_ok();
+    assert_eq!(taken(&mut harness), []);
+}
+
+#[test]
+fn wheel_and_keys_move_between_shorts() {
+    let mut harness = harness(on_shorts());
+    harness.run_ok();
+    let stage = pos2(620.0, 400.0);
+    turn_wheel(&mut harness, stage, -1.0);
+    harness.run_steps(12);
+    turn_wheel(&mut harness, stage, 1.0);
+    assert_eq!(taken(&mut harness), [Action::Next, Action::Previous]);
+    turn_wheel(&mut harness, pos2(100.0, 400.0), -1.0);
+    assert_eq!(taken(&mut harness), [], "di luar halamannya");
+
+    for (pressed, expected) in [
+        (Key::ArrowDown, Action::Next),
+        (Key::ArrowUp, Action::Previous),
+        (Key::N, Action::Next),
+        (Key::Space, Action::TogglePause),
+        (Key::M, Action::ToggleMute),
+        (Key::F, Action::SetFullscreen(true)),
+        (Key::ArrowRight, Action::Seek(17.0)),
+    ] {
+        key(&mut harness, pressed);
+        assert_eq!(taken(&mut harness), [expected], "{pressed:?}");
+        harness.run_steps(12);
+    }
+    key(&mut harness, Key::I);
+    assert_eq!(taken(&mut harness), [], "Shorts tidak mengecil ke pojok");
+}
+
+#[test]
+fn the_next_short_slides_in_from_below() {
+    let shorts = bahan::shorts();
+    let mut harness = in_motion(Setup { left: Some((shorts[1].id.clone(), frame([360, 640]))), ..on_shorts() }, WINDOW);
+    let resting = short_title(&harness, &shorts[1]).unwrap();
+    assert!(short_title(&harness, &shorts[2]).is_none(), "yang lain belum digambar");
+
+    // Yang dikerjakan aplikasinya saat pindah ke Shorts berikutnya.
+    let setup = &mut harness.state_mut().setup;
+    setup.reel.as_mut().unwrap().index = 2;
+    setup.watching = Some(Watching::started(shorts[2].clone()));
+    let mut last = f32::INFINITY;
+    let mut both = 0;
+    for frame in 0..22 {
+        harness.step();
+        let below = short_title(&harness, &shorts[2]);
+        if let (Some(above), Some(below)) = (short_title(&harness, &shorts[1]), below) {
+            both += 1;
+            let height = WINDOW.y - 64.0;
+            assert!(
+                (below.center().y - above.center().y - height).abs() < 1.0,
+                "bingkai {frame}: satu halaman jaraknya"
+            );
+            assert!(below.center().y <= last, "bingkai {frame}: tidak pernah mundur");
+            last = below.center().y;
+        }
+    }
+    assert!((8..=20).contains(&both), "keduanya terlihat selama bergeser: {both} bingkai");
+    assert!(short_title(&harness, &shorts[1]).is_none(), "yang lama sudah pergi");
+    let now = short_title(&harness, &shorts[2]).unwrap();
+    assert!((now.min - resting.min).length() < 1.0, "{now:?} di tempat {resting:?}");
+    harness.run_ok();
+}
+
+#[test]
+fn comments_of_a_short_open_beside_it() {
+    let mut setup = on_shorts();
+    // Komentarnya baru diminta saat lembarnya dibuka.
+    setup.watching.as_mut().unwrap().comments = None;
+    let mut harness = harness(setup);
+    harness.run_ok();
+    assert_eq!(taken(&mut harness), []);
+    press(&mut harness, "Komentar, 5,2 rb");
+    assert_eq!(taken(&mut harness)[0], Action::Comments);
+    harness.state_mut().setup.watching.as_mut().unwrap().comments = Some(Load::Ready(bahan::comments()));
+    harness.run_ok();
+    assert!(says(&harness, "5.284 komentar"));
+    press(&mut harness, "2 balasan");
+    assert_eq!(taken(&mut harness), [Action::Replies("kunci-balasan".to_owned())]);
+
+    // Roda tetikus di atas lembarnya menggulung komentar.
+    let panel = harness.get_by_label("5.284 komentar").rect().center() + vec2(0.0, 200.0);
+    turn_wheel(&mut harness, panel, -1.0);
+    assert_eq!(taken(&mut harness), []);
+    // Tombol Escape menutup lembarnya lebih dulu.
+    key(&mut harness, Key::Escape);
+    harness.run_steps(12);
+    assert_eq!(taken(&mut harness), []);
+    assert!(!says(&harness, "5.284 komentar"));
+
+    // Deskripsinya dibuka dari judulnya, dan lembarnya tetap terbuka di
+    // Shorts berikutnya.
+    press(&mut harness, "Deskripsi Ayam menyeberang");
+    harness.run_steps(12);
+    assert!(says(&harness, "1.204.331 x ditonton · 1 Des 2026") && has_button(&harness, "Tutup deskripsi"));
+    let next = bahan::shorts()[2].clone();
+    let setup = &mut harness.state_mut().setup;
+    setup.reel.as_mut().unwrap().index = 2;
+    let details = Details { description: String::new(), ..bahan::details(&next) };
+    setup.watching = Some(Watching { details: Load::Ready(details), opening: false, ..Watching::started(next) });
+    harness.run_steps(30);
+    assert!(says(&harness, "Shorts ini tanpa deskripsi."));
+    harness.state_mut().setup.watching.as_mut().unwrap().details = failed();
+    harness.run_ok();
+    assert!(says(&harness, "Deskripsinya tidak bisa dimuat."));
+    press(&mut harness, "Coba lagi");
+    press(&mut harness, "Tutup deskripsi");
+    harness.run_steps(12);
+    assert_eq!(taken(&mut harness), [Action::Retry]);
+    assert!(!has_button(&harness, "Tutup deskripsi"));
+}
+
+#[test]
+fn full_screen_shorts_hide_everything_else() {
+    let mut harness = harness(Setup { fullscreen: true, ..on_shorts() });
+    harness.run_steps(24);
+    assert!(!has_button(&harness, "Beranda") && !has_button(&harness, "Jeda"));
+    assert!(!has_button(&harness, "Shorts berikutnya"), "tombolnya hilang kalau penunjuknya diam");
+    wake_controls(&mut harness);
+    press(&mut harness, "Shorts berikutnya");
+    press(&mut harness, "Keluar dari layar penuh");
+    assert_eq!(taken(&mut harness), [Action::Next, Action::SetFullscreen(false)]);
+    turn_wheel(&mut harness, pos2(60.0, 400.0), -1.0);
+    key(&mut harness, Key::Escape);
+    assert_eq!(taken(&mut harness), [Action::Next, Action::SetFullscreen(false)]);
+}
+
+#[test]
+fn shorts_that_do_not_play_or_load_say_so() {
+    let mut setup = on_shorts();
+    setup.watching.as_mut().unwrap().failure = Some("Kata YouTube: Video ini bersifat pribadi".to_owned().into());
+    setup.player = Snapshot { rate: 1.0, ..Snapshot::default() };
+    setup.picture = None;
+    let mut harness = harness(setup);
+    harness.run_ok();
+    assert!(says(&harness, "Video ini tidak bisa diputar di sini"));
+    press(&mut harness, "Coba lagi");
+    press(&mut harness, "Buka di YouTube");
+    press(&mut harness, "Shorts berikutnya");
+    let address = format!("https://www.youtube.com/shorts/{}", bahan::shorts()[1].id);
+    assert_eq!(taken(&mut harness), [Action::RetryVideo, Action::OpenOutside(address), Action::Next]);
+
+    // Deretannya sendiri: masih dicari, atau tidak bisa dimuat.
+    let empty =
+        |search: Load<()>| Setup { route: Route::Shorts(1), reel: Some(empty_reel(search)), ..Setup::default() };
+    let mut harness = harness_sized(empty(Load::Loading), WINDOW);
+    harness.run_steps(4);
+    assert!(says(&harness, "Mencari Shorts"));
+    let mut harness = harness_sized(empty(failed()), WINDOW);
+    harness.run_ok();
+    assert!(says(&harness, OFFLINE));
+    press(&mut harness, "Coba lagi");
+    assert_eq!(taken(&mut harness), [Action::Retry]);
+}
+
+#[test]
+fn a_small_window_fits_a_short_with_its_comments() {
+    let inside = Rect::from_min_size(Pos2::ZERO, SMALLEST);
+    for open in [false, true] {
+        let mut harness = harness_sized(on_shorts(), SMALLEST);
+        harness.run_ok();
+        if open {
+            press(&mut harness, "Komentar, 5,2 rb");
+            harness.run_steps(12);
+        }
+        let names = [
+            "Shorts sebelumnya",
+            "Shorts berikutnya",
+            "Suka, 111 rb",
+            "Komentar, 5,2 rb",
+            "Tonton nanti",
+            "Salin tautan",
+            "Deskripsi Ayam menyeberang",
+            "Buka kanal Kisah Kota",
+            "Langganan Kisah Kota",
+        ];
+        let rects = names.map(|name| harness.get_by_role_and_label(Role::Button, name).rect());
+        for (index, (name, rect)) in names.iter().zip(rects).enumerate() {
+            assert!(inside.contains_rect(rect), "{name} di {rect:?}");
+            for (other, place) in names.iter().zip(rects).skip(index + 1) {
+                assert!(!rect.shrink(1.0).intersects(place), "{name} {rect:?} dan {other} {place:?}");
+            }
+        }
+        if open {
+            let panel = harness.get_by_label("5.284 komentar").rect();
+            assert!(rects.iter().all(|rect| rect.right() < panel.left()), "lembarnya tidak menutupi tombol");
+        }
+    }
+}
+
 #[test]
 fn a_finished_video_counts_down_to_the_next() {
     let next = bahan::videos()[1].clone();
@@ -1848,7 +2290,7 @@ fn potret() {
         library: used_library(),
         ..at_home()
     };
-    let settings = Setup {
+    let settings = || Setup {
         route: Route::Settings,
         library: used_library(),
         data_folder: Some(PathBuf::from("C:\\Users\\Pengguna\\AppData\\Roaming\\BFTX Video")),
@@ -1860,6 +2302,35 @@ fn potret() {
         ..on_watch_page()
     };
     let corner = || Setup { library: used_library(), ..in_the_corner() };
+    let looking = |look: CaptionLook, mut setup: Setup| {
+        setup.settings.captions = true;
+        setup.settings.caption_look = look;
+        setup
+    };
+    let bold = CaptionLook {
+        size: Size::Large,
+        ink: Ink::Yellow,
+        backing: Backing::None,
+        edge: Edge::Outline,
+        ..CaptionLook::default()
+    };
+    let high = CaptionLook {
+        size: Size::Huge,
+        backing: Backing::Thin,
+        edge: Edge::Shadow,
+        spot: Spot::Top,
+        ..CaptionLook::default()
+    };
+    let mut refused = on_shorts();
+    refused.watching.as_mut().unwrap().failure = Some("Kata YouTube: Video ini bersifat pribadi".to_owned().into());
+    refused.picture = None;
+    refused.player = Snapshot { rate: 1.0, ..Snapshot::default() };
+    let unopened = Setup {
+        watching: Some(Watching::started(bahan::shorts()[1].clone())),
+        player: Snapshot { rate: 1.0, ..Snapshot::default() },
+        picture: None,
+        ..on_shorts()
+    };
     let in_state = |account: AccountState| Setup { account, ..at_home() };
     let no_window = "Jendela masuknya tidak bisa dibuka. Komponen Microsoft Edge WebView2 tidak ada di komputer ini.";
     let no_window = no_window.to_owned();
@@ -1890,7 +2361,17 @@ fn potret() {
         ("12-langganan", WINDOW, Setup { route: Route::Subscriptions, library: used_library(), ..at_home() }),
         ("13-langganan-kosong", WINDOW, Setup { route: Route::Subscriptions, ..at_home() }),
         ("14-koleksi", WINDOW, Setup { route: Route::Library, library: used_library(), ..at_home() }),
-        ("15-pengaturan", vec2(1240.0, 1500.0), settings),
+        ("15-pengaturan", vec2(1240.0, 2300.0), settings()),
+        ("54-pengaturan-subtitle", vec2(1240.0, 2300.0), {
+            let mut setup = looking(bold, settings());
+            setup.settings.sound = Some("ja.10".to_owned());
+            setup
+        }),
+        ("55-tonton-audio", WINDOW, captioned(on_watch_page())),
+        ("56-tonton-tampilan", WINDOW, looking(bold, on_watch_page())),
+        ("57-terkecil-tampilan", SMALLEST, looking(CaptionLook::default(), on_watch_page())),
+        ("58-layar-penuh-atas", vec2(1536.0, 864.0), looking(high, Setup { fullscreen: true, ..on_watch_page() })),
+        ("59-video-kecil-atas", WINDOW, looking(high, corner())),
         ("16-tonton", WINDOW, captioned(on_watch_page())),
         ("17-tonton-seluruhnya", vec2(1240.0, 1700.0), on_watch_page()),
         ("18-tonton-antrean", WINDOW, with_queue(on_watch_page())),
@@ -1929,6 +2410,18 @@ fn potret() {
         ("51-tonton-gagal-anak", WINDOW, refused_for_kids()),
         ("52-terkecil-gagal-anak", SMALLEST, refused_for_kids()),
         ("53-video-kecil-gagal-anak", WINDOW, Setup { route: Route::Topic(Topic::Music), ..refused_for_kids() }),
+        ("60-shorts", WINDOW, captioned(on_shorts())),
+        ("61-shorts-komentar", WINDOW, on_shorts()),
+        ("62-shorts-deskripsi", WINDOW, on_shorts()),
+        ("63-shorts-terkecil", SMALLEST, on_shorts()),
+        ("64-shorts-terkecil-komentar", SMALLEST, on_shorts()),
+        ("65-shorts-penuh", vec2(1536.0, 864.0), captioned(Setup { fullscreen: true, ..on_shorts() })),
+        ("66-shorts-gagal", WINDOW, refused),
+        ("67-shorts-membuka", WINDOW, unopened),
+        ("68-shorts-dicari", WINDOW, Setup { watching: None, reel: Some(empty_reel(Load::Loading)), ..on_shorts() }),
+        ("69-shorts-persegi", WINDOW, Setup { picture: Some(frame([480, 480])), ..on_shorts() }),
+        ("70-shorts-besar", vec2(1900.0, 1000.0), on_shorts()),
+        ("71-shorts-kanal", WINDOW, shorts_tab()),
     ];
     // Misalnya "16,17" untuk menggambar dua saja.
     let only = std::env::var("BFTX_VIDEO_POTRET_HANYA").unwrap_or_default();
@@ -1943,6 +2436,33 @@ fn potret() {
         settle(&mut harness);
         match name {
             "01-beranda" | "16-tonton" | "24-layar-penuh" | "26-terkecil-tonton" => wake_controls(&mut harness),
+            "58-layar-penuh-atas" => wake_controls(&mut harness),
+            "55-tonton-audio" => {
+                wake_controls(&mut harness);
+                press(&mut harness, "Setelan video");
+                press(&mut harness, "Audio");
+            }
+            "56-tonton-tampilan" | "57-terkecil-tampilan" => {
+                wake_controls(&mut harness);
+                open_look_menu(&mut harness);
+            }
+            "60-shorts" | "65-shorts-penuh" => {
+                let center = size.to_pos2() * 0.5 + vec2(60.0, 40.0);
+                harness.hover_at(center);
+                harness.step();
+                harness.hover_at(center + vec2(2.0, 2.0));
+                harness.run_steps(4);
+            }
+            "61-shorts-komentar" | "64-shorts-terkecil-komentar" => {
+                press(&mut harness, "Komentar, 5,2 rb");
+                harness.remove_cursor();
+                settle(&mut harness);
+            }
+            "62-shorts-deskripsi" => {
+                press(&mut harness, "Deskripsi Ayam menyeberang");
+                harness.remove_cursor();
+                settle(&mut harness);
+            }
             _ if name.contains("akun-menu") => {
                 harness.get_by_role_and_label(Role::Button, "Akun Google").click();
                 harness.run_steps(6);
@@ -1952,6 +2472,15 @@ fn potret() {
         harness.run_steps(3);
         save(&mut harness, name);
     }
+}
+
+/// Membuka menu tampilan subtitle dari kendali yang sedang tampil.
+fn open_look_menu(harness: &mut Harness<'_, Scene>) {
+    press(harness, "Setelan video");
+    let rows = harness.get_all_by_role_and_label(Role::Button, "Subtitle");
+    rows.filter(|row| row.rect().width() > 100.0).for_each(|row| row.click());
+    harness.run_ok();
+    press(harness, "Tampilan subtitle");
 }
 
 /// Gambar layar untuk situs unduhan di `web/`, dua kali lebih rapat dari
@@ -2068,6 +2597,20 @@ fn painted(builder: HarnessBuilder<Scene>) -> HarnessBuilder<Scene> {
     builder.wgpu_setup(eframe::egui_wgpu::WgpuSetup::CreateNew(setup))
 }
 
+/// Mengeklik `at` dan berhenti tepat di bingkai saat tombolnya dilepas.
+fn tap_at(harness: &mut Harness<'_, Scene>, at: Pos2) {
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.step();
+    harness.event(Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.step();
+}
+
 /// Seperti `potret`, untuk gambar yang diambil di tengah animasinya.
 #[test]
 #[ignore = "butuh penggambar wgpu dan folder tujuan di BFTX_VIDEO_POTRET"]
@@ -2111,16 +2654,7 @@ fn potret_gerak() {
         .next()
         .expect("ada kartu di layar");
     let at = card.rect().min + vec2(150.0, 60.0);
-    harness.hover_at(at);
-    harness.drag_at(at);
-    harness.step();
-    harness.event(Event::PointerButton {
-        pos: at,
-        button: PointerButton::Primary,
-        pressed: false,
-        modifiers: Modifiers::NONE,
-    });
-    harness.step();
+    tap_at(&mut harness, at);
     let scene = harness.state_mut();
     scene.state.deck.reset();
     scene.setup.route = Route::Watch(video.id.clone());
@@ -2134,6 +2668,29 @@ fn potret_gerak() {
     harness.state_mut().setup.route = Route::Topic(Topic::Music);
     harness.run_steps(4);
     save(&mut harness, "32-halaman-berganti");
+
+    // Shorts yang bergeser ke berikutnya.
+    let shorts = bahan::shorts();
+    let mut harness = moving(Setup { left: Some((shorts[1].id.clone(), frame([360, 640]))), ..on_shorts() });
+    harness.remove_cursor();
+    let scene = harness.state_mut();
+    scene.setup.reel.as_mut().unwrap().index = 2;
+    scene.setup.watching = Some(Watching::started(shorts[2].clone()));
+    scene.texture = None;
+    for name in ["72-shorts-bergeser-a", "72-shorts-bergeser-b", "72-shorts-bergeser-c"] {
+        harness.run_steps(4);
+        save(&mut harness, name);
+    }
+
+    // Kartu Shorts yang berpindah ke tempat videonya.
+    let mut harness = moving(shorts_tab());
+    let at = harness.get_by_role_and_label(Role::Button, &short_name(&shorts[1])).rect().center();
+    tap_at(&mut harness, at);
+    open_short(&mut harness, 1);
+    for name in ["73-shorts-dibuka-a", "73-shorts-dibuka-b", "73-shorts-dibuka-c", "73-shorts-dibuka-d"] {
+        harness.run_steps(4);
+        save(&mut harness, name);
+    }
 }
 
 fn save(harness: &mut Harness<'_, Scene>, name: &str) {

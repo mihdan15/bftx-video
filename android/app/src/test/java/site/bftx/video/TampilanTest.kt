@@ -215,6 +215,41 @@ class TampilanTest {
     }
 
     @Test
+    fun `Shorts memenuhi layarnya`() {
+        fun upright(width: Int, height: Int, aspect: Float = PlayState.TALL) = Bentuk.upright(IntRect(0, 0, width, height), aspect, 80)
+        assertEquals("HP panjang: tepinya terpotong sedikit, sisanya di bawah", IntRect(-81, 80, 1161, 2288), upright(1080, 2340))
+        assertEquals("HP pendek: atas dan bawahnya terpotong", IntRect(0, -63, 1080, 1857), upright(1080, 1794))
+        assertEquals("tablet: utuh di tengah", IntRect(847, 0, 1713, 1540), upright(2560, 1540))
+        assertEquals("video persegi utuh di tengah", IntRect(0, 630, 1080, 1710), upright(1080, 2340, 1f))
+
+        fun strip(width: Int, height: Int) = Bentuk(width, height + 60, 80, 240, IntSize(626, 494), 32, 0, filled = false, shorts = 60).strip
+        assertEquals("HP panjang: tulisannya naik sebanyak sisa di bawah gambarnya", 52, strip(1080, 2340))
+        assertEquals("HP pendek tidak punya sisa", 0, strip(1080, 1794))
+        assertEquals("tablet juga tidak", 0, strip(2560, 1540))
+        assertEquals("video biasa tidak memakainya", 0, phone.strip)
+
+        // Selama lembar komentarnya naik, videonya mengecil tanpa lompatan.
+        val heights = (2340 downTo 700).map { upright(1080, it).height }
+        assertTrue(heights.zipWithNext().all { (before, after) -> before - after in -1..3 })
+        assertEquals("di atas lembarnya videonya utuh", 700, heights.last())
+    }
+
+    @Test
+    fun `ruang Shorts berhenti di atas lembarnya`() {
+        val shape = Bentuk(1080, 2400, 80, 240, IntSize(626, 494), 32, 0, filled = false, shorts = 60)
+        val whole = shape.open(PlayState.TALL)
+        assertEquals(IntRect(0, 0, 1080, 2340), whole)
+        assertEquals(whole, shape.above(whole, 0f))
+        assertEquals(IntRect(0, 80, 1080, 2400 - shape.sheet), shape.above(whole, 1f))
+        assertEquals("gambar kecil sistem tetap satu jendela penuh", IntRect(0, 0, 400, 225), Bentuk(400, 225, 0, 0, IntSize(200, 166), 0, 0, filled = true, shorts = 0).open(1f))
+    }
+
+    @Test
+    fun `gambar Shorts selalu punya pengganti`() {
+        for (url in listOf(Images.upright("a"), Images.first("a"))) assertEquals("https://i.ytimg.com/vi/a/hqdefault.jpg", Images.smaller(url))
+    }
+
+    @Test
     fun `layar berputar untuk video melebar saja`() {
         val (up, side) = Arah.TEGAK to Arah.MIRING
         assertEquals("tombol layar penuh memutar layarnya", side, Arah.entered(wide = true, screen = up, follows = true, locked = null))

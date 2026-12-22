@@ -244,14 +244,14 @@ fun RankedStrip(vm: AppVm, videos: List<Video>, width: Dp = 212.dp) {
 
 /** Kartu Shorts dengan gambar tegak. */
 @Composable
-fun ShortCard(vm: AppVm, video: Video, width: Dp, modifier: Modifier = Modifier) {
+fun ShortCard(vm: AppVm, video: Video, width: Dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box(modifier.width(width)) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(SUDUT))
-                .combinedClickable(onClick = { vm.open(video) }, onLongClick = { menu = true }, onLongClickLabel = "Buka pilihan")
+                .combinedClickable(onClick = onClick, onLongClick = { menu = true }, onLongClickLabel = "Buka pilihan")
                 .semantics { contentDescription = spoken(video) },
         ) {
             Box(Modifier.fillMaxWidth().aspectRatio(9f / 16f).clip(RoundedCornerShape(SUDUT)).background(Warna.Permukaan)) {
@@ -288,11 +288,12 @@ private fun ShortMenu(vm: AppVm, video: Video, onDismiss: () -> Unit) {
     }
 }
 
+/** Deretan Shorts. Yang dibuka bisa digeser ke yang lain di deretan ini. */
 @Composable
 fun ShortStrip(vm: AppVm, videos: List<Video>, width: Dp = 138.dp) {
     val shown = once(videos) { it.id }
     LazyRow(contentPadding = DERETAN, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(shown, key = { it.id }) { ShortCard(vm, it, width) }
+        itemsIndexed(shown, key = { _, video -> video.id }) { index, video -> ShortCard(vm, video, width) { vm.shorts(shown, index) } }
     }
 }
 

@@ -3,6 +3,7 @@ package site.bftx.video.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -12,12 +13,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -54,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -86,7 +90,8 @@ fun AppRoot(vm: AppVm, inPicture: Boolean = false, onLeave: (() -> Unit)? = null
     LaunchedEffect(stage == Stage.HIDDEN) { if (stage == Stage.HIDDEN) lembar.reset() }
 
     val filled = stage == Stage.FULL && watch.fullscreen
-    ScreenTurning(vm, play, stage, inPicture)
+    val shorts = stage == Stage.FULL && watch.deck(play) != null
+    ScreenTurning(vm, play, stage, shorts, inPicture)
     SystemBars(hidden = filled && !inPicture)
 
     // Papan ketik ditutup begitu halaman tontonnya menutupi kolom carinya.
@@ -98,8 +103,10 @@ fun AppRoot(vm: AppVm, inPicture: Boolean = false, onLeave: (() -> Unit)? = null
     BackHandler(enabled = vm.signingIn || stage == Stage.FULL || vm.canGoBack || onLeave != null) {
         when {
             vm.signingIn -> vm.cancelSignIn()
-            stage == Stage.FULL && watch.panel != null -> watch.panel = if (watch.panel == Panel.MAIN) null else Panel.MAIN
+            stage == Stage.FULL && watch.panel != null -> watch.panel = watch.panel?.back
+            stage == Stage.FULL && watch.sheet != null -> watch.sheet = null
             stage == Stage.FULL && watch.fullscreen -> watch.showFullscreen(false)
+            shorts -> watch.close()
             stage == Stage.FULL -> watch.shrink()
             vm.canGoBack -> vm.back()
             else -> onLeave?.invoke()
@@ -120,6 +127,10 @@ fun AppRoot(vm: AppVm, inPicture: Boolean = false, onLeave: (() -> Unit)? = null
                 sides.drawWithContent { if (stage != Stage.FULL || !lembar.covers) drawContent() }.then(if (hidden) Modifier.clearAndSetSemantics {} else Modifier),
             )
         }
+        // Halaman di belakang Shorts yang ditutup muncul perlahan.
+        AnimatedVisibility(shorts && lembar.covers && !inPicture, enter = EnterTransition.None, exit = fadeOut(tween(Gerak.HALAMAN))) {
+            Box(Modifier.fillMaxSize().background(Color.Black))
+        }
         if (video != null) {
             Box(Modifier.fillMaxSize().then(sides)) { WatchLayer(vm, play, video, opened, lembar, inPicture) }
         }
@@ -129,6 +140,8 @@ fun AppRoot(vm: AppVm, inPicture: Boolean = false, onLeave: (() -> Unit)? = null
             LoginScreen(onCookies = vm::signedIn, onClose = vm::cancelSignIn)
         }
         val above = when {
+            // Di atas kanal dan judul Shorts-nya.
+            shorts -> 132.dp + with(LocalDensity.current) { lembar.strip.toDp() }
             stage == Stage.FULL -> if (filled) 64.dp else 14.dp
             stage == Stage.MINI && lembar.low -> MENU + JARAK_KECIL + with(LocalDensity.current) { lembar.height.toDp() } + 12.dp
             else -> MENU + 12.dp
@@ -200,17 +213,25 @@ private fun BottomBar(vm: AppVm, navigation: Dp) {
             for (tab in Tab.entries) {
                 val on = tab == vm.tab
                 val ink by animateColorAsState(if (on) Warna.AksenTeks else Warna.Redup, tween(Gerak.WARNA), label = "warna tab")
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().selectable(selected = on, role = Role.Tab) { vm.select(tab) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(tab.icon, contentDescription = null, tint = ink, modifier = Modifier.size(24.dp))
-                    Spacer(Modifier.height(3.dp))
-                    Text(tab.label, style = gaya(11.5.sp, FontWeight.SemiBold, ink), maxLines = 1)
-                }
+                Button(tab.icon, tab.label, ink, Modifier.selectable(selected = on, role = Role.Tab) { vm.select(tab) })
+                // Shorts langsung menonton, jadi tidak punya halaman sendiri di menu ini.
+                if (tab == Tab.HOME) Button(Ikon.Shorts, "Shorts", Warna.Redup, Modifier.clickable(role = Role.Button) { vm.watch.browse() })
             }
         }
+    }
+}
+
+/** Satu tombol di menu bawah. */
+@Composable
+private fun RowScope.Button(icon: ImageVector, label: String, ink: Color, modifier: Modifier) {
+    Column(
+        Modifier.weight(1f).fillMaxHeight().then(modifier),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(label, style = gaya(11.5.sp, FontWeight.SemiBold, ink), maxLines = 1)
     }
 }
 

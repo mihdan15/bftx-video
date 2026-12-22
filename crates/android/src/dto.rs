@@ -3,6 +3,7 @@
 //! berkas koleksi di Windows.
 
 use bftx_video_core::Playable;
+use bftx_video_core::hls::SoundKind;
 use bftx_video_core::model::{
     Channel, ChannelFeed, ChannelPage, ChannelTab, Comment, Comments, Details, Feed, Item, PlaylistPage, SearchPage,
     Shelf, Video,
@@ -75,9 +76,9 @@ pub fn channel_page(page: &ChannelPage) -> Value {
     })
 }
 
-/// Pilihan urutan: namanya, dan kunci untuk memintanya.
+/// Pilihan urutan: namanya, dan kunci lanjutan yang meminta daftarnya.
 fn sorts(list: &[(String, String)]) -> Value {
-    list.iter().map(|(name, key)| json!({ "name": name, "key": key })).collect()
+    list.iter().map(|(name, token)| json!({ "name": name, "token": token })).collect()
 }
 
 pub fn channel_feed(tab: &ChannelFeed) -> Value {
@@ -109,6 +110,7 @@ pub fn details(details: &Details) -> Value {
         "related": videos(&details.related),
         "moreRelated": details.more_related,
         "comments": details.comments,
+        "commentCount": details.comment_count,
         "chapters": chapters,
         "forKids": details.for_kids,
     })
@@ -139,8 +141,9 @@ pub fn comments(comments: &Comments) -> Value {
 }
 
 /// Video yang siap diputar. Daftar HLS-nya memuat alamat IP pengguna, jadi
-/// Kotlin hanya memberikannya ke pemutar. Alamat subtitle dan gambar
-/// pratinjau tidak ikut, karena mesin yang mengambilnya.
+/// Kotlin hanya memberikannya ke pemutar. Alamat tiap suara ada di daftar itu
+/// saja. Alamat subtitle dan gambar pratinjau tidak ikut, karena mesin yang
+/// mengambilnya.
 pub fn playable(playable: &Playable) -> Value {
     let (stream, master) = (&playable.stream, &playable.master);
     let variants: Vec<Value> = master
@@ -153,6 +156,26 @@ pub fn playable(playable: &Playable) -> Value {
                 "height": variant.height,
                 "fps": variant.fps,
                 "bandwidth": variant.bandwidth,
+            })
+        })
+        .collect();
+    let sounds: Vec<Value> = master
+        .sounds
+        .iter()
+        .map(|sound| {
+            let kind = match sound.kind {
+                SoundKind::Original => "original",
+                SoundKind::Dub => "dub",
+                SoundKind::AutoDub => "auto",
+                SoundKind::Described => "described",
+                SoundKind::Other => "other",
+            };
+            json!({
+                "id": sound.id,
+                "name": sound.name,
+                "language": sound.language,
+                "kind": kind,
+                "loudness": sound.loudness,
             })
         })
         .collect();
@@ -179,8 +202,9 @@ pub fn playable(playable: &Playable) -> Value {
         "seconds": stream.seconds,
         "live": stream.live,
         "userAgent": stream.user_agent,
-        "master": master.playlist,
+        "master": master.playlist_with_every_sound(),
         "variants": variants,
+        "sounds": sounds,
         "loudness": master.loudness,
         "storyboard": board,
         "captions": captions,
@@ -197,7 +221,7 @@ pub fn cues(list: &[Cue]) -> Value {
 
 pub fn link(link: &Link) -> Value {
     match link {
-        Link::Video { id, start } => json!({ "kind": "video", "id": id, "start": start }),
+        Link::Video { id, start, short } => json!({ "kind": "video", "id": id, "start": start, "short": short }),
         Link::Playlist(id) => json!({ "kind": "playlist", "id": id }),
         Link::Channel(id) => json!({ "kind": "channel", "id": id }),
         Link::Handle(handle) => json!({ "kind": "handle", "id": handle }),

@@ -28,10 +28,13 @@ object Images {
     /** Gambar tegak sebuah Shorts. */
     fun upright(id: String): String = "https://i.ytimg.com/vi/$id/oar2.jpg"
 
+    /** Gambar pertama sebuah Shorts, sama dengan yang tampil saat videonya mulai. */
+    fun first(id: String): String = "https://i.ytimg.com/vi/$id/frame0.jpg"
+
     /** Pengganti gambar video yang tidak ada di server. */
     fun smaller(url: String): String? {
         val folder = url.substringBeforeLast('/')
-        val missing = url.substringAfterLast('/') in setOf("hq720.jpg", "sddefault.jpg", "oar2.jpg")
+        val missing = url.substringAfterLast('/') in setOf("hq720.jpg", "sddefault.jpg", "oar2.jpg", "frame0.jpg")
         return if (missing && folder.startsWith("https://i.ytimg.com/vi/")) "$folder/hqdefault.jpg" else null
     }
 

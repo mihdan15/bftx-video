@@ -2,14 +2,16 @@
 //! antrean, dan video terkait. Juga video kecil yang tetap tampil saat halaman
 //! lain dibuka, dan yang bisa digeser ke mana saja di lembar isi.
 
+use bftx_video_core::hls::{Sound, SoundKind};
 use bftx_video_core::model::{Chapter, Comment, Comments, Details, Video, clock};
 use bftx_video_core::youtube::{Storyboard, showing};
 use eframe::egui::{
-    self, Align, Align2, Area, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Key, LayerId, Layout, Margin,
-    Modifiers, Order, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, RichText, Role, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, lerp, pos2, vec2,
+    self, Align, Area, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Key, LayerId, Layout, Margin, Modifiers,
+    Order, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, WidgetInfo, lerp, pos2, vec2,
 };
 
+use crate::captions;
 use crate::gerak;
 use crate::images::Images;
 use crate::paint::{self, Side};
@@ -24,7 +26,7 @@ use crate::widgets::{self, Bar, ButtonLook, Icon, PillLook};
 /// Kecepatan putar yang ditawarkan.
 pub const RATES: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 /// Kendali menghilang setelah penunjuk diam selama ini, dalam detik.
-const IDLE: f64 = 2.6;
+pub(crate) const IDLE: f64 = 2.6;
 /// Lama tanda di tengah video tampil, dalam detik.
 const FLASH: f64 = 0.7;
 /// Selama ini batang posisi memakai tujuan lompatan terakhir, karena
@@ -119,7 +121,11 @@ enum Menu {
     Main,
     Quality,
     Speed,
+    /// Suara asli dan dub.
+    Sound,
     Captions,
+    /// Tampilan subtitle.
+    Look,
 }
 
 /// Tanda singkat di tengah video sesudah sebuah tombol ditekan.
@@ -139,7 +145,7 @@ pub struct Deck {
     /// Tinggi gambar video di layar dalam piksel, untuk kualitas otomatis.
     pub height: u32,
     /// Kapan penunjuk terakhir bergerak di atas video.
-    moved: f64,
+    pub(crate) moved: f64,
     /// Tujuan lompatan terakhir dan kapan dimintanya.
     sought: Option<(f64, f64)>,
     flash: Option<Flash>,
@@ -188,11 +194,22 @@ impl Deck {
         seen.map(|seen| seen.rect)
     }
 
+    /// Gambar yang diklik di bingkai lalu untuk membuka videonya.
+    pub(crate) fn take_launch(&mut self, ctx: &Context) -> Option<Launch> {
+        let frame = ctx.cumulative_frame_nr();
+        self.launch.take().filter(|(_, at)| at + 1 >= frame).map(|(launch, _)| launch)
+    }
+
+    /// Tampilan subtitle sedang diatur di menu roda gigi.
+    pub(crate) fn is_styling(&self) -> bool {
+        self.menu == Menu::Look
+    }
+
     /// Memulai perpindahan gambar ke halaman tonton, kalau di bingkai lalu
     /// gambarnya masih di tempat lain atau baru saja diklik di sebuah kartu.
     fn enter_page(&mut self, ctx: &Context, place: Place, clip: Rect) {
         let frame = ctx.cumulative_frame_nr();
-        let launch = self.launch.take().filter(|(_, at)| at + 1 >= frame).map(|(launch, _)| launch);
+        let launch = self.take_launch(ctx);
         let page = self.page_seen.filter(|seen| seen.is_fresh(frame, self.turn));
         if page.is_some_and(|seen| seen.place == place) {
             return;
@@ -242,13 +259,13 @@ impl Deck {
         Some((flight.from.lerp_towards(&rect, t), mix_corners(flight.corners, corners, t), t))
     }
 
-    fn signal(&mut self, icon: Option<Icon>, text: impl Into<String>, now: f64) {
+    pub(crate) fn signal(&mut self, icon: Option<Icon>, text: impl Into<String>, now: f64) {
         self.flash = Some(Flash { icon, text: text.into(), at: now });
     }
 
     /// Posisi untuk ditampilkan: tujuan lompatan selama pemutarnya belum
     /// sampai, lalu posisi pemutarnya.
-    fn position(&mut self, player: f64, now: f64) -> f64 {
+    pub(crate) fn position(&mut self, player: f64, now: f64) -> f64 {
         match self.sought {
             Some((to, at)) if now - at < SEEKING && (player - to).abs() > 1.0 => to,
             Some(_) => {
@@ -306,7 +323,7 @@ fn mini_share(room: Rect, at: Pos2) -> [f32; 2] {
 }
 
 /// Bidang terbesar berbandingan `size` yang muat di tengah `rect`.
-fn fitted(rect: Rect, size: Vec2) -> Rect {
+pub(crate) fn fitted(rect: Rect, size: Vec2) -> Rect {
     if size.x <= 0.0 || size.y <= 0.0 {
         return rect;
     }
@@ -344,7 +361,7 @@ impl Art<'_> {
         let inside = fitted(rect, self.picture.map_or(vec2(16.0, 9.0), |picture| picture.size));
         let corners = if inside == rect { radius } else { CornerRadius::ZERO };
         if self.backdrop && inside.width() < rect.width() - 24.0 {
-            backdrop(ui, images, rect, self.video, radius);
+            backdrop(ui, images, rect, self.video, radius, 1.0);
         }
         if let Some(picture) = self.picture {
             paint::texture(painter, inside, corners, picture.id, paint::WHOLE, Color32::WHITE);
@@ -375,7 +392,8 @@ pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, c
     let now = gerak::now(&ctx);
     let radius = place.corners();
     let shown = fitted(rect, content.picture.map_or(vec2(16.0, 9.0), |picture| picture.size));
-    state.deck.height = (shown.height() * ctx.pixels_per_point()).round() as u32;
+    // Kualitas dinamai menurut sisi pendeknya, juga untuk video tegak.
+    state.deck.height = (shown.size().min_elem() * ctx.pixels_per_point()).round() as u32;
 
     // Gambar yang sedang berpindah digambar di lapis atas, melewati isi
     // halamannya. Kendalinya baru muncul setelah gambarnya sampai.
@@ -391,13 +409,7 @@ pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, c
     };
     let (at, corners) = match flying {
         Some((at, corners, t)) => {
-            let layer = LayerId::new(Order::Middle, Id::unique("video-berpindah"));
-            let mut above = ui.new_child(UiBuilder::new().max_rect(at).layer_id(layer));
-            above.set_opacity(1.0);
-            above.set_clip_rect(clip.intersect(ctx.content_rect()));
-            let shade = Color32::from_black_alpha((150.0 * (std::f32::consts::PI * t).sin()) as u8);
-            paint::glow(above.painter(), at, corners, shade, 36);
-            art.paint(&above, cx.images, at, corners);
+            art.paint(&lifted(ui, at, corners, clip, t), cx.images, at, corners);
             (at, corners)
         }
         None => {
@@ -425,7 +437,7 @@ pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, c
     }
 
     let gear = id.with("setelan");
-    let menu_open = Popup::is_id_open(&ctx, gear.with("menu"));
+    let menu_open = is_gear_open(&ctx, gear);
     let resting = content.player.state != State::Playing;
     let idle = now - state.deck.moved;
     let awake = resting || menu_open || idle < IDLE;
@@ -433,7 +445,13 @@ pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, c
     if flying.is_some() {
         return;
     }
-    captions(ui, rect, state, content, now, opacity);
+    // Bayangan di belakang kendali digambar sebelum subtitlenya, supaya warna
+    // hurufnya tidak ikut gelap.
+    if opacity > 0.01 && !small && content.countdown.is_none() {
+        shades(ui, rect, place, opacity);
+    }
+    let lines = said(&mut state.deck, content, now, menu_open);
+    spoken(ui, rect, &lines, content, place, opacity);
     if small {
         return;
     }
@@ -473,19 +491,32 @@ pub fn screen(ui: &mut Ui, rect: Rect, state: &mut ViewState, cx: &mut Cx<'_>, c
     }
 }
 
+/// Lapis di atas isi halamannya untuk gambar yang sedang berpindah, dengan
+/// bayangan di bawahnya. `at` letak gambarnya setelah sejauh `t`, dari 0
+/// sampai 1.
+pub(crate) fn lifted(ui: &mut Ui, at: Rect, corners: CornerRadius, clip: Rect, t: f32) -> Ui {
+    let layer = LayerId::new(Order::Middle, Id::unique("video-berpindah"));
+    let mut above = ui.new_child(UiBuilder::new().max_rect(at).layer_id(layer));
+    above.set_opacity(1.0);
+    above.set_clip_rect(clip.intersect(ui.ctx().content_rect()));
+    let shade = Color32::from_black_alpha((150.0 * (std::f32::consts::PI * t).sin()) as u8);
+    paint::glow(above.painter(), at, corners, shade, 36);
+    above
+}
+
 /// Latar video yang tidak selebar bidangnya, misalnya Shorts: gambarnya
-/// sendiri, dikaburkan.
-fn backdrop(ui: &Ui, images: &mut Images, rect: Rect, video: &Video, radius: CornerRadius) {
+/// sendiri, dikaburkan. `share` kepekatannya, dari 0 sampai 1.
+pub(crate) fn backdrop(ui: &Ui, images: &mut Images, rect: Rect, video: &Video, radius: CornerRadius, share: f32) {
     let url = widgets::thumbnail(ui, video, 160.0);
     if let Some(shown) = images.blurred(&url) {
         let uv = paint::covering_uv(vec2(1.0, 1.0), rect.size());
-        let tint = Color32::WHITE.gamma_multiply(0.42 * shown.opacity);
+        let tint = Color32::WHITE.gamma_multiply(0.42 * share * shown.opacity);
         paint::texture(ui.painter(), rect, radius, shown.id, uv, tint);
     }
 }
 
 /// Tanda di tengah video yang membesar lalu memudar.
-fn flash(ui: &Ui, rect: Rect, deck: &mut Deck, now: f64) {
+pub(crate) fn flash(ui: &Ui, rect: Rect, deck: &mut Deck, now: f64) {
     let Some(flash) = &deck.flash else { return };
     let age = now - flash.at;
     if age >= FLASH {
@@ -513,34 +544,57 @@ fn flash(ui: &Ui, rect: Rect, deck: &mut Deck, now: f64) {
     }
 }
 
-/// Subtitle yang sedang diucapkan, di bawah gambar. Naik selama kendalinya
-/// tampil, sejauh `raised` dari 0 sampai 1.
-fn captions(ui: &Ui, rect: Rect, state: &mut ViewState, content: &Content<'_>, now: f64, raised: f32) {
-    let Some(watching) = content.watching else { return };
-    let (Some(_), Load::Ready(cues)) = (watching.track, &watching.cues) else { return };
-    if !content.settings.captions || cues.is_empty() {
-        return;
+/// Baris subtitle yang sedang diucapkan. Selama tampilannya diatur di menu
+/// yang terbuka, contohnya yang ditulis selagi tidak ada yang diucapkan.
+pub(crate) fn said<'a>(deck: &mut Deck, content: &Content<'a>, now: f64, menu_open: bool) -> Vec<&'a str> {
+    let Some(watching) = content.watching else { return Vec::new() };
+    let mut lines: Vec<&str> = match &watching.cues {
+        Load::Ready(cues) if content.settings.captions && watching.track.is_some() => {
+            let position = deck.position(content.player.position, now);
+            showing(cues, position).into_iter().flat_map(|cue| cue.text.lines()).collect()
+        }
+        _ => Vec::new(),
+    };
+    if lines.is_empty() && menu_open && deck.is_styling() {
+        lines.push(captions::SAMPLE);
     }
-    let position = state.deck.position(content.player.position, now);
-    let lines: Vec<&str> = showing(cues, position).into_iter().flat_map(|cue| cue.text.lines()).collect();
-    // Bingkai berikutnya tetap diminta selama video berjalan, supaya baris
-    // berikutnya tidak menunggu gambar baru.
+    lines
+}
+
+/// Menulis subtitle di atas video. Menjauh dari tepi gambar selama kendalinya
+/// tampil, sejauh `raised` dari 0 sampai 1.
+fn spoken(ui: &Ui, rect: Rect, lines: &[&str], content: &Content<'_>, place: Place, raised: f32) {
     if lines.is_empty() {
         return;
     }
+    let below = if rect.width() < 420.0 { 12.0 } else { 26.0 + 62.0 * raised };
+    let above = match place {
+        // Di bawah pegangan kartunya.
+        Place::Mini => 20.0,
+        // Di bawah judul videonya.
+        Place::Full => 26.0 + 74.0 * raised,
+        Place::Page | Place::Wide => 22.0,
+    };
+    let room = Rect::from_min_max(rect.min + vec2(0.0, above), rect.max - vec2(0.0, below));
     let size = (rect.height() * 0.041).clamp(12.0, 36.0);
-    let small = rect.width() < 420.0;
-    let mut bottom = rect.bottom() - if small { 12.0 } else { 26.0 + 62.0 * raised };
-    let painter = ui.painter();
-    for line in lines.iter().rev() {
-        let galley = painter.layout((*line).to_owned(), theme::semibold(size), theme::WHITE, rect.width() * 0.86);
-        let area = Align2::CENTER_BOTTOM.align_size_within_rect(
-            galley.size() + vec2(size * 0.7, size * 0.24),
-            Rect::from_min_max(rect.min, pos2(rect.right(), bottom)),
-        );
-        painter.rect_filled(area, size * 0.2, Color32::from_black_alpha(190));
-        painter.galley(area.min + vec2(size * 0.35, size * 0.12), galley, theme::WHITE);
-        bottom = area.top() - 2.0;
+    captions::paint(ui.painter(), room, lines, content.settings.caption_look, size);
+}
+
+/// YouTube menolak memutarnya karena ini video anak. Keterangan videonya bisa
+/// datang belakangan, jadi dilihat saat digambar.
+fn is_for_kids(watching: &Watching, failure: &Failure) -> bool {
+    failure.unexplained && watching.details.ready().is_some_and(|details| details.for_kids)
+}
+
+/// Judul dan alasan kenapa videonya tidak bisa diputar.
+pub(crate) fn explained<'a>(watching: &Watching, failure: &'a Failure) -> (&'static str, &'a str) {
+    if is_for_kids(watching, failure) {
+        (
+            "Video khusus anak-anak tidak bisa diputar di sini",
+            "YouTube hanya memutarnya di situs dan aplikasinya sendiri.",
+        )
+    } else {
+        ("Video ini tidak bisa diputar di sini", failure.reason.as_str())
     }
 }
 
@@ -554,19 +608,10 @@ fn failed(
     failure: &Failure,
     place: Place,
 ) {
-    // Keterangan videonya bisa datang belakangan, jadi dilihat saat digambar.
-    let for_kids = failure.unexplained && watching.details.ready().is_some_and(|details| details.for_kids);
-    let (title, reason) = if for_kids {
-        (
-            "Video khusus anak-anak tidak bisa diputar di sini",
-            "YouTube hanya memutarnya di situs dan aplikasinya sendiri.",
-        )
-    } else {
-        ("Video ini tidak bisa diputar di sini", failure.reason.as_str())
-    };
+    let (title, reason) = explained(watching, failure);
     ui.painter().rect_filled(rect, radius, Color32::from_black_alpha(200));
     if place == Place::Mini {
-        let short = if for_kids { title } else { reason };
+        let short = if is_for_kids(watching, failure) { title } else { reason };
         let mut area = parts::column(ui, rect.shrink2(vec2(36.0, 16.0)), Align::Center);
         area.add_space(rect.height() * 0.28);
         area.add(parts::clamped_label(short, theme::semibold(13.5), theme::TEXT, 3));
@@ -638,6 +683,18 @@ fn up_next(ui: &mut Ui, rect: Rect, radius: CornerRadius, cx: &mut Cx<'_>, next:
     }
 }
 
+/// Bayangan di tepi video, supaya kendali di atasnya terbaca.
+fn shades(ui: &Ui, rect: Rect, place: Place, opacity: f32) {
+    let corners = if place == Place::Page { CornerRadius { nw: 0, ne: 0, sw: 16, se: 16 } } else { CornerRadius::ZERO };
+    let shade = |alpha: f32| Color32::from_black_alpha((alpha * opacity) as u8);
+    let lower = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 150.0_f32.min(rect.height())), rect.max);
+    paint::fade(ui.painter(), lower, corners, shade(215.0), Side::Bottom);
+    if place == Place::Full {
+        let upper = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 120.0));
+        paint::fade(ui.painter(), upper, 0, shade(190.0), Side::Top);
+    }
+}
+
 /// Batang posisi dan tombol-tombol di dasar video.
 #[expect(clippy::too_many_arguments, reason = "semuanya milik satu gambar yang sama")]
 fn controls(
@@ -652,12 +709,7 @@ fn controls(
     now: f64,
 ) {
     let full = place == Place::Full;
-    let corners = if place == Place::Page { CornerRadius { nw: 0, ne: 0, sw: 16, se: 16 } } else { CornerRadius::ZERO };
-    let shade = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 150.0_f32.min(rect.height())), rect.max);
-    paint::fade(ui.painter(), shade, corners, Color32::from_black_alpha(215), Side::Bottom);
     if full {
-        let upper = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 120.0));
-        paint::fade(ui.painter(), upper, 0, Color32::from_black_alpha(190), Side::Top);
         let texts = Rect::from_min_max(rect.min + vec2(28.0, 22.0), pos2(rect.right() - 28.0, rect.top() + 90.0));
         let mut lines = parts::column(ui, texts, Align::Min);
         lines.spacing_mut().item_spacing.y = 3.0;
@@ -687,11 +739,7 @@ fn controls(
         left += button + 2.0;
         widgets::icon_button(ui, area, id.with(salt), icon, label, ButtonLook::Ghost, enabled).clicked()
     };
-    let (icon, label) = match player.state {
-        State::Playing => (Icon::Pause, "Jeda"),
-        State::Ended => (Icon::Replay, "Putar lagi"),
-        _ => (Icon::Play, "Putar"),
-    };
+    let (icon, label) = toggle_face(&player.state);
     if place_button(ui, "putar", icon, label, active) {
         cx.actions.push(Action::TogglePause);
     }
@@ -702,7 +750,7 @@ fn controls(
         cx.actions.push(Action::Next);
     }
     left += 2.0;
-    left = volume(ui, pos2(left, center), button, cx, content, id);
+    left = volume(ui, pos2(left, center), button, true, cx, content, id);
     left += 12.0;
 
     let painter = ui.painter().clone();
@@ -763,26 +811,9 @@ fn controls(
             cx.actions.push(Action::Shrink);
         }
     }
-    let gear = widgets::icon_button(
-        ui,
-        next_area(),
-        id.with("setelan"),
-        Icon::Settings,
-        "Setelan video",
-        ButtonLook::Ghost,
-        true,
-    );
-    if gear.clicked() {
-        state.deck.menu = Menu::Main;
-    }
-    gear_menu(&gear, id.with("setelan").with("menu"), state, cx, content, watching);
+    gear(ui, next_area(), id.with("setelan"), RectAlign::TOP_END, state, cx, content, watching);
     if !watching.tracks.is_empty() {
-        let on = content.settings.captions && watching.track.is_some();
-        let look = if on { ButtonLook::Switch(true) } else { ButtonLook::Ghost };
-        if widgets::icon_button(ui, next_area(), id.with("subtitle"), Icon::Captions, "Subtitle", look, true).clicked()
-        {
-            cx.actions.push(Action::ToggleCaptions);
-        }
+        captions_button(ui, next_area(), id.with("subtitle"), cx, content, watching);
     }
 
     // Nama bab yang sedang diputar, di sela kedua sisinya.
@@ -793,8 +824,41 @@ fn controls(
     }
 }
 
-/// Tombol suara dan batangnya. Mengembalikan tepi kanannya.
-fn volume(ui: &mut Ui, at: Pos2, button: f32, cx: &mut Cx<'_>, content: &Content<'_>, id: Id) -> f32 {
+/// Ikon dan nama tombol putar.
+pub(crate) fn toggle_face(player: &State) -> (Icon, &'static str) {
+    match player {
+        State::Playing => (Icon::Pause, "Jeda"),
+        State::Ended => (Icon::Replay, "Putar lagi"),
+        _ => (Icon::Play, "Putar"),
+    }
+}
+
+/// Tombol untuk menyalakan dan mematikan subtitle.
+pub(crate) fn captions_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    cx: &mut Cx<'_>,
+    content: &Content<'_>,
+    watching: &Watching,
+) {
+    let on = content.settings.captions && watching.track.is_some();
+    let look = if on { ButtonLook::Switch(true) } else { ButtonLook::Ghost };
+    if widgets::icon_button(ui, rect, id, Icon::Captions, "Subtitle", look, true).clicked() {
+        cx.actions.push(Action::ToggleCaptions);
+    }
+}
+
+/// Tombol suara, dan batangnya kalau `slider`. Mengembalikan tepi kanannya.
+pub(crate) fn volume(
+    ui: &mut Ui,
+    at: Pos2,
+    button: f32,
+    slider: bool,
+    cx: &mut Cx<'_>,
+    content: &Content<'_>,
+    id: Id,
+) -> f32 {
     const WIDTH: f32 = 78.0;
     let settings = content.settings;
     let speaker = Rect::from_center_size(pos2(at.x + button / 2.0, at.y), Vec2::splat(button));
@@ -807,6 +871,9 @@ fn volume(ui: &mut Ui, at: Pos2, button: f32, cx: &mut Cx<'_>, content: &Content
     widgets::paint_speaker(ui.painter(), speaker.shrink(button * 0.23), level, theme::WHITE);
     if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label).clicked() {
         cx.actions.push(Action::ToggleMute);
+    }
+    if !slider {
+        return speaker.right();
     }
     let bar = Rect::from_min_size(pos2(speaker.right() + 2.0, at.y - 12.0), vec2(WIDTH, 24.0));
     let slider =
@@ -829,7 +896,7 @@ fn chapter_at(chapters: &[Chapter], at: f64) -> Option<&Chapter> {
 /// Batang posisi dengan sela di tiap pergantian bab, dan pratinjau di atasnya
 /// saat ditunjuk. Mengembalikan detik yang sedang ditampilkan.
 #[expect(clippy::too_many_arguments, reason = "semuanya milik satu gambar yang sama")]
-fn timeline(
+pub(crate) fn timeline(
     ui: &mut Ui,
     bar: Rect,
     screen: Rect,
@@ -972,34 +1039,72 @@ fn rate_name(rate: f64) -> String {
     if (rate - 1.0).abs() < 0.001 { "Normal".to_owned() } else { format!("{rate}x").replace('.', ",") }
 }
 
-/// Menu roda gigi: kualitas, kecepatan, dan subtitle.
-fn gear_menu(
-    button: &egui::Response,
+/// Suara di menu: bahasanya, dengan tanda untuk yang asli.
+fn sound_name(sound: &Sound) -> String {
+    match sound.kind {
+        SoundKind::Original => format!("{} (asli)", sound.name),
+        _ => sound.name.clone(),
+    }
+}
+
+/// Keterangan sebuah suara di daftarnya.
+fn sound_kind(kind: SoundKind) -> Option<&'static str> {
+    match kind {
+        SoundKind::Original => Some("asli"),
+        SoundKind::Dub => Some("dub"),
+        SoundKind::AutoDub => Some("dub otomatis"),
+        SoundKind::Described => Some("deskripsi audio"),
+        SoundKind::Other => None,
+    }
+}
+
+/// Menu tombol roda gigi ber-ID `id` sedang terbuka.
+pub(crate) fn is_gear_open(ctx: &Context, id: Id) -> bool {
+    Popup::is_id_open(ctx, id.with("menu"))
+}
+
+/// Tombol roda gigi dengan menunya: kualitas, kecepatan, suara, dan subtitle.
+/// `align` letak menunya terhadap tombolnya.
+#[expect(clippy::too_many_arguments, reason = "semuanya milik satu gambar yang sama")]
+pub(crate) fn gear(
+    ui: &mut Ui,
+    rect: Rect,
     id: Id,
+    align: RectAlign,
     state: &mut ViewState,
     cx: &mut Cx<'_>,
     content: &Content<'_>,
     watching: &Watching,
 ) {
+    let button = widgets::icon_button(ui, rect, id, Icon::Settings, "Setelan video", ButtonLook::Ghost, true);
+    if button.clicked() {
+        state.deck.menu = Menu::Main;
+    }
     let settings = content.settings;
-    let popup = Popup::menu(button)
-        .id(id)
-        .align(RectAlign::TOP_END)
+    let popup = Popup::menu(&button)
+        .id(id.with("menu"))
+        .align(align)
         .gap(10.0)
         .frame(menu_frame())
-        .width(268.0)
+        .width(312.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     popup.show(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let title = |ui: &mut Ui, text: &str, menu: &mut Menu| {
-            if widgets::menu_row(ui, Some(Icon::Left), text, None, false).clicked() {
-                *menu = Menu::Main;
-            }
+        let line = |ui: &mut Ui| {
             ui.add_space(3.0);
             let line = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 1.0));
             ui.painter().rect_filled(line, 0, theme::LINE);
             ui.add_space(5.0);
         };
+        let title = |ui: &mut Ui, text: &str, menu: &mut Menu, back: Menu| {
+            if widgets::menu_row(ui, Some(Icon::Left), text, None, false).clicked() {
+                *menu = back;
+            }
+            line(ui);
+        };
+        // Tanpa tinggi terkecil, daftarnya terpotong setinggi halaman menu
+        // sebelumnya.
+        let list = || ScrollArea::vertical().max_height(280.0).min_scrolled_height(280.0);
         let playing = content.player.quality.map(|quality| format!("{quality}p"));
         match state.deck.menu {
             Menu::Main => {
@@ -1017,18 +1122,23 @@ fn gear_menu(
                         state.deck.menu = Menu::Speed;
                     }
                 }
+                if let Some(sound) = watching.sounds.get(watching.sound).filter(|_| watching.sounds.len() > 1) {
+                    let name = sound_name(sound);
+                    if widgets::menu_row(ui, Some(Icon::Sound), "Audio", Some(&name), false).clicked() {
+                        state.deck.menu = Menu::Sound;
+                    }
+                }
                 if !watching.tracks.is_empty() {
                     let track =
                         watching.track.filter(|_| settings.captions).and_then(|track| watching.tracks.get(track));
                     let name = track.map_or("Mati", |track| track.name.as_str());
-                    let short: String = name.chars().take(20).collect();
-                    if widgets::menu_row(ui, Some(Icon::Captions), "Subtitle", Some(&short), false).clicked() {
+                    if widgets::menu_row(ui, Some(Icon::Captions), "Subtitle", Some(name), false).clicked() {
                         state.deck.menu = Menu::Captions;
                     }
                 }
             }
             Menu::Quality => {
-                title(ui, "Kualitas", &mut state.deck.menu);
+                title(ui, "Kualitas", &mut state.deck.menu, Menu::Main);
                 let detail = playing.filter(|_| settings.quality.is_none());
                 let auto = settings.quality.is_none();
                 if widgets::option_row(ui, "Otomatis", detail.as_deref(), auto).clicked() {
@@ -1044,7 +1154,7 @@ fn gear_menu(
                 }
             }
             Menu::Speed => {
-                title(ui, "Kecepatan", &mut state.deck.menu);
+                title(ui, "Kecepatan", &mut state.deck.menu, Menu::Main);
                 for rate in RATES {
                     let on = (settings.rate - rate).abs() < 0.001;
                     if widgets::option_row(ui, &rate_name(rate), None, on).clicked() {
@@ -1053,14 +1163,26 @@ fn gear_menu(
                     }
                 }
             }
+            Menu::Sound => {
+                title(ui, "Audio", &mut state.deck.menu, Menu::Main);
+                list().show(ui, |ui| {
+                    for (index, sound) in watching.sounds.iter().enumerate() {
+                        let on = watching.sound == index;
+                        if widgets::option_row(ui, &sound.name, sound_kind(sound.kind), on).clicked() {
+                            // Yang asli berlaku untuk semua video, apa pun
+                            // bahasanya.
+                            let dub = sound.kind != SoundKind::Original;
+                            cx.actions.push(Action::SetSound(dub.then(|| sound.id.clone())));
+                            state.deck.menu = Menu::Main;
+                        }
+                    }
+                });
+            }
             Menu::Captions => {
-                title(ui, "Subtitle", &mut state.deck.menu);
+                title(ui, "Subtitle", &mut state.deck.menu, Menu::Main);
                 let on =
                     |track: Option<usize>| if settings.captions { watching.track == track } else { track.is_none() };
-                // Tanpa tinggi terkecil, daftarnya terpotong setinggi halaman
-                // menu sebelumnya.
-                let list = ScrollArea::vertical().max_height(280.0).min_scrolled_height(280.0);
-                list.show(ui, |ui| {
+                list().show(ui, |ui| {
                     if widgets::option_row(ui, "Mati", None, on(None)).clicked() {
                         cx.actions.push(Action::SetTrack(None));
                         state.deck.menu = Menu::Main;
@@ -1071,6 +1193,19 @@ fn gear_menu(
                             cx.actions.push(Action::SetTrack(Some(index)));
                             state.deck.menu = Menu::Main;
                         }
+                    }
+                });
+                line(ui);
+                if widgets::menu_row(ui, Some(Icon::Letter), "Tampilan subtitle", None, false).clicked() {
+                    state.deck.menu = Menu::Look;
+                }
+            }
+            Menu::Look => {
+                title(ui, "Tampilan subtitle", &mut state.deck.menu, Menu::Captions);
+                Frame::new().inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    if let Some(look) = captions::options(ui, settings.caption_look, 30.0, false) {
+                        cx.actions.push(Action::SetCaptionLook(look));
                     }
                 });
             }
@@ -1118,7 +1253,7 @@ pub fn page(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
                     beside(ui, state, cx, content, watching, false);
                 }
                 ui.add_space(24.0);
-                comments(ui, state, cx, watching, content.player.live);
+                comments(ui, state, cx, watching, content.player.live, true);
                 ui.add_space(30.0);
             });
             if two {
@@ -1344,7 +1479,7 @@ fn description(
 
 /// Bagian tulisan yang diklik: waktu melompat ke sana, tagar dicari, alamat
 /// dibuka.
-fn follow(ui: &Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>, spot: Spot) {
+pub(crate) fn follow(ui: &Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Content<'_>, spot: Spot) {
     match spot {
         Spot::Address(address) => cx.actions.push(Action::OpenLink(address)),
         Spot::Tag(tag) => cx.actions.push(Action::Search(tag)),
@@ -1413,16 +1548,26 @@ fn nearly_visible(ui: &Ui) -> bool {
     ui.cursor().top() < ui.clip_rect().bottom() + AHEAD
 }
 
-fn comments(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, watching: &Watching, live: bool) {
+/// Judul bagian komentar, dengan jumlahnya kalau sudah diketahui.
+pub(crate) fn comments_title(watching: &Watching) -> String {
+    let total = watching.comments.as_ref().and_then(Load::ready).and_then(|comments| comments.total.as_deref());
+    // Dari YouTube totalnya sudah berupa "5.284 Komentar".
+    total.map_or_else(|| "Komentar".to_owned(), str::to_lowercase)
+}
+
+/// Komentar video yang sedang ditonton. `titled` menulis judul bagiannya.
+pub(crate) fn comments(
+    ui: &mut Ui,
+    state: &mut ViewState,
+    cx: &mut Cx<'_>,
+    watching: &Watching,
+    live: bool,
+    titled: bool,
+) {
     let ready = matches!(watching.comments, Some(Load::Ready(_)));
     let key = (&watching.video.id, watching.comment_sort, ready);
     let arrived = gerak::arrival(ui.ctx(), Id::unique("isi-komentar"), key);
     let Some(details) = watching.details.ready() else { return };
-    let title = |ui: &mut Ui, total: Option<&str>| {
-        // Dari YouTube totalnya sudah berupa "5.284 Komentar".
-        let text = total.map_or_else(|| "Komentar".to_owned(), str::to_lowercase);
-        ui.label(RichText::new(text).font(theme::bold(20.0)).color(theme::TEXT));
-    };
     if details.comments.is_none() && live {
         ui.label(RichText::new("Chat").font(theme::bold(20.0)).color(theme::TEXT));
         let text = "Chat siaran langsung hanya bisa dibaca di YouTube.";
@@ -1432,26 +1577,23 @@ fn comments(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, watching: &Watc
         }
         return;
     }
+    if titled {
+        ui.label(RichText::new(comments_title(watching)).font(theme::bold(20.0)).color(theme::TEXT));
+    }
     if details.comments.is_none() {
-        title(ui, None);
         ui.label(RichText::new("Komentar video ini dimatikan.").font(theme::regular(14.0)).color(theme::MUTED));
         return;
     }
     let shown = match &watching.comments {
         None => {
             // Diminta setelah bagian ini hampir terlihat saja.
-            title(ui, None);
             if nearly_visible(ui) {
                 cx.actions.push(Action::Comments);
             }
             return parts::loading_more(ui);
         }
-        Some(Load::Loading) => {
-            title(ui, None);
-            return parts::loading_more(ui);
-        }
+        Some(Load::Loading) => return parts::loading_more(ui),
         Some(Load::Failed { .. }) => {
-            title(ui, None);
             ui.label(RichText::new("Komentar tidak bisa dimuat.").font(theme::regular(14.0)).color(theme::MUTED));
             if parts::text_button(ui, "Coba lagi", theme::ACCENT).clicked() {
                 cx.actions.push(Action::Comments);
@@ -1460,7 +1602,6 @@ fn comments(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, watching: &Watc
         }
         Some(Load::Ready(comments)) => comments,
     };
-    title(ui, shown.total.as_deref());
     if shown.sorts.len() > 1 {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);

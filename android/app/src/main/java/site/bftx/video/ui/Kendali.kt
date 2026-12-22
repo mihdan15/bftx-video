@@ -81,6 +81,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import site.bftx.video.data.CaptionSpot
 import site.bftx.video.data.Chapter
 import site.bftx.video.data.Opened
 import site.bftx.video.data.Video
@@ -115,31 +116,57 @@ private const val LANGKAH = 10
 /** Jarak subtitle dari tepi bawah selama kendalinya tampil: di atas waktu dan garis waktunya. */
 private val NAIK = 62.dp
 
-/** Di gambar kecil, tombol tengahnya ikut naik supaya subtitle dua baris masih terbaca. */
+/** Jarak subtitle dari tepi atas selama kendalinya tampil: di bawah baris tombolnya. */
+private val TURUN = 44.dp
+
+/** Di gambar kecil, tombol tengahnya ikut bergeser supaya subtitle dua baris masih terbaca. */
 private val GESER = 16.dp
 
+/** Bagian atas layar yang tertutup kamera, dalam layar penuh. */
+@Composable
+private fun Modifier.dibawahKamera(fullscreen: Boolean): Modifier =
+    if (fullscreen) windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top)) else this
+
 /**
- * Subtitle di atas gambar. Naik selama kendalinya tampil, dan tidak tampil selama garis waktunya
- * ditarik atau setelah videonya selesai. [state] null untuk gambar kecil sistem, yang tanpa kendali.
+ * Peredup gambar selama kendalinya tampil. Tempatnya di bawah subtitle, supaya warna subtitlenya
+ * tidak ikut meredup.
+ */
+@Composable
+fun Shade(vm: AppVm, video: Video, state: Kendali, modifier: Modifier) {
+    val finished by PlayNotes.finished.collectAsStateWithLifecycle()
+    AnimatedVisibility(
+        visible = state.shown || (finished == video.id && vm.watch.pending == null),
+        modifier = modifier,
+        enter = fadeIn(tween(Gerak.KENDALI)),
+        exit = fadeOut(tween(Gerak.KENDALI)),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.46f)))
+    }
+}
+
+/**
+ * Subtitle di atas gambar. Menjauh dari tepinya selama kendali tampil, dan tidak tampil selama
+ * garis waktunya ditarik atau setelah videonya selesai. [state] null untuk gambar kecil sistem, yang
+ * tanpa kendali.
  */
 @Composable
 fun Captions(vm: AppVm, video: Video, opened: Opened, state: Kendali?, width: Dp, modifier: Modifier) {
     val finished by PlayNotes.finished.collectAsStateWithLifecycle()
     val fullscreen = vm.watch.fullscreen
-    val bottom by animateDpAsState(
+    val top = vm.settings.captionLook.spot == CaptionSpot.TOP
+    val gap by animateDpAsState(
         when {
             state == null -> 4.dp
             !state.shown -> 14.dp
-            fullscreen -> NAIK + 12.dp
-            else -> NAIK
+            else -> (if (top) TURUN else NAIK) + if (fullscreen) 12.dp else 0.dp
         },
         tween(Gerak.KENDALI),
         label = "letak subtitle",
     )
     if (finished == video.id || state?.scrub != null) return
-    Box(modifier, contentAlignment = Alignment.BottomCenter) {
+    Box(modifier.dibawahKamera(fullscreen && top), contentAlignment = if (top) Alignment.TopCenter else Alignment.BottomCenter) {
         val size = if (state == null) 9.sp else if (fullscreen) 18.sp else 14.sp
-        CaptionText(vm, opened, vm.settings, size, width, Modifier.padding(bottom = bottom))
+        CaptionText(vm, opened, vm.settings, size, width, if (top) Modifier.padding(top = gap) else Modifier.padding(bottom = gap))
     }
 }
 
@@ -155,14 +182,14 @@ fun Controls(vm: AppVm, play: PlayState, video: Video, opened: Opened?, state: K
     // Pembaca layar butuh waktu lebih lama, jadi kendalinya tidak hilang sendiri.
     val spoken = remember { context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
     val chosen = vm.watch.panel != null
-    LaunchedEffect(state.shown, chosen, state.scrub != null, state.touched, play.playing) {
+    LaunchedEffect(state, state.shown, chosen, state.scrub != null, state.touched, play.playing) {
         if (state.shown && play.playing && !chosen && state.scrub == null && !spoken) {
             delay(HILANG_MS)
             state.shown = false
         }
     }
     // Video yang dijeda memunculkan kendalinya. Ketukan tetap bisa menyembunyikannya lagi.
-    LaunchedEffect(play.wanted) { if (!play.wanted) state.shown = true }
+    LaunchedEffect(state, play.wanted) { if (!play.wanted) state.shown = true }
 
     Box(modifier) {
         if (failed != null) {
@@ -179,22 +206,22 @@ fun Controls(vm: AppVm, play: PlayState, video: Video, opened: Opened?, state: K
             exit = fadeOut(tween(Gerak.KENDALI)),
             modifier = Modifier.fillMaxSize(),
         ) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.46f))) {
-                val safe = if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)) else Modifier
-                Box(Modifier.fillMaxSize().then(safe).padding(horizontal = if (fullscreen) 14.dp else 2.dp)) {
-                    if (next != null) {
-                        // Selama hitungan mundur tampil, setelan dan garis waktu video yang sudah selesai disembunyikan.
-                        TopRow(vm, video, null, state, Modifier.align(Alignment.TopCenter))
-                        NextCard(vm, next, Modifier.align(Alignment.Center))
-                        return@Box
-                    }
-                    if (state.scrub == null) {
-                        TopRow(vm, video, opened, state, Modifier.align(Alignment.TopCenter), full = true)
-                        val written = !fullscreen && !ended && opened != null && vm.watch.track(opened, vm.settings) != null
-                        CentreRow(vm, play, pending, ended, state, Modifier.align(Alignment.Center).offset(y = if (written) -GESER else 0.dp))
-                    }
-                    BottomRow(vm, play, video, opened, state, Modifier.align(Alignment.BottomCenter))
+            val safe = if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)) else Modifier
+            Box(Modifier.fillMaxSize().then(safe).padding(horizontal = if (fullscreen) 14.dp else 2.dp)) {
+                val above = Modifier.align(Alignment.TopCenter).dibawahKamera(fullscreen)
+                if (next != null) {
+                    // Selama hitungan mundur tampil, setelan dan garis waktu video yang sudah selesai disembunyikan.
+                    TopRow(vm, video, null, state, above)
+                    NextCard(vm, next, Modifier.align(Alignment.Center))
+                    return@Box
                 }
+                if (state.scrub == null) {
+                    TopRow(vm, video, opened, state, above, full = true)
+                    val written = !fullscreen && !ended && opened != null && vm.watch.track(opened, vm.settings) != null
+                    val away = if (vm.settings.captionLook.spot == CaptionSpot.TOP) GESER else -GESER
+                    CentreRow(vm, play, pending, ended, state, Modifier.align(Alignment.Center).offset(y = if (written) away else 0.dp))
+                }
+                BottomRow(vm, play, video, opened, state, Modifier.align(Alignment.BottomCenter))
             }
         }
         if (!state.shown && !ended) {
@@ -202,13 +229,19 @@ fun Controls(vm: AppVm, play: PlayState, video: Video, opened: Opened?, state: K
             if (!fullscreen && !play.live) ThinProgress(vm, Modifier.align(Alignment.BottomStart))
         }
         AnimatedVisibility(state.hurried, Modifier.align(Alignment.TopCenter).padding(top = 14.dp), enter = fadeIn(tween(Gerak.KENDALI)), exit = fadeOut(tween(Gerak.KENDALI))) {
-            Text(
-                "Kecepatan ${rateLabel(Hub.HURRY)}",
-                style = gaya(13.sp, FontWeight.SemiBold, Color.White),
-                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 14.dp, vertical = 7.dp),
-            )
+            HurryMark()
         }
     }
+}
+
+/** Tanda videonya sedang dipercepat karena ditahan. */
+@Composable
+fun HurryMark() {
+    Text(
+        "Kecepatan ${rateLabel(Hub.HURRY)}",
+        style = gaya(13.sp, FontWeight.SemiBold, Color.White),
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 14.dp, vertical = 7.dp),
+    )
 }
 
 /**

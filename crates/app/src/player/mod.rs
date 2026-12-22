@@ -8,6 +8,7 @@
 mod pace;
 mod screen;
 mod source;
+mod stash;
 mod surface;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -24,6 +25,7 @@ pub use pace::Pace;
 pub use screen::{Picture, Screen, adapter};
 use source::Queue;
 pub use source::Source;
+pub use stash::Stash;
 pub use surface::{Latest, SLOTS, Shared, Surfaces};
 
 /// Satuan waktu Windows per detik.
@@ -145,8 +147,20 @@ impl Player {
         self.install(source, from, true);
     }
 
-    /// Memasang ulang video yang sama di posisi yang sama. Gambar terakhir
-    /// tetap tampil sampai yang baru datang.
+    /// Memasang video tanpa memutarnya. Gambar pertamanya disiapkan, jadi
+    /// begitu [`play`](Player::play) dipanggil videonya langsung jalan.
+    pub fn hold(&mut self, source: Source) {
+        self.surfaces.clear();
+        self.install(source, 0.0, false);
+    }
+
+    /// Suara yang sedang dipasang, seperti di [`Source::sound`].
+    pub fn sound(&self) -> Option<usize> {
+        self.source.as_ref().map(|source| source.sound)
+    }
+
+    /// Memasang ulang video yang sama di posisi yang sama, dengan kualitas atau
+    /// suara lain. Gambar terakhir tetap tampil sampai yang baru datang.
     pub fn replace(&mut self, source: Source) {
         let now = self.snapshot();
         // Siaran langsung yang diputar di ujungnya disambung di ujungnya juga.
@@ -164,7 +178,10 @@ impl Player {
         // langsung, yang selalu mulai dari ujungnya.
         let late = (source.live && from > 0.5).then(|| span(from));
         *self.events.from.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = late;
-        source.steer(&self.pace, 0.0);
+        // Yang bagian awalnya sudah diambil dimulai dengan kualitas itu.
+        if !source.warm {
+            source.steer(&self.pace, 0.0);
+        }
         let start = || -> Result<()> {
             self.media.SetSource(&source.item)?;
             let session = self.media.PlaybackSession()?;
@@ -216,6 +233,12 @@ impl Player {
         if let Some(source) = &self.source {
             source.queue.release_all();
         }
+    }
+
+    /// Mengulang videonya dari awal begitu selesai, tanpa berhenti. Untuk
+    /// Shorts.
+    pub fn set_repeat(&self, on: bool) {
+        let _ = self.media.SetIsLoopingEnabled(on);
     }
 
     /// Mengatur kekerasan suara, 0 sampai 1.
@@ -286,6 +309,12 @@ impl Player {
     /// memeriksa kelancaran.
     pub fn offers(&self) -> u64 {
         self.events.offers.load(Ordering::Relaxed)
+    }
+
+    /// Jumlah segmen yang diminta Windows untuk video yang terpasang, untuk
+    /// memeriksa apakah yang sudah terunduh diminta lagi.
+    pub fn requests(&self) -> u64 {
+        self.source.as_ref().map_or(0, |source| source.queue.requests.load(Ordering::Relaxed))
     }
 
     /// Jumlah jalur gambar dan suara yang dikenal Windows, untuk memeriksa

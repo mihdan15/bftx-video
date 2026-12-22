@@ -15,6 +15,9 @@
 //! - `beranda`, `topik:musik`, `langganan`, `koleksi`, `pengaturan`
 //! - `cari:<tulisan>`, `kanal:<id>`, `playlist:<id>`
 //! - `tonton:<id>` atau `tonton:<id>@<detik>`, lalu `nanti`, `suka`, `ikuti`
+//! - `shorts` atau `shorts:<id>`, lalu `roda:1` atau `roda:-1` untuk memutar
+//!   roda tetikus satu takik ke Shorts berikutnya atau sebelumnya, dan
+//!   mengukur berapa lama sampai videonya jalan
 //! - `gulir:<titik>`, `tunjuk:<x>,<y>`, `klik:<x>,<y>`, `kanan:<x>,<y>`,
 //!   `tombol:<nama>`, `ketik:<tulisan>`
 //! - `layarpenuh` dan `layarpenuh:mati`, yang hanya mengubah isi jendela
@@ -64,6 +67,7 @@ enum Step {
     Do(Box<Action>),
     Keep(&'static str),
     Scroll(f32),
+    Turn(f32),
     Point(Pos2),
     Click(Pos2, PointerButton),
     Press(Key),
@@ -108,6 +112,12 @@ fn parse(word: &str) -> Result<Step, String> {
             let video = Video { id: id.to_owned(), ..Video::default() };
             Step::Do(Box::new(Action::Watch { video, from }))
         }
+        "shorts" if value.is_empty() => Step::Do(Box::new(Action::BrowseShorts)),
+        "shorts" => {
+            let video = Video { id: value.to_owned(), short: true, ..Video::default() };
+            Step::Do(Box::new(Action::Watch { video, from: None }))
+        }
+        "roda" => Step::Turn(number()?),
         "nanti" => Step::Keep("nanti"),
         "suka" => Step::Keep("suka"),
         "ikuti" => Step::Keep("ikuti"),
@@ -164,6 +174,19 @@ struct Probe {
     trace: Option<Vec<Mark>>,
     /// Lama pekerjaan aplikasi di bingkai ini.
     logic: Duration,
+    turn: Option<Turn>,
+}
+
+/// Satu takik roda tetikus di halaman Shorts, sampai Shorts berikutnya jalan.
+struct Turn {
+    from: String,
+    /// Yang berikutnya sudah siap sebelum rodanya diputar.
+    ready: bool,
+    playing: Option<Duration>,
+    frames: u32,
+    last_frame: Instant,
+    /// Jarak dua bingkai yang paling lama.
+    longest: Duration,
 }
 
 /// Letak gambar video dan penunjuk di sebuah bingkai, dan lama aplikasinya
@@ -258,6 +281,13 @@ impl Probe {
                 let playing = matches!(app.snapshot().state, State::Playing | State::Paused | State::Ended);
                 !watching.details.is_loading() && (watching.failure.is_some() || playing)
             }),
+            Route::Shorts(_) => {
+                app.reel().is_some_and(|reel| !reel.search.is_loading())
+                    && app.watching().is_some_and(|watching| {
+                        let playing = matches!(app.snapshot().state, State::Playing | State::Paused);
+                        !watching.details.is_loading() && (watching.failure.is_some() || playing)
+                    })
+            }
             _ => true,
         };
         page && app.images().waiting() == 0
@@ -293,6 +323,20 @@ impl Probe {
                     delta: vec2(0.0, -points),
                     phase: TouchPhase::Move,
                     source: MouseWheelSource::Trackpad,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            Step::Turn(notches) => {
+                let from = self.app.watching().map(|watching| watching.video.id.clone()).unwrap_or_default();
+                let ready = self.app.next_is_ready();
+                let last_frame = Instant::now();
+                self.turn = Some(Turn { from, ready, playing: None, frames: 0, last_frame, longest: Duration::ZERO });
+                self.events.push(Event::PointerMoved(self.pointer));
+                self.events.push(Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: vec2(0.0, -notches),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
                     modifiers: Modifiers::NONE,
                 });
             }
@@ -356,6 +400,10 @@ impl Probe {
         println!("  {:?} di detik {:.1} dari {:.1}", snapshot.state, snapshot.position, snapshot.length);
         println!("  antrean: {} video, sekarang nomor {}", queue.videos.len(), queue.index + 1);
         println!("  gambar di {:?}, video kecil di {:?}", self.app.picture_rect(), self.app.settings().mini);
+        if let Some(reel) = self.app.reel() {
+            let ready = if self.app.next_is_ready() { "siap" } else { "belum siap" };
+            println!("  Shorts nomor {} dari {}, berikutnya {ready}", reel.index + 1, reel.videos.len());
+        }
         let Some(watching) = self.app.watching() else { return };
         println!("  video: {} ({})", watching.video.title, watching.video.id);
         let names: Vec<_> = watching.tracks.iter().map(|track| track.name.as_str()).collect();
@@ -377,6 +425,30 @@ impl Probe {
         match step {
             Step::Wait(seconds) => waited.as_secs_f32() >= *seconds,
             Step::Report | Step::Trace(_) => true,
+            Step::Turn(_) => {
+                let state = self.app.snapshot().state;
+                let id = self.app.watching().map(|watching| watching.video.id.as_str());
+                let Some(turn) = &mut self.turn else { return true };
+                if turn.playing.is_none() && state == State::Playing && id != Some(turn.from.as_str()) {
+                    turn.playing = Some(waited);
+                }
+                // Geserannya sendiri selesai kurang dari setengah detik.
+                if waited < Duration::from_millis(500) || (turn.playing.is_none() && waited < AT_MOST) {
+                    return false;
+                }
+                let playing =
+                    turn.playing.map_or_else(|| "tidak jalan".to_owned(), |time| format!("jalan setelah {time:.0?}"));
+                println!(
+                    "  pindah ke {}: {playing}, {} sebelumnya, {} bingkai, jarak terlama {:.0?}, RAM {:.0} MB",
+                    id.unwrap_or("tidak ada"),
+                    if turn.ready { "siap" } else { "belum siap" },
+                    turn.frames,
+                    turn.longest,
+                    memory().0,
+                );
+                self.turn = None;
+                true
+            }
             Step::Drag(_) => {
                 let Some((from, to)) = self.drag else { return true };
                 let share = waited.as_secs_f32() / DRAG;
@@ -505,7 +577,7 @@ impl eframe::App for Probe {
                 }
             }
         }
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.turn.is_some() {
             ctx.request_repaint();
         } else if !matches!(self.now, Some(Step::Measure(_))) {
             ctx.request_repaint_after(Duration::from_millis(30));
@@ -521,6 +593,11 @@ impl eframe::App for Probe {
             }
         }
         let started = Instant::now();
+        if let Some(turn) = &mut self.turn {
+            turn.longest = turn.longest.max(started - turn.last_frame);
+            turn.last_frame = started;
+            turn.frames += 1;
+        }
         eframe::App::ui(&mut self.app, ui, frame);
         let spent = started.elapsed();
         if let Some(trace) = &mut self.trace {
@@ -585,6 +662,7 @@ fn main() -> ExitCode {
                 drag: None,
                 trace: None,
                 logic: Duration::ZERO,
+                turn: None,
             }))
         }),
     );

@@ -1,6 +1,5 @@
 package site.bftx.video.data
 
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -13,6 +12,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import site.bftx.video.EngineError
 import site.bftx.video.engineCall
+import site.bftx.video.play.ShortsApi
 
 /** Permintaan ke akun Google yang sedang dipakai. Diganti tiruan di uji. */
 interface AccountApi {
@@ -40,7 +40,7 @@ interface AccountApi {
 }
 
 /** Permintaan ke mesin, dijalankan di utas jaringan. */
-object Repo : AccountApi {
+object Repo : AccountApi, ShortsApi {
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { readable(block) }
 
     /** Jawaban yang bentuknya tidak dikenal dijadikan galat mesin, supaya tidak menghentikan aplikasi. */
@@ -75,7 +75,7 @@ object Repo : AccountApi {
         Json.channelPage(obj(engineCall("channel", args("id" to id)))) ?: throw EngineError("parse", "halaman kanal tidak dikenal")
     }
 
-    /** Isi tab kanal. [params] dari [ChannelTab.params] atau [Sort.key]. */
+    /** Isi tab kanal. [params] dari [ChannelTab.params]. Urutan lain diminta dengan [more]. */
     suspend fun channelTab(id: String, params: String): ChannelFeed =
         io { Json.channelFeed(obj(engineCall("channel_tab", args("id" to id, "params" to params)))) }
 
@@ -90,31 +90,43 @@ object Repo : AccountApi {
         Json.playlistPage(obj(engineCall("playlist", args("id" to id)))) ?: throw EngineError("parse", "playlist tidak dikenal")
     }
 
+    /** Satu Shorts pilihan YouTube, dan kunci untuk yang sesudahnya. */
+    suspend fun shorts(): Feed = io { Json.feed(obj(engineCall("shorts"))) }
+
+    override suspend fun shortsAfter(id: String): Feed = io { Json.feed(obj(engineCall("shorts_after", args("id" to id)))) }
+
     // Keterangan video ditanyakan halaman tonton dan layanan pemutar. Yang sama hanya diminta sekali.
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val details = ConcurrentHashMap<String, Deferred<Details>>()
+
+    /** Yang terakhir diminta, urut dari yang paling lama. Dipakai dari beberapa utas. */
+    private val details = LinkedHashMap<String, Deferred<Details>>()
 
     suspend fun details(id: String): Details {
-        val asked = details.getOrPut(id) { background.async { Json.details(obj(engineCall("details", args("id" to id)))) } }
+        val asked = synchronized(details) {
+            details.getOrPut(id) {
+                while (details.size >= DETAILS_KEPT) details.remove(details.keys.first())
+                background.async { Json.details(obj(engineCall("details", args("id" to id)))) }
+            }
+        }
         try {
             return asked.await()
         } catch (error: EngineError) {
-            details.remove(id, asked)
+            synchronized(details) { if (details[id] === asked) details.remove(id) }
             throw error
         }
     }
 
     /** Keterangan yang tersimpan dibuang, karena isinya bergantung pada akun yang membacanya. */
-    fun forgetDetails() = details.clear()
+    fun forgetDetails() = synchronized(details) { details.clear() }
 
     /** Keterangan sebuah video dibuang, supaya tombol yang baru ditekan ikut terbaca lain kali. */
     fun forgetDetails(id: String) {
-        details.remove(id)
+        synchronized(details) { details.remove(id) }
     }
 
     /** Memasang keterangan karangan. Hanya untuk pengujian tampilan. */
     fun putDetails(id: String, value: Details) {
-        details[id] = CompletableDeferred(value)
+        synchronized(details) { details[id] = CompletableDeferred(value) }
     }
 
     suspend fun comments(token: String): Comments = io { Json.comments(obj(engineCall("comments", args("token" to token)))) }
@@ -165,4 +177,7 @@ object Repo : AccountApi {
         engineCall("mark", args("kind" to mark.kind, "id" to mark.id, "on" to on))
         Unit
     }
+
+    /** Keterangan dari sebanyak ini video disimpan. Shorts bisa ditonton ratusan sekali buka. */
+    private const val DETAILS_KEPT = 60
 }

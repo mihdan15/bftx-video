@@ -18,11 +18,13 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 
 /**
  * Data untuk video [id]. Alamat `bftx://video/<id>` berisi daftar kualitas dari mesin, dan alamat
- * lain diunduh dengan pengenal peramban yang sama dengan saat mesin meminta videonya.
+ * lain diunduh dengan pengenal peramban yang sama dengan saat mesin meminta videonya. Unduhan yang
+ * [kept] disimpan di berkas sementara.
  */
 @UnstableApi
-private class VideoData(private val id: String) : DataSource {
+private class VideoData(private val id: String, private val kept: Boolean) : DataSource {
     private val http = OkHttpDataSource.Factory(Net.media).createDataSource()
+    private val stored by lazy { Simpanan.over(http) }
     private var open: DataSource? = null
 
     // Kecepatan internet diukur dari unduhan yang sebenarnya saja.
@@ -32,8 +34,10 @@ private class VideoData(private val id: String) : DataSource {
         val source = if (dataSpec.uri.scheme == Items.SCHEME) {
             ByteArrayDataSource(Openings.get(id).master.toByteArray())
         } else {
-            Openings.known(id)?.let { http.setRequestProperty("User-Agent", it.userAgent) }
-            http
+            val opened = Openings.known(id)
+            opened?.let { http.setRequestProperty("User-Agent", it.userAgent) }
+            // Daftar isi siaran langsung berganti terus di alamat yang sama.
+            if (kept && opened?.live != true) stored else http
         }
         open = source
         return source.open(dataSpec)
@@ -69,7 +73,8 @@ class VideoSources : MediaSource.Factory {
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val id = mediaItem.mediaId
-        return HlsMediaSource.Factory(DataSource.Factory { VideoData(id) })
+        val short = Items.video(mediaItem)?.short == true
+        return HlsMediaSource.Factory(DataSource.Factory { VideoData(id, short) })
             .setAllowChunklessPreparation(true)
             .setLoadErrorHandlingPolicy(errors)
             .createMediaSource(mediaItem)

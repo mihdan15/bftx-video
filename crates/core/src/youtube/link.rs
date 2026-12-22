@@ -8,6 +8,8 @@ pub enum Link {
     Video {
         id: String,
         start: Option<u32>,
+        /// Alamatnya milik Shorts.
+        short: bool,
     },
     Playlist(String),
     Channel(String),
@@ -37,19 +39,19 @@ pub fn parse_link(text: &str) -> Option<Link> {
             .find_map(|pair| pair.split_once('=').filter(|(key, value)| *key == name && !value.is_empty()))
             .map(|(_, value)| value)
     };
-    let video = |id: &str| {
-        is_video_id(id)
-            .then(|| Link::Video { id: id.to_owned(), start: field("t").or(field("start")).and_then(seconds) })
+    let video = |id: &str, short: bool| {
+        let start = field("t").or(field("start")).and_then(seconds);
+        is_video_id(id).then(|| Link::Video { id: id.to_owned(), start, short })
     };
 
     let mut parts = path.trim_end_matches('/').split('/');
     let first = parts.next().unwrap_or("");
     if short {
-        return video(first);
+        return video(first, false);
     }
     match first {
-        "watch" => video(field("v")?),
-        "shorts" | "live" | "embed" | "v" => video(parts.next()?),
+        "watch" => video(field("v")?, false),
+        "shorts" | "live" | "embed" | "v" => video(parts.next()?, first == "shorts"),
         "playlist" => Some(Link::Playlist(field("list")?.to_owned())),
         "channel" => parts.next().filter(|id| id.starts_with("UC")).map(|id| Link::Channel(id.to_owned())),
         "c" | "user" => Some(Link::Handle(format!("{first}/{}", parts.next()?))),
@@ -85,11 +87,13 @@ mod tests {
 
     #[test]
     fn recognises_youtube_addresses() {
-        let video = |start| Some(Link::Video { id: "aqz-KE-bpKQ".to_owned(), start });
+        let video = |start| Some(Link::Video { id: "aqz-KE-bpKQ".to_owned(), start, short: false });
+        let short = Some(Link::Video { id: "aqz-KE-bpKQ".to_owned(), start: None, short: true });
         assert_eq!(parse_link("https://www.youtube.com/watch?v=aqz-KE-bpKQ"), video(None));
         assert_eq!(parse_link(" https://youtu.be/aqz-KE-bpKQ?si=abc&t=95 "), video(Some(95)));
         assert_eq!(parse_link("youtube.com/watch?list=PLx&v=aqz-KE-bpKQ&t=1h2m3s"), video(Some(3723)));
-        assert_eq!(parse_link("https://m.youtube.com/shorts/aqz-KE-bpKQ"), video(None));
+        assert_eq!(parse_link("https://m.youtube.com/shorts/aqz-KE-bpKQ?feature=share"), short);
+        assert_eq!(parse_link("https://www.youtube.com/live/aqz-KE-bpKQ"), video(None));
         assert_eq!(parse_link("https://www.youtube.com/playlist?list=PLabc"), Some(Link::Playlist("PLabc".to_owned())));
         assert_eq!(parse_link("https://www.youtube.com/channel/UCabc/videos"), Some(Link::Channel("UCabc".to_owned())));
         assert_eq!(parse_link("https://www.youtube.com/@Blender"), Some(Link::Handle("@Blender".to_owned())));
