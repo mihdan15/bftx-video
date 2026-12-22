@@ -27,6 +27,7 @@ use bftx_video_app::view::{
     self, Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState,
     Watching, WindowAction,
 };
+use bftx_video_core::Engine;
 use bftx_video_core::model::{
     ChannelFeed, ChannelPage, ChannelTab, Details, Feed, Filter, Item, LATER, LIKED, PlaylistPage, SearchPage, Shelf,
     Topic, Video,
@@ -38,6 +39,8 @@ use eframe::egui::{
 };
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, HarnessBuilder};
+
+use crate::bahan::film;
 
 const WINDOW: Vec2 = vec2(1240.0, 800.0);
 const SMALLEST: Vec2 = vec2(900.0, 600.0);
@@ -68,8 +71,8 @@ struct Setup {
     queue: Queue,
     countdown: Option<(Video, f64)>,
     player: Snapshot,
-    /// Ukuran gambar videonya. Kosong selama belum ada gambar yang datang.
-    picture: Option<[usize; 2]>,
+    /// Gambar videonya. Kosong selama belum ada gambar yang datang.
+    picture: Option<ColorImage>,
     qualities: Vec<u32>,
     fullscreen: bool,
     fetch: Fetcher,
@@ -180,7 +183,8 @@ fn build(builder: HarnessBuilder<Scene>, setup: Setup) -> Harness<'static, Scene
         let ctx = &creation.egui_ctx;
         theme::install(ctx);
         let images = Images::new(ctx, Arc::clone(&setup.fetch));
-        let texture = setup.picture.map(|size| ctx.load_texture("video-uji", frame(size), TextureOptions::LINEAR));
+        let picture = setup.picture.clone();
+        let texture = picture.map(|picture| ctx.load_texture("video-uji", picture, TextureOptions::LINEAR));
         Scene { state: ViewState::default(), images, setup, texture, actions: Vec::new() }
     })
 }
@@ -296,7 +300,7 @@ fn on_watch_page() -> Setup {
         queue: Queue { title: None, videos: vec![watching.video.clone()], index: 0 },
         watching: Some(watching),
         player: playing(),
-        picture: Some([640, 360]),
+        picture: Some(frame([640, 360])),
         fetch: bahan::painter(),
         ..Setup::default()
     }
@@ -1817,7 +1821,7 @@ fn potret() {
         setup.queue = Queue::playlist("Kereta dari Ujung ke Ujung".to_owned(), bahan::videos(), 0);
         setup
     };
-    let upright = Setup { picture: Some([360, 640]), ..on_watch_page() };
+    let upright = Setup { picture: Some(frame([360, 640])), ..on_watch_page() };
     let mut private = on_watch_page();
     private.watching.as_mut().unwrap().failure = Some("Kata YouTube: Video ini bersifat pribadi".to_owned().into());
     private.picture = None;
@@ -1948,6 +1952,110 @@ fn potret() {
         harness.run_steps(3);
         save(&mut harness, name);
     }
+}
+
+/// Gambar layar untuk situs unduhan di `web/`, dua kali lebih rapat dari
+/// potret biasa. Isinya film terbuka Blender, dan potongan adegan, bab, dan
+/// lembar pratinjaunya diambil dari YouTube saat itu juga:
+///
+/// ```text
+/// BFTX_VIDEO_POTRET=/folder/tujuan cargo test -p bftx-video-app --test tampilan potret_situs -- --ignored
+/// ```
+#[test]
+#[ignore = "butuh jaringan, penggambar wgpu, dan folder tujuan di BFTX_VIDEO_POTRET"]
+fn potret_situs() {
+    let engine = Arc::new(Engine::new());
+    let films = film::all();
+    let base = || Setup { library: film::library(), fetch: film::pictures(Arc::clone(&engine)), ..Setup::default() };
+    let open = |setup: Setup| {
+        let mut harness = build(painted(builder(WINDOW).with_pixels_per_point(2.0).with_render_cursor(false)), setup);
+        // Yang ditunjuk video besarnya, supaya tidak berganti selama dimuat.
+        harness.hover_at(pos2(WINDOW.x * 0.55, 200.0));
+        settle(&mut harness);
+        harness
+    };
+    let playing = |position: f64, video: &Video| Snapshot {
+        position,
+        buffered: position + 48.0,
+        length: f64::from(video.seconds.unwrap_or_default()),
+        quality: Some(1080),
+        ..playing()
+    };
+
+    let mut home = open(Setup { home: film::home(), ..base() });
+    home.remove_cursor();
+    home.run_steps(3);
+    save(&mut home, "beranda");
+
+    // Bab dan pratinjaunya dari videonya sendiri. Video terkait dan komentar
+    // dari orang lain tidak ikut.
+    let watched = film::named("Sprite");
+    let details = engine.youtube.details(&watched.id).expect("keterangan filmnya bisa dibaca");
+    let stream = engine.youtube.stream(&watched.id).expect("jalur filmnya bisa dibaca");
+    let mut channel = details.channel.clone();
+    channel.avatar = None;
+    let details = Details {
+        title: watched.title.clone(),
+        channel,
+        related: films.iter().filter(|film| film.id != watched.id).cloned().collect(),
+        more_related: None,
+        comments: None,
+        ..details
+    };
+    let watching = Watching {
+        details: Load::Ready(details),
+        storyboard: stream.storyboard,
+        tracks: stream.captions,
+        opening: false,
+        ..Watching::started(watched.clone())
+    };
+    let mut watch = open(Setup {
+        route: Route::Watch(watched.id.clone()),
+        can_go_back: true,
+        queue: Queue::playlist("Film terbuka Blender".to_owned(), films.clone(), 1),
+        watching: Some(watching.clone()),
+        player: playing(158.0, &watched),
+        picture: Some(film::frame(&engine, &watched)),
+        ..base()
+    });
+    wake_controls(&mut watch);
+    let bar = watch.get_by_role_and_label(Role::Slider, "Posisi").rect();
+    let at = pos2(bar.left() + bar.width() * 0.14, bar.center().y);
+    watch.hover_at(at);
+    settle(&mut watch);
+    // Kendalinya sudah menghilang selama lembar pratinjaunya dimuat.
+    watch.hover_at(at + vec2(1.0, 0.0));
+    watch.run_steps(4);
+    save(&mut watch, "tonton");
+
+    let small = film::named("Big Buck");
+    let results = ["Spring", "WING", "CHARGE", "Sprite", "SINGULARITY"].map(film::named).to_vec();
+    let results = SearchPage { feed: bahan::feed(results), ..SearchPage::default() };
+    let mut search = open(Setup {
+        route: Route::Search,
+        search: Some(Search {
+            id: 1,
+            query: "film blender".to_owned(),
+            filter: Filter::All,
+            page: Load::Ready(results),
+            loading_more: false,
+        }),
+        can_go_back: true,
+        queue: Queue { title: None, videos: vec![small.clone()], index: 0 },
+        watching: Some(Watching { opening: false, ..Watching::started(small.clone()) }),
+        player: playing(238.0, &small),
+        picture: Some(film::frame(&engine, &small)),
+        ..base()
+    });
+    search.state_mut().state.query = "film blender".to_owned();
+    search.remove_cursor();
+    search.run_steps(4);
+    save(&mut search, "video-kecil");
+
+    let mut library = open(Setup { route: Route::Library, ..base() });
+    library.remove_cursor();
+    library.run_steps(4);
+    save(&mut library, "koleksi");
 }
 
 /// Potret digambar kartu grafis. Penggambar bawaan alat ujinya memakai

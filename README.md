@@ -4,6 +4,15 @@ Aplikasi menonton YouTube untuk Windows 10 dan 11, ditulis dengan Rust. Bisa dip
 
 Versi 0.2.1, 22 Desember 2026.
 
+## Unduh
+
+Unduh di [video.bftx.site](https://video.bftx.site) atau di halaman [Releases](https://github.com/mihdan15/bftx-video/releases).
+
+- `bftx-video-0.2.1-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
+- `bftx-video-0.2.1-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+
+Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
+
 ## Fitur
 
 - Beranda dengan spanduk dan rak bergambar: video yang belum selesai ditonton, unggahan terbaru dari kanal langganan, saran dari tontonan terakhir, video klip, game, berita, Shorts, live, olahraga, dan playlist musik.
@@ -24,8 +33,6 @@ Butuh Rust stable untuk `x86_64-pc-windows-msvc` dan Microsoft C++ Build Tools. 
 cargo build --release -p bftx-video-app
 ```
 
-Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`, dan di menu Start dibuat pintasan BFTX Video supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. Kalau di sebelah exe ada berkas `portabel.txt`, pintasannya tidak dibuat dan datanya disimpan di folder `data` di sebelah exe.
-
 Uji otomatis, tanpa jaringan dan tanpa suara:
 
 ```powershell
@@ -43,9 +50,10 @@ cargo run -p bftx-video-core --example intip -- topik
 - `crates/core` membaca halaman, pencarian, dan komentar dari API yang juga dipakai situs YouTube, dan meminta alamat video sebagai klien visionOS, atau klien YouTube Create untuk video anak. Jawabannya berupa daftar HLS, yang ditulis ulang supaya diterima pemutar bawaan Windows.
 - `crates/app` adalah jendelanya, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
 - Masuknya di halaman Google sendiri, di jendela terpisah yang memakai WebView2 bawaan Windows. Yang disimpan hanya kuki sesi YouTube, dienkripsi untuk akun Windows yang sedang dipakai dan dihapus saat keluar. Pencarian dan pemutaran video selalu tanpa akun.
+- `web` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret_situs`.
 
 ## Lisensi
 
-BFTX Video berlisensi GNU GPL versi 3 atau yang lebih baru (GPL-3.0-or-later). Teksnya ada di `LICENSE`. Sebagian kodenya diambil dari BFTX Musik, yang berlisensi sama. Angka pengenal klien YouTube dibaca dari kode sumber yt-dlp (Unlicense). Font Plus Jakarta Sans berlisensi SIL Open Font License 1.1.
+BFTX Video berlisensi GNU GPL versi 3 atau yang lebih baru (GPL-3.0-or-later). Teksnya ada di `LICENSE`. Sebagian kodenya diambil dari BFTX Musik, yang berlisensi sama. Angka pengenal klien YouTube dibaca dari kode sumber yt-dlp (Unlicense). Font Plus Jakarta Sans berlisensi SIL Open Font License 1.1. Film di gambar layar situsnya dibuat Blender Foundation (studio.blender.org) dan berlisensi CC BY 4.0 atau CC BY 3.0. Judul per lisensi ada di kaki halaman `web/index.html`.
 
 BFTX Video bukan buatan YouTube atau Google.

@@ -6,6 +6,13 @@
 //! ```text
 //! cargo run -p bftx-video-app --example ikon
 //! ```
+//!
+//! Dengan nama berkas PNG dan sisinya, yang dibuat satu gambar, misalnya untuk
+//! situs di `web/`:
+//!
+//! ```text
+//! cargo run -p bftx-video-app --example ikon -- web/ikon-32.png 32
+//! ```
 
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -23,8 +30,15 @@ fn main() -> ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join("bftx-video.ico"));
 
+    let single = target.extension().is_some_and(|kind| kind == "png");
+    let sizes = if single {
+        std::env::args().nth(2).and_then(|side| side.parse().ok()).map_or(vec![32], |side| vec![side])
+    } else {
+        SIZES.to_vec()
+    };
+
     let mut pictures = Vec::new();
-    for side in SIZES {
+    for side in sizes {
         let icon = theme::icon_sized(side);
         let Some(image) = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba) else {
             eprintln!("Ukuran ikon {side} tidak cocok dengan isinya.");
@@ -36,6 +50,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         pictures.push((side, png));
+    }
+
+    if single {
+        let png = pictures.pop().map(|(_, png)| png).unwrap_or_default();
+        if let Err(err) = std::fs::write(&target, &png) {
+            eprintln!("{}: {err}", target.display());
+            return ExitCode::FAILURE;
+        }
+        println!("{} ({} byte)", target.display(), png.len());
+        return ExitCode::SUCCESS;
     }
 
     // Berkas ICO: kepala, satu baris daftar per ukuran, lalu isi tiap gambar

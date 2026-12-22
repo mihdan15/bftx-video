@@ -3,6 +3,8 @@
 //! bergantung pada isi yang bisa berubah atau dihapus.
 #![allow(dead_code, reason = "tiap berkas uji hanya memakai sebagian")]
 
+pub mod film;
+
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
