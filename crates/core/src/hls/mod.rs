@@ -288,6 +288,11 @@ fn arranged(tracks: impl Iterator<Item = (bool, Sound)>) -> Vec<Sound> {
     sounds
 }
 
+/// Benar kalau `url` alamat daftar HLS, bukan segmennya.
+pub fn is_list(url: &str) -> bool {
+    url.split(['?', '#']).next().is_some_and(|path| path.ends_with(".m3u8"))
+}
+
 /// Benar kalau `url` alamat segmen suara packed audio dari YouTube, yang
 /// harus dibungkus ulang dengan [`ts::wrap`].
 pub fn is_packed_audio(url: &str) -> bool {
@@ -546,6 +551,11 @@ https://m.contoh.test/itag/628.m3u8
         assert!(is_packed_audio("https://rr1---sn-a.googlevideo.com/videoplayback/id/x/itag/234/sq/0/file/seg.ts"));
         assert!(is_packed_audio("https://rr1---sn-a.googlevideo.com/videoplayback/id/x/itag/233/sq/0/file/seg.ts"));
         assert!(!is_packed_audio("https://rr1---sn-a.googlevideo.com/videoplayback/id/x/itag/299/sq/0/file/seg.ts"));
+        assert!(!is_list("https://rr1---sn-a.googlevideo.com/videoplayback/id/x/itag/299/sq/0/file/seg.ts"));
+        assert!(is_list(
+            "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/itag/299/playlist/index.m3u8"
+        ));
+        assert!(is_list("https://contoh.test/index.m3u8?a=1"));
         assert!(!is_packed_audio("https://contoh.test/itag/234/seg.ts"));
     }
 

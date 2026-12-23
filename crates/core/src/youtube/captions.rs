@@ -63,6 +63,15 @@ pub fn parse_cues(answer: &Value) -> Vec<Cue> {
         })
         .collect();
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+    // Sebagian pengunggah menulis tiap baris dua kali, supaya hurufnya
+    // bertumpuk di pemutar YouTube.
+    cues.dedup_by(|next, kept| {
+        let twin = next.text == kept.text && next.start - kept.start < 0.05;
+        if twin {
+            kept.end = kept.end.max(next.end);
+        }
+        twin
+    });
     cues
 }
 
@@ -108,5 +117,20 @@ mod tests {
         assert_eq!(texts(8.0), ["baris tiga"]);
         assert!(texts(20.0).is_empty());
         assert!(showing(&[], 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_line_written_twice_shows_once() {
+        let line = |start: u32, length: u32, text: &str| json!({ "tStartMs": start, "dDurationMs": length, "segs": [{ "utf8": text }] });
+        let cues = parse_cues(&json!({ "events": [
+            line(1000, 2000, "halo"), line(1000, 2500, "halo"),
+            line(4000, 1000, "satu"), line(4000, 1000, "dua"),
+            line(6000, 2000, "lari"), line(7000, 2000, "lari")
+        ] }));
+        let found: Vec<(f64, f64, &str)> = cues.iter().map(|cue| (cue.start, cue.end, cue.text.as_str())).collect();
+        assert_eq!(
+            found,
+            [(1.0, 3.5, "halo"), (4.0, 5.0, "satu"), (4.0, 5.0, "dua"), (6.0, 8.0, "lari"), (7.0, 9.0, "lari")]
+        );
     }
 }

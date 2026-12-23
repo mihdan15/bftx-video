@@ -2,6 +2,7 @@
 
 use std::io::Read;
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use ureq::config::IpFamily;
@@ -91,6 +92,18 @@ pub fn fetch_piece(
     Ok((bytes, clock.elapsed().as_secs_f64()))
 }
 
+/// Mengulang `ask` selama jawabannya 404, paling banyak `tries` kali dengan
+/// jeda `pause`.
+pub(crate) fn insist<T>(tries: usize, pause: Duration, mut ask: impl FnMut() -> Result<T>) -> Result<T> {
+    for _ in 1..tries {
+        match ask() {
+            Err(Error::Status { code: 404, .. }) => thread::sleep(pause),
+            outcome => return outcome,
+        }
+    }
+    ask()
+}
+
 fn content(mut response: Response<Body>, limit: u64, what: &'static str) -> Result<Vec<u8>> {
     let code = response.status().as_u16();
     if code != 200 {
@@ -127,11 +140,36 @@ pub fn fetch_text(agent: &Agent, url: &str, user_agent: &str, limit: u64, what: 
 
 #[cfg(test)]
 mod tests {
-    use super::encode;
+    use super::*;
 
     #[test]
     fn encodes_words_for_an_address() {
         assert_eq!(encode("lagu 90-an & rock/pop"), "lagu%2090-an%20%26%20rock%2Fpop");
         assert_eq!(encode("é"), "%C3%A9");
+    }
+
+    /// Isi yang datang setelah beberapa jawaban 404, dan berapa kali dimintanya.
+    fn insisted(tries: usize, answers: &[u16]) -> (Result<&'static str>, usize) {
+        let mut asked = 0;
+        let outcome = insist(tries, Duration::ZERO, || {
+            asked += 1;
+            match answers.get(asked - 1) {
+                Some(200) | None => Ok("isi"),
+                Some(code) => Err(Error::Status { code: *code, what: "daftar segmen" }),
+            }
+        });
+        (outcome, asked)
+    }
+
+    #[test]
+    fn a_missing_list_is_asked_again() {
+        assert!(matches!(insisted(5, &[200]), (Ok("isi"), 1)));
+        assert!(matches!(insisted(5, &[404, 404, 200]), (Ok("isi"), 3)));
+        let (outcome, asked) = insisted(3, &[404, 404, 404, 200]);
+        assert!(matches!(outcome, Err(Error::Status { code: 404, .. })));
+        assert_eq!(asked, 3);
+        // Penolakan lain bukan giliran servernya.
+        assert!(matches!(insisted(5, &[403, 200]), (Err(Error::Status { code: 403, .. }), 1)));
+        assert!(matches!(insisted(5, &[404, 500, 200]), (Err(Error::Status { code: 500, .. }), 2)));
     }
 }

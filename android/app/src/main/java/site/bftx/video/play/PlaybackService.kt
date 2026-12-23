@@ -288,6 +288,8 @@ class PlaybackService : MediaSessionService() {
             Openings.known(id)?.let(::arrived) ?: run { player.volume = 1f }
             val moved = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
             if (moved && deck == null) resumeAt(id)?.let { if (player.currentPosition < 1000) player.seekTo(it) }
+            // Pemutar yang berhenti karena gagal tidak jalan sendiri setelah pindah dari layar kunci.
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && player.playerError != null) player.prepare()
             suggest()
             extend()
         }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.json.JSONObject
@@ -20,6 +21,7 @@ import site.bftx.video.data.SoundKind
 import site.bftx.video.data.Track
 import site.bftx.video.data.Video
 import site.bftx.video.play.Antrean
+import site.bftx.video.play.Daftar
 import site.bftx.video.play.Deretan
 import site.bftx.video.play.OFFLINE
 import site.bftx.video.play.OpenException
@@ -28,6 +30,7 @@ import site.bftx.video.play.Quality
 import site.bftx.video.play.ShortsApi
 import site.bftx.video.play.Simpanan
 import site.bftx.video.play.Suara
+import site.bftx.video.play.UnreadyException
 import site.bftx.video.play.failure
 import site.bftx.video.play.refusal
 import site.bftx.video.ui.Subtitel
@@ -234,8 +237,26 @@ class PutarTest {
         fun failed(code: Int, cause: Throwable? = null) = failure("a", PlaybackException("uji", cause, code))
         val refused = failed(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, IOException(OpenException(error("no_format"))))
         assertEquals("YouTube tidak memberi format yang bisa diputar aplikasi ini.", refused.text)
+        val unready = failed(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, UnreadyException(IOException("404")))
+        assertTrue(unready.text, "belum siap" in unready.text && !unready.offline)
         assertTrue(failed(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED).offline)
         assertTrue("kualitas" in failed(PlaybackException.ERROR_CODE_DECODING_FAILED).text)
         assertEquals("Videonya berhenti", failed(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS).title)
+    }
+
+    @Test
+    fun `daftar segmen yang belum ada diminta lagi`() {
+        fun answer(lists: Daftar, vararg ready: Boolean): Int {
+            var asked = 0
+            runCatching { lists.insist { if (!ready.getOrElse(asked++) { false }) throw UnreadyException(null) } }
+            return asked
+        }
+        val lists = Daftar(tries = 4, pauseMs = 0)
+        assertEquals("tidak diminta tanpa batas", 4, answer(lists))
+        assertFalse(lists.arrived)
+        assertEquals(3, answer(lists, false, false, true))
+        assertTrue(lists.arrived)
+        assertThrows(IOException::class.java) { lists.insist { throw IOException("putus") } }
+        assertThrows(UnreadyException::class.java) { lists.insist { throw UnreadyException(null) } }
     }
 }

@@ -37,6 +37,7 @@ fun failure(id: String, error: PlaybackException): Failed {
     val opening = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<OpenException>().firstOrNull()?.error
     return when {
         opening != null -> refusal(id, opening)
+        isUnready(error) -> Failed(id, REFUSED, "Server YouTube belum siap mengirim video ini. Coba lagi nanti.")
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
             Failed(id, REFUSED, OFFLINE, offline = true)

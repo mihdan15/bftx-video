@@ -11,6 +11,8 @@ pub mod model;
 pub mod time;
 pub mod youtube;
 
+use std::time::Duration;
+
 use ureq::Agent;
 
 pub use crate::error::{Error, Result};
@@ -23,6 +25,11 @@ const MAX_PLAYLIST: u64 = 8 * 1024 * 1024;
 const MAX_AUDIO_SEGMENT: u64 = 16 * 1024 * 1024;
 /// Segmen gambar 1080p60 biasanya di bawah 8 MB.
 const MAX_PICTURE_SEGMENT: u64 = 64 * 1024 * 1024;
+
+/// Berapa kali daftar segmen diminta sebelum jawaban 404 dipercaya, dan
+/// jedanya.
+const LIST_TRIES: usize = 20;
+const LIST_PAUSE: Duration = Duration::from_millis(100);
 
 /// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
 pub struct Engine {
@@ -80,8 +87,13 @@ impl Engine {
     }
 
     /// Mengambil daftar segmen satu varian atau satu suara.
+    ///
+    /// Untuk video yang baru diunggah, server YouTube bisa menjawab 404 dan
+    /// isinya bergantian di alamat yang sama, jadi diminta beberapa kali.
     pub fn segment_list(&self, url: &str, user_agent: &str) -> Result<Vec<u8>> {
-        http::fetch_piece(&self.agent, url, user_agent, MAX_PLAYLIST, "daftar segmen").map(|(bytes, _)| bytes)
+        http::insist(LIST_TRIES, LIST_PAUSE, || {
+            http::fetch_piece(&self.agent, url, user_agent, MAX_PLAYLIST, "daftar segmen").map(|(bytes, _)| bytes)
+        })
     }
 }
 

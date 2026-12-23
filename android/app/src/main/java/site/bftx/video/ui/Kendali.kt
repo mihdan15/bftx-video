@@ -262,7 +262,8 @@ private fun Modifier.ketukan(vm: AppVm, play: PlayState, state: Kendali): Modifi
             state.shown = !state.shown
             true
         }
-    }.pointerInput(Unit) {
+        // Setiap video punya kendalinya sendiri.
+    }.pointerInput(state) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val side = when {

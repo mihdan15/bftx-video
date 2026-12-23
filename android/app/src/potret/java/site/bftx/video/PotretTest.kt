@@ -430,6 +430,16 @@ class PotretTest {
         shot("video kecil")
         drag(300 to 740, 170 to 330)
         shot("video kecil digeser")
+
+        // Ketukan tetap mengenai kendali yang tampil setelah videonya berganti.
+        for (next in listOf(video, Contoh.videos[2])) {
+            open(next)
+            await("Tampilkan kendali")
+            // Tombol yang masih memudar masih bisa ditekan.
+            settle()
+            tap(200 to 130)
+            await("Sembunyikan kendali")
+        }
     }
 
     private fun setelan() {
@@ -579,6 +589,14 @@ class PotretTest {
         shot("dijeda, disukai")
         openReel()
         hold(90 to 806, 250 to 806) { shot("garis waktu ditarik", 200) }
+        // Tandanya juga tampil di Shorts yang sudah pernah disentuh, lalu ditinggalkan.
+        for (index in listOf(1, 2, 1)) {
+            openReel(reel(index))
+            hold(200 to 400, 200 to 400) {
+                settle(300)
+                check(nodes().any { "Kecepatan 2x" in names(it) }) { "tidak ada tanda dipercepat di Shorts ke-$index" }
+            }
+        }
         settings { it.copy(captions = true) }
         for (short in Contoh.shorts) cues(short)
         shot("subtitle")
@@ -809,18 +827,26 @@ class PotretTest {
     /** Menyeret dari [from] ke [to], dalam dp, lalu berhenti sebentar sebelum diangkat. */
     private fun drag(from: Pair<Int, Int>, to: Pair<Int, Int>) = hold(from, to) {}
 
+    /** Mengirim satu sentuhan di ([x], [y]) dp, dari jari yang menempel sejak [start]. */
+    private fun send(start: Long, action: Int, x: Float, y: Float) {
+        val density = controller.get().resources.displayMetrics.density
+        val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x * density, y * density, 0)
+        controller.get().window.decorView.dispatchTouchEvent(event)
+        event.recycle()
+        settle(16)
+    }
+
+    private fun tap(spot: Pair<Int, Int>) {
+        val start = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) send(start, action, spot.first.toFloat(), spot.second.toFloat())
+        settle(400)
+    }
+
     /** Sama dengan [drag], dengan [during] selama jarinya masih menempel di [to]. */
     private fun hold(from: Pair<Int, Int>, to: Pair<Int, Int>, during: () -> Unit) {
-        val density = controller.get().resources.displayMetrics.density
         val start = SystemClock.uptimeMillis()
-        fun touch(action: Int, share: Float) {
-            val x = from.first + (to.first - from.first) * share
-            val y = from.second + (to.second - from.second) * share
-            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x * density, y * density, 0)
-            controller.get().window.decorView.dispatchTouchEvent(event)
-            event.recycle()
-            settle(16)
-        }
+        fun touch(action: Int, share: Float) =
+            send(start, action, from.first + (to.first - from.first) * share, from.second + (to.second - from.second) * share)
         touch(MotionEvent.ACTION_DOWN, 0f)
         for (step in 1..12) touch(MotionEvent.ACTION_MOVE, step / 12f)
         repeat(8) { touch(MotionEvent.ACTION_MOVE, 1f) }

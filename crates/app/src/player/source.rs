@@ -1,10 +1,10 @@
 //! Menyiapkan video YouTube untuk pemutar bawaan Windows.
 //!
 //! Windows mengunduh dan mendekode gambarnya sendiri dari daftar HLS yang
-//! sudah ditulis ulang mesin. Segmen suaranya diambil lewat mesin dulu, karena
-//! harus dibungkus ulang ke bentuk yang diterima Windows (lihat
-//! `bftx_video_core::hls::ts`). Untuk Shorts semuanya diambil lewat mesin dan
-//! disimpan di RAM (lihat `stash`).
+//! sudah ditulis ulang mesin. Daftar segmennya diambil lewat mesin (lihat
+//! `gate`), dan segmen suaranya juga, karena harus dibungkus ulang ke bentuk
+//! yang diterima Windows (lihat `bftx_video_core::hls::ts`). Untuk Shorts
+//! semuanya diambil lewat mesin dan disimpan di RAM (lihat `stash`).
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,10 +21,9 @@ use windows::Media::Streaming::Adaptive::{
 };
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::Streams::InMemoryRandomAccessStream;
-use windows::Web::Http::Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior};
-use windows::Web::Http::HttpClient;
 use windows::core::{HSTRING, Interface, Ref, Result};
 
+use super::gate::{self, LIST, Lists};
 use super::pace::Pace;
 use super::stash::Stash;
 
@@ -151,7 +150,31 @@ impl Source {
         pace: &Arc<Pace>,
         stash: Option<&Arc<Stash>>,
     ) -> std::result::Result<Source, String> {
-        build(engine, playable, sound, pace, stash.filter(|_| !playable.stream.live))
+        let Playable { stream, master } = playable;
+        let first = pace.choose(&master.variants, 0, 0.0).map_or(0, |variant| variant.bandwidth);
+        let loader = Loader {
+            engine: Arc::clone(engine),
+            user_agent: stream.user_agent,
+            pace: Arc::clone(pace),
+            lists: stash.cloned().unwrap_or_default(),
+            stash: stash.filter(|_| !stream.live).cloned(),
+        };
+        if !stream.live {
+            let heard = master.sound(sound).map(|sound| sound.url.as_str());
+            let mut lists: Vec<&str> = [master.picture(first), heard].into_iter().flatten().collect();
+            if loader.stash.is_some() {
+                for list in &lists {
+                    let (loader, list) = (loader.clone(), (*list).to_owned());
+                    thread::spawn(move || loader.warm(&list));
+                }
+            }
+            // Yang dibuka Windows lebih dulu varian kedua dari bawah, apa pun
+            // kualitas yang dipilih sesudahnya.
+            let opening = master.variants.get(1).or(master.variants.first());
+            lists.extend(opening.and_then(|variant| master.picture(variant.bandwidth)));
+            loader.secure(&lists)?;
+        }
+        build(&loader, playable, sound, first)
             .map_err(|err| format!("pemutar Windows menolak video ini: {}", err.message()))
     }
 
@@ -218,13 +241,6 @@ impl Piece {
             _ => None,
         }
     }
-
-    fn mime(self) -> &'static str {
-        match self {
-            Piece::List => "application/vnd.apple.mpegurl",
-            Piece::Picture | Piece::Sound => "video/mp2t",
-        }
-    }
 }
 
 /// Mengunduh potongan lewat mesin.
@@ -233,13 +249,22 @@ struct Loader {
     engine: Arc<Engine>,
     user_agent: &'static str,
     pace: Arc<Pace>,
+    /// Tempat daftar segmennya, supaya masing-masing hanya diambil sekali.
+    lists: Arc<Stash>,
+    /// Tempat gambar dan suaranya, untuk Shorts.
     stash: Option<Arc<Stash>>,
+}
+
+/// Alamat `url` seperti yang ditulis Windows.
+fn written(url: &str) -> Result<String> {
+    Ok(Uri::CreateUri(&HSTRING::from(url))?.AbsoluteUri()?.to_string())
 }
 
 impl Loader {
     /// Isi `url` seperti yang diterima Windows, atau status galatnya.
     fn load(&self, piece: Piece, url: &str) -> std::result::Result<Arc<Vec<u8>>, u32> {
-        match &self.stash {
+        let stash = if piece == Piece::List { Some(&self.lists) } else { self.stash.as_ref() };
+        match stash {
             Some(stash) => stash.fetch(url, || self.download(piece, url)),
             None => self.download(piece, url).map(Arc::new),
         }
@@ -271,11 +296,23 @@ impl Loader {
         Err(status)
     }
 
+    /// Menunggu sampai semua daftar segmen di `lists` didapat. Windows tidak
+    /// memberi tahu kalau daftar suaranya tidak ada, dan memutar videonya
+    /// tanpa suara.
+    fn secure(&self, lists: &[&str]) -> std::result::Result<(), String> {
+        let load = |list: &str| self.load(Piece::List, &written(list).map_err(|_| 400_u32)?).map(drop);
+        let outcome = thread::scope(|scope| {
+            let asked: Vec<_> = lists.iter().map(|list| scope.spawn(move || load(list))).collect();
+            asked.into_iter().try_for_each(|asked| asked.join().unwrap_or(Err(500)))
+        });
+        outcome.map_err(|status| match status {
+            404 => "Server YouTube belum siap mengirim video ini. Coba lagi nanti.".to_owned(),
+            _ => "YouTube tidak mengirim videonya. Periksa sambungan internet, lalu coba lagi.".to_owned(),
+        })
+    }
+
     /// Mengambil bagian awal video dari daftar segmen di `list` ke simpanan.
     fn warm(&self, list: &str) {
-        // Windows menuliskan alamatnya dengan caranya sendiri.
-        let written =
-            |url: &str| -> Result<String> { Ok(Uri::CreateUri(&HSTRING::from(url))?.AbsoluteUri()?.to_string()) };
         let Ok(list) = written(list) else { return };
         let Ok(text) = self.load(Piece::List, &list) else { return };
         let mut seconds = 0.0;
@@ -290,48 +327,23 @@ impl Loader {
     }
 }
 
-fn build(
-    engine: &Arc<Engine>,
-    playable: &Playable,
-    sound: usize,
-    pace: &Arc<Pace>,
-    stash: Option<&Arc<Stash>>,
-) -> Result<Source> {
+/// Menyerahkan video ke Windows, mulai dari varian dengan bandwidth `first`.
+fn build(loader: &Loader, playable: &Playable, sound: usize, first: u32) -> Result<Source> {
     let Playable { stream, master } = playable;
-    let first = pace.choose(&master.variants, 0, 0.0).map_or(0, |variant| variant.bandwidth);
-    let loader = Loader {
-        engine: Arc::clone(engine),
-        user_agent: stream.user_agent,
-        pace: Arc::clone(pace),
-        stash: stash.cloned(),
-    };
-    if stash.is_some() {
-        for list in [master.picture(first), master.sound(sound).map(|sound| sound.url.as_str())].into_iter().flatten() {
-            let (loader, list) = (loader.clone(), list.to_owned());
-            thread::spawn(move || loader.warm(&list));
-        }
-    }
-
-    // Tanpa ini Windows menyimpan segmen video di tembolok peramban lama di
-    // disk.
-    let filter = HttpBaseProtocolFilter::new()?;
-    filter.CacheControl()?.SetReadBehavior(HttpCacheReadBehavior::NoCache)?;
-    filter.CacheControl()?.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
-    let http = HttpClient::Create(&filter)?;
-    http.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(stream.user_agent))?;
+    let (pace, short) = (&loader.pace, loader.stash.is_some());
+    let lists: Option<Arc<Lists>> = (!stream.live).then(|| {
+        let loader = loader.clone();
+        Arc::new(move |url: &str| loader.load(Piece::List, url)) as Arc<Lists>
+    });
+    let http = gate::client(stream.user_agent, lists)?;
 
     let list = InMemoryRandomAccessStream::new()?;
     let text = master.playlist(sound);
     list.WriteAsync(&CryptographicBuffer::CreateFromByteArray(text.as_bytes())?)?.join()?;
     list.Seek(0)?;
     let address = Uri::CreateUri(&HSTRING::from(stream.manifest.as_str()))?;
-    let made = AdaptiveMediaSource::CreateFromStreamWithDownloaderAsync(
-        &list,
-        &address,
-        &HSTRING::from("application/vnd.apple.mpegurl"),
-        &http,
-    )?
-    .join()?;
+    let made = AdaptiveMediaSource::CreateFromStreamWithDownloaderAsync(&list, &address, &HSTRING::from(LIST), &http)?
+        .join()?;
     if made.Status()? != AdaptiveMediaSourceCreationStatus::Success {
         let code = made.ExtendedError().unwrap_or(windows::Win32::Foundation::E_FAIL);
         return Err(code.into());
@@ -348,16 +360,17 @@ fn build(
         choose(&adaptive, first.bandwidth, &chosen);
     }
 
-    let queue = Arc::new(Queue::new(if stash.is_some() { AHEAD_SHORT } else { AHEAD }));
+    let queue = Arc::new(Queue::new(if short { AHEAD_SHORT } else { AHEAD }));
     adaptive.DownloadRequested(&{
-        let (queue, live) = (Arc::clone(&queue), stream.live);
+        let (queue, live, loader) = (Arc::clone(&queue), stream.live, loader.clone());
         let (variants, chosen) = (variants.clone(), Arc::clone(&chosen));
         TypedEventHandler::new(
             move |adaptive: Ref<AdaptiveMediaSource>, args: Ref<AdaptiveMediaSourceDownloadRequestedEventArgs>| {
                 let args = args.ok()?;
                 let url = args.ResourceUri()?.AbsoluteUri()?.to_string();
                 let Some(piece) = Piece::of(args.ResourceType()?, &url) else { return Ok(()) };
-                if piece == Piece::List && loader.stash.is_none() {
+                // Dijawab `gate`.
+                if piece == Piece::List {
                     return Ok(());
                 }
                 let deferral = args.GetDeferral()?;
@@ -384,7 +397,7 @@ fn build(
                             let handed = loaded.and_then(|bytes| {
                                 CryptographicBuffer::CreateFromByteArray(&bytes)
                                     .and_then(|buffer| result.SetBuffer(&buffer))
-                                    .and_then(|()| result.SetContentType(&HSTRING::from(piece.mime())))
+                                    .and_then(|()| result.SetContentType(&HSTRING::from("video/mp2t")))
                                     .map_err(|_| 500)
                             });
                             if let Err(status) = handed {
@@ -439,7 +452,7 @@ fn build(
         chosen,
         video_id: stream.video_id.clone(),
         live: stream.live,
-        warm: stash.is_some(),
+        warm: short,
         seconds: stream.seconds,
         variants,
         sound,

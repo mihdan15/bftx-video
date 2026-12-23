@@ -74,6 +74,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Dua bagian dari pustaka di atas yang harus disebut sendiri untuk membuat
+# objek Windows (lihat player/gate.rs).
+windows-core = "0.62"
+windows-future = "0.3"
 
 [dev-dependencies]
 egui_kittest.workspace = true

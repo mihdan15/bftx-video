@@ -5,6 +5,7 @@
 //! Aplikasi ini hanya menyiapkan daftarnya (`source`) dan mengambil gambar
 //! jadinya untuk digambar di jendela (`surface`).
 
+mod gate;
 mod pace;
 mod screen;
 mod source;

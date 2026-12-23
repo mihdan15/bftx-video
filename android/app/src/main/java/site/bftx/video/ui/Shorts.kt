@@ -383,7 +383,8 @@ private fun Modifier.ketukanShorts(vm: AppVm, play: PlayState, video: Video, liv
             vm.hub.togglePause()
             true
         }
-    }.pointerInput(video.id) {
+        // Kendalinya berganti setiap kali videonya berganti, juga untuk halaman yang tetap ada di sebelahnya.
+    }.pointerInput(video.id, kendali) {
         detectTapGestures(
             onTap = { if (on) vm.hub.togglePause() },
             onDoubleTap = { at ->
@@ -576,6 +577,7 @@ private fun Progress(vm: AppVm, video: Video, opened: Opened?, live: Boolean, ke
     Box(modifier.width(width)) {
         Box(
             Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(GARIS)
                 .semantics {
@@ -587,7 +589,7 @@ private fun Progress(vm: AppVm, video: Video, opened: Opened?, live: Boolean, ke
                         true
                     }
                 }
-                .pointerInput(video.id) {
+                .pointerInput(video.id, kendali) {
                     detectHorizontalDragGestures(
                         onDragStart = { if (length > 0) kendali.scrub = (it.x / size.width).coerceIn(0f, 1f) },
                         onDragEnd = {
