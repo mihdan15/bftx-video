@@ -9,11 +9,18 @@
 //!
 //! Pengenal hanya dipasang selama pintasannya dipakai. Tanpa pintasan, jendela
 //! yang disematkan ke bilah tugas tidak tahu cara membuka aplikasinya lagi.
+//!
+//! Di pintasan itu juga tertulis kelas penerima klik pada notifikasi yang sudah
+//! masuk ke pusat notifikasi (lihat [`crate::clicks`]).
 
 use std::path::{Path, PathBuf};
 
+use windows::core::GUID;
+
 /// Pengenal aplikasi BFTX Video.
 pub const APP_ID: &str = "BFTX.Video";
+/// Kelas COM yang dipanggil Windows saat notifikasi di pusat notifikasi diklik.
+pub const CLICK_CLASS: GUID = GUID::from_u128(0xcd06e985_8498_490a_86d6_cd440749b9d2);
 /// Nama pintasan di menu Start, tanpa `.lnk`.
 pub const SHORTCUT_NAME: &str = "BFTX Video";
 const DESCRIPTION: &str = "Menonton video YouTube";
@@ -29,11 +36,11 @@ pub fn claim_app_id(id: &str) -> Result<(), String> {
     windows_identity::claim(id)
 }
 
-/// Membuat pintasan `shortcut` ke program `exe` dengan pengenal `id`, atau
-/// memperbaikinya kalau sudah ada tetapi menunjuk program lain. Benar kalau
+/// Membuat pintasan `shortcut` ke program `exe` dengan pengenal `id` dan
+/// penerima klik `clicks`, atau memperbaikinya kalau isinya lain. Benar kalau
 /// pintasannya ditulis.
-pub fn ensure_shortcut(shortcut: &Path, exe: &Path, id: &str) -> Result<bool, String> {
-    windows_identity::ensure(shortcut, exe, id, DESCRIPTION)
+pub fn ensure_shortcut(shortcut: &Path, exe: &Path, id: &str, clicks: &GUID) -> Result<bool, String> {
+    windows_identity::ensure(shortcut, exe, id, clicks, DESCRIPTION)
 }
 
 /// Menghapus pintasan `shortcut` kalau ada.
@@ -54,48 +61,30 @@ pub fn prepare() {
     }
     let (Some(shortcut), Ok(exe)) = (shortcut_path(SHORTCUT_NAME), std::env::current_exe()) else { return };
     let _ = std::thread::Builder::new().name("bftx-video-pintasan".to_owned()).spawn(move || {
-        let _ = ensure_shortcut(&shortcut, &exe, APP_ID);
+        let _ = ensure_shortcut(&shortcut, &exe, APP_ID, &CLICK_CLASS);
     });
 }
 
-#[cfg(not(windows))]
-mod windows_identity {
-    use std::path::{Path, PathBuf};
-
-    pub fn programs_folder() -> Option<PathBuf> {
-        None
-    }
-
-    pub fn claim(_id: &str) -> Result<(), String> {
-        Err("hanya ada di Windows".to_owned())
-    }
-
-    pub fn ensure(_shortcut: &Path, _exe: &Path, _id: &str, _description: &str) -> Result<bool, String> {
-        Err("hanya ada di Windows".to_owned())
-    }
-}
-
-#[cfg(windows)]
 mod windows_identity {
     use std::mem::ManuallyDrop;
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
-    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_AppUserModel_ToastActivatorCLSID};
     use windows::Win32::System::Com::StructuredStorage::{
-        PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0, PropVariantClear,
+        PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
     };
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc, CoTaskMemFree,
         CoUninitialize, IPersistFile, STGM_READ,
     };
-    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::System::Variant::{VARENUM, VT_CLSID, VT_LPWSTR};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{
         FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID,
         ShellLink,
     };
-    use windows::core::{HSTRING, Interface, PWSTR};
+    use windows::core::{GUID, HSTRING, Interface};
 
     pub fn programs_folder() -> Option<PathBuf> {
         // Aman: string hasil Windows dibaca lalu dilepas dengan CoTaskMemFree.
@@ -131,12 +120,15 @@ mod windows_identity {
         }
     }
 
-    pub fn ensure(shortcut: &Path, exe: &Path, id: &str, description: &str) -> Result<bool, String> {
+    pub fn ensure(shortcut: &Path, exe: &Path, id: &str, clicks: &GUID, description: &str) -> Result<bool, String> {
         let _com = Com::start();
-        if read(shortcut).is_some_and(|(target, known)| same_path(&target, exe) && known.as_deref() == Some(id)) {
+        let right = |known: Known| {
+            same_path(&known.target, exe) && known.id.as_deref() == Some(id) && known.clicks == Some(*clicks)
+        };
+        if read(shortcut).is_some_and(right) {
             return Ok(false);
         }
-        write(shortcut, exe, id, description).map_err(|err| err.message())?;
+        write(shortcut, exe, id, clicks, description).map_err(|err| err.message())?;
         Ok(true)
     }
 
@@ -144,13 +136,20 @@ mod windows_identity {
         first.as_os_str().eq_ignore_ascii_case(second.as_os_str())
     }
 
-    /// Tujuan dan pengenal aplikasi pintasan `shortcut`, kalau bisa dibaca.
-    fn read(shortcut: &Path) -> Option<(PathBuf, Option<String>)> {
+    /// Isi sebuah pintasan.
+    struct Known {
+        target: PathBuf,
+        id: Option<String>,
+        clicks: Option<GUID>,
+    }
+
+    /// Isi pintasan `shortcut`, kalau bisa dibaca.
+    fn read(shortcut: &Path) -> Option<Known> {
         if !shortcut.is_file() {
             return None;
         }
-        // Aman: objek COM dipakai selama fungsi ini, dan nilai sifatnya
-        // dilepas dengan PropVariantClear.
+        // Aman: objek COM dipakai selama fungsi ini, dan nilai sifatnya dibaca
+        // menurut jenisnya sebelum dilepas.
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
             let file: IPersistFile = link.cast().ok()?;
@@ -160,23 +159,23 @@ mod windows_identity {
             let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
             let target = PathBuf::from(String::from_utf16_lossy(&buffer[..end]));
             let store: IPropertyStore = link.cast().ok()?;
-            let mut value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
-            let known = if value.Anonymous.Anonymous.vt == VT_LPWSTR {
-                value.Anonymous.Anonymous.Anonymous.pwszVal.to_string().ok()
-            } else {
-                None
-            };
-            let _ = PropVariantClear(&mut value);
-            Some((target, known))
+            let id = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+            let id = &id.Anonymous.Anonymous;
+            let clicks = store.GetValue(&PKEY_AppUserModel_ToastActivatorCLSID).ok()?;
+            let clicks = &clicks.Anonymous.Anonymous;
+            Some(Known {
+                target,
+                id: if id.vt == VT_LPWSTR { id.Anonymous.pwszVal.to_string().ok() } else { None },
+                clicks: if clicks.vt == VT_CLSID { clicks.Anonymous.puuid.as_ref().copied() } else { None },
+            })
         }
     }
 
-    fn write(shortcut: &Path, exe: &Path, id: &str, description: &str) -> windows::core::Result<()> {
+    fn write(shortcut: &Path, exe: &Path, id: &str, clicks: &GUID, description: &str) -> windows::core::Result<()> {
         if let Some(folder) = shortcut.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
-        // Aman: objek COM dipakai selama fungsi ini. String pengenal dipesan
-        // dengan CoTaskMemAlloc dan dilepas oleh PropVariantClear.
+        // Aman: objek COM dipakai selama fungsi ini.
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             link.SetPath(&HSTRING::from(exe.as_os_str()))?;
@@ -187,29 +186,56 @@ mod windows_identity {
             link.SetDescription(&HSTRING::from(description))?;
 
             let units: Vec<u16> = std::ffi::OsStr::new(id).encode_wide().chain([0]).collect();
-            let memory = CoTaskMemAlloc(units.len() * 2) as *mut u16;
-            if memory.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            std::ptr::copy_nonoverlapping(units.as_ptr(), memory, units.len());
-            let mut value = PROPVARIANT {
-                Anonymous: PROPVARIANT_0 {
-                    Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
-                        vt: VT_LPWSTR,
-                        wReserved1: 0,
-                        wReserved2: 0,
-                        wReserved3: 0,
-                        Anonymous: PROPVARIANT_0_0_0 { pwszVal: PWSTR(memory) },
-                    }),
-                },
-            };
             let store: IPropertyStore = link.cast()?;
-            let stored = store.SetValue(&PKEY_AppUserModel_ID, &value).and_then(|()| store.Commit());
-            let _ = PropVariantClear(&mut value);
-            stored?;
+            store.SetValue(&PKEY_AppUserModel_ID, &value(VT_LPWSTR, &units)?)?;
+            store.SetValue(&PKEY_AppUserModel_ToastActivatorCLSID, &value(VT_CLSID, &[*clicks])?)?;
+            store.Commit()?;
 
             let file: IPersistFile = link.cast()?;
             file.Save(&HSTRING::from(shortcut.as_os_str()), true)
         }
+    }
+
+    /// Nilai sifat berjenis `kind` yang menunjuk salinan `content`.
+    fn value<T: Copy>(kind: VARENUM, content: &[T]) -> windows::core::Result<PROPVARIANT> {
+        // Aman: salinannya sebesar isinya, dan dilepas bersama nilainya.
+        let memory = unsafe { CoTaskMemAlloc(size_of_val(content)) }.cast::<T>();
+        if memory.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        unsafe { std::ptr::copy_nonoverlapping(content.as_ptr(), memory, content.len()) };
+        Ok(PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: kind,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: PROPVARIANT_0_0_0 { puuid: memory.cast() },
+                }),
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shortcut_is_only_rewritten_when_it_differs() {
+        let folder = std::env::temp_dir().join(format!("bftx-video-pintasan-{}", std::process::id()));
+        let shortcut = folder.join("Uji.lnk");
+        let exe = std::env::current_exe().unwrap();
+        let ensure = |id: &str, clicks: &GUID| ensure_shortcut(&shortcut, &exe, id, clicks).unwrap();
+        assert!(ensure(APP_ID, &GUID::zeroed()), "belum ada");
+        assert!(ensure(APP_ID, &CLICK_CLASS), "dari versi sebelumnya, tanpa penerima klik");
+        assert!(!ensure(APP_ID, &CLICK_CLASS));
+        assert!(ensure("BFTX.Lain", &CLICK_CLASS));
+        assert_eq!(ensure_shortcut(&shortcut, &folder.join("lain.exe"), APP_ID, &CLICK_CLASS), Ok(true));
+        assert!(ensure(APP_ID, &CLICK_CLASS), "programnya dipindah");
+        remove_shortcut(&shortcut).unwrap();
+        assert!(!shortcut.exists());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

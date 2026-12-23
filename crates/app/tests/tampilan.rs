@@ -49,7 +49,7 @@ const WINDOW: Vec2 = vec2(1240.0, 800.0);
 const SMALLEST: Vec2 = vec2(900.0, 600.0);
 /// Jendela yang cukup tinggi supaya semua isi halaman terlihat. Klik di uji
 /// ini klik tetikus sungguhan, jadi yang diklik harus ada di layar.
-const TALL: Vec2 = vec2(1240.0, 2600.0);
+const TALL: Vec2 = vec2(1240.0, 2800.0);
 
 const OFFLINE: &str = "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.";
 
@@ -65,6 +65,7 @@ struct Setup {
     channel: Option<ChannelView>,
     playlist: Option<PlaylistView>,
     checking: bool,
+    unseen: usize,
     account: AccountState,
     library: Library,
     settings: Settings,
@@ -100,6 +101,7 @@ impl Default for Setup {
             channel: None,
             playlist: None,
             checking: false,
+            unseen: 0,
             account: AccountState::SignedOut,
             library: Library::default(),
             settings: Settings::default(),
@@ -150,6 +152,7 @@ impl eframe::App for Scene {
             channel: setup.channel.as_ref(),
             playlist: setup.playlist.as_ref(),
             checking: setup.checking,
+            unseen: setup.unseen,
             account: &setup.account,
             lists: setup.account.personal().map_or(&setup.library.lists, |personal| &personal.lists),
             library: &setup.library,
@@ -647,6 +650,61 @@ fn a_new_version_is_offered_in_the_sidebar() {
     offered.state_mut().setup.settings.check_updates = false;
     offered.run_ok();
     assert!(!has_button(&offered, OFFER), "pemberitahuannya dimatikan");
+}
+
+#[test]
+fn new_videos_are_counted_in_the_sidebar() {
+    for size in [WINDOW, SMALLEST] {
+        let mut harness = harness_sized(Setup { unseen: 3, ..Setup::default() }, size);
+        harness.run_ok();
+        press(&mut harness, "Langganan, 3 video baru");
+        harness.state_mut().setup.unseen = 0;
+        harness.run_ok();
+        press(&mut harness, "Langganan");
+        assert_eq!(taken(&mut harness), [Action::Go(Route::Subscriptions), Action::Go(Route::Subscriptions)]);
+    }
+}
+
+/// Lonceng di halaman kanal mengatur satu kanal, dan tombol di halaman
+/// Langganan mengatur semuanya.
+#[test]
+fn bells_choose_whose_new_videos_are_told() {
+    const RING: &str = "Beri tahu video baru";
+    let route = Route::Channel("UCJalanRel".to_owned());
+    let setup = Setup { route, channel: Some(channel_view(ChannelTab::Home)), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run_ok();
+    assert!(!has_button(&harness, RING), "kanalnya belum dilanggani");
+    let channel = bahan::channel("Jalan Rel", "1,26 jt subscriber");
+    harness.state_mut().setup.library.lists.set_following(&channel, true);
+    harness.run_ok();
+    press(&mut harness, RING);
+    harness.state_mut().setup.settings.set_bell(&channel.id, true);
+    harness.run_ok();
+    press(&mut harness, "Berhenti memberi tahu video baru");
+    let bell = |on: bool| Action::SetBell { channel: channel.clone(), on };
+    assert_eq!(taken(&mut harness), [bell(true), bell(false)]);
+
+    let setup = Setup { route: Route::Subscriptions, library: used_library(), ..Setup::default() };
+    let mut harness = harness_sized(setup, WINDOW);
+    harness.run_ok();
+    press(&mut harness, RING);
+    harness.state_mut().setup.settings.set_notify(true);
+    harness.run_ok();
+    press(&mut harness, "Video baru diberitahukan, klik untuk berhenti");
+    assert_eq!(taken(&mut harness), [Action::SetNotify(true), Action::SetNotify(false)]);
+}
+
+#[test]
+fn settings_tell_whose_new_videos_are_told() {
+    let setup = Setup { route: Route::Settings, library: used_library(), ..Setup::default() };
+    let mut harness = harness_sized(setup, TALL);
+    harness.run_ok();
+    press_role(&mut harness, Role::Switch, "Beri tahu video baru");
+    harness.state_mut().setup.settings.set_notify(true);
+    harness.run_ok();
+    press_role(&mut harness, Role::Switch, "Beri tahu video baru");
+    assert_eq!(taken(&mut harness), [Action::SetNotify(true), Action::SetNotify(false)]);
 }
 
 #[test]
@@ -2516,6 +2574,10 @@ fn potret() {
         Setup { route, checking, library: used_library(), can_go_back: true, ..signed_in(personal) }
     };
     let offering = |setup: Setup| Setup { update: UpdateState::Newer("0.5.0".to_owned()), ..setup };
+    let ringing = |mut setup: Setup| {
+        setup.settings.set_notify(true);
+        setup
+    };
     let mut unreachable = arriving();
     unreachable.progress = bahan::SECTIONS.map(|section| (section, failed())).into();
     unreachable.lists.later = bahan::recommended()[2..7].to_vec();
@@ -2636,6 +2698,15 @@ fn potret() {
                 ..on_watch_page()
             },
         ),
+        ("86-beranda-kabar", WINDOW, Setup { unseen: 3, library: used_library(), ..at_home() }),
+        (
+            "87-langganan-kabar",
+            WINDOW,
+            ringing(Setup { route: Route::Subscriptions, library: used_library(), ..at_home() }),
+        ),
+        ("88-kanal-lonceng", WINDOW, ringing(channel(ChannelTab::Videos))),
+        ("89-terkecil-kanal-lonceng", SMALLEST, Setup { unseen: 12, ..channel(ChannelTab::Videos) }),
+        ("90-pengaturan-kabar", vec2(1240.0, 2300.0), ringing(Setup { library: used_library(), ..settings() })),
     ];
     // Misalnya "16,17" untuk menggambar dua saja.
     let only = std::env::var("BFTX_VIDEO_POTRET_HANYA").unwrap_or_default();

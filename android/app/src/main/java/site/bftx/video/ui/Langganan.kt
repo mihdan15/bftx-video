@@ -52,7 +52,9 @@ fun FollowingScreen(vm: AppVm) {
                 }
                 item(key = "kanal") { ChannelStrip(vm, lists.channels.take(KANAL)) }
             }
-            item(key = "terbaru-judul") { SectionTitle("Unggahan terbaru") }
+            item(key = "terbaru-judul") {
+                SectionTitle("Unggahan terbaru", end = { if (lists.channels.isNotEmpty()) NotifyPill(vm, Modifier.padding(end = 10.dp)) })
+            }
             val checking = if (personal == null) vm.checking else personal.progress[Section.LATEST] == Load.Loading
             val uploads = personal?.latest?.videos ?: lists.latest.filter { !it.short }
             val shorts = personal?.latest?.shorts ?: lists.latest.filter { it.short }

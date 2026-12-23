@@ -11,12 +11,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import site.bftx.video.VideoApp
+import site.bftx.video.data.Channel
 import site.bftx.video.data.ChannelFeed
 import site.bftx.video.data.ChannelPage
 import site.bftx.video.data.ChannelTab
@@ -27,6 +31,7 @@ import site.bftx.video.data.Library
 import site.bftx.video.data.Link
 import site.bftx.video.data.Lists
 import site.bftx.video.data.Mark
+import site.bftx.video.data.News
 import site.bftx.video.data.Onward
 import site.bftx.video.data.Playlist
 import site.bftx.video.data.PlaylistPage
@@ -39,6 +44,8 @@ import site.bftx.video.data.Store
 import site.bftx.video.data.Topic
 import site.bftx.video.data.Video
 import site.bftx.video.data.videos
+import site.bftx.video.news.NewsJob
+import site.bftx.video.news.Notices
 import site.bftx.video.play.Hub
 import site.bftx.video.play.PlayNotes
 
@@ -135,6 +142,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     var settings by mutableStateOf<Settings>(store.settings.value)
         private set
 
+    /** Kabar tentang video baru dari kanal yang loncengnya menyala. */
+    var news by mutableStateOf<News>(store.news.value)
+        private set
+
     // Halaman.
 
     var tab by mutableStateOf(Tab.HOME)
@@ -200,7 +211,14 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             is Screen.Root -> when (screen.tab) {
                 Tab.HOME -> enterHome()
                 Tab.SEARCH -> {}
-                Tab.FOLLOWING -> if (signed) akun.refresh(listOf(Section.LATEST, Section.CHANNELS), Akun.LATEST_AGE) else checkIfOld()
+                Tab.FOLLOWING -> if (signed) {
+                    // Yang sudah diberitahukan harus ada di daftarnya.
+                    val listed = uploads.mapTo(HashSet()) { it.id }
+                    akun.refresh(listOf(Section.LATEST), if (news.unseen.all { it.id in listed }) Akun.LATEST_AGE else 0)
+                    akun.refresh(listOf(Section.CHANNELS), Akun.LATEST_AGE)
+                } else {
+                    checkIfOld()
+                }
                 Tab.LIBRARY -> if (signed) akun.refresh(Section.COLLECTION, Akun.COLLECTION_AGE)
             }
             is Screen.OfTopic -> needTopics(listOf(screen.topic), Akun.TOPICS_AGE)
@@ -509,18 +527,61 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         if (checking || channels.isEmpty()) return
         checking = true
         viewModelScope.launch {
-            when (val answer = Load.of { Repo.latest(channels) }) {
-                is Load.Ready -> {
-                    checkFailed = null
-                    store.change { it.copy(lists = it.lists.withLatest(answer.value, now())) }
-                }
-                is Load.Failed -> checkFailed = answer
-                Load.Loading -> {}
-            }
+            val answer = Load.of { video.checker.check(channels) }
+            checkFailed = if (answer.value == false) Load.Failed(offline = true) else answer as? Load.Failed
             checking = false
             // Kanal yang dilanggani selama pemeriksaan tadi belum ikut diperiksa.
             if (library.lists.channels.any { it !in channels }) checkLatest()
         }
+    }
+
+    // Pemberitahuan video baru.
+
+    /** Isi halaman Langganan, termasuk Shorts-nya. */
+    val uploads: List<Video> get() = akun.personal?.latest?.let { it.videos + it.shorts } ?: library.lists.latest
+
+    fun setNotify(on: Boolean) = store.update { it.withNotify(on) }
+
+    fun setBell(channel: Channel, on: Boolean) {
+        store.update { it.withBell(channel.id, on) }
+        say("Video baru dari ${channel.name} ${if (on) "diberitahukan" else "tidak diberitahukan lagi"}")
+    }
+
+    /** Kanal yang loncengnya menyala. Null selama akunnya belum selesai dibaca. */
+    private fun ringing(): Set<String>? =
+        if (akun.state == AccountState.Opening) null else lists.channels.map { it.id }.filterTo(LinkedHashSet(), settings::rings)
+
+    private fun followBells(ringing: Set<String>) {
+        store.note { it.following(ringing) }
+        NewsJob.schedule(video, on = ringing.isNotEmpty())
+        val unread = store.news.value.unread
+        if (unread.isEmpty()) return
+        val channels = lists.channels.filter { it.id in unread }
+        viewModelScope.launch { Load.of { video.checker.read(channels) } }
+    }
+
+    /** Halaman Langganan sedang dilihat. */
+    fun sawUploads() {
+        store.note { it.looked(uploads) }
+        Notices.clear(video)
+    }
+
+    /** Membuka halaman Langganan dari notifikasinya. */
+    fun showUploads() {
+        watch.shrink()
+        stacks[Tab.FOLLOWING] = listOf(Screen.Root(Tab.FOLLOWING))
+        tab = Tab.FOLLOWING
+        load(screen)
+    }
+
+    /** Aplikasinya tampil lagi. Halaman Langganan yang masih terbuka diperiksa kalau sudah lama. */
+    fun returned() {
+        if (screen == Screen.Root(Tab.FOLLOWING)) load(screen)
+    }
+
+    private fun opened(id: String) {
+        store.note { it.opened(id) }
+        Notices.clear(video, id)
     }
 
     // Tombol suka, Tonton nanti, langganan, dan simpan.
@@ -533,6 +594,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     /** Menekan sebuah tombol. Mengembalikan keadaan barunya. */
     fun toggle(mark: Mark): Boolean {
         val on = !isOn(mark)
+        if (mark is Mark.Following && !on) store.update { it.copy(bells = it.bells - mark.id) }
         if (akun.personal != null) {
             akun.set(mark, on)
             // Keterangan yang tersimpan belum menghitung tombol ini.
@@ -657,7 +719,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     /** Video dengan keterangan yang sudah pernah dilihat aplikasi ini. */
     private fun known(id: String): Video =
         library.history.firstOrNull { it.video.id == id }?.video
-            ?: (lists.later + lists.liked + lists.latest).firstOrNull { it.id == id }
+            ?: (lists.later + lists.liked + lists.latest + news.unseen).firstOrNull { it.id == id }
             ?: search?.list?.items?.videos?.firstOrNull { it.id == id }
             ?: Video(id)
 
@@ -746,10 +808,17 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch { store.library.collect { library = it } }
         viewModelScope.launch { store.settings.collect { settings = it } }
+        viewModelScope.launch { store.news.collect { news = it } }
         viewModelScope.launch { hub.state.collect(watch::follow) }
         viewModelScope.launch { PlayNotes.slept.collect { say("Timer tidur selesai") } }
+        viewModelScope.launch { hub.state.map { it.video?.id }.distinctUntilChanged().collect { if (it != null) opened(it) } }
         viewModelScope.launch { recallUpdate() }
         akun.reopen { load(screen) }
+        viewModelScope.launch {
+            // Halaman pertama didahulukan.
+            delay(BELLS_MS)
+            snapshotFlow(::ringing).collect { if (it != null) followBells(it) }
+        }
     }
 
     companion object {
@@ -759,6 +828,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         /** Halaman yang ditumpuk di satu tab. */
         private const val DEPTH = 20
         private const val SUGGEST_MS = 150L
+        private const val BELLS_MS = 1_000L
         private const val NOTICE_MS = 2_600L
         private const val MAX_QUERY = 120
 

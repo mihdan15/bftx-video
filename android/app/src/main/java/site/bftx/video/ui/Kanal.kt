@@ -1,5 +1,6 @@
 package site.bftx.video.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import site.bftx.video.data.ChannelPage
 import site.bftx.video.data.From
 import site.bftx.video.data.Item
+import site.bftx.video.data.Mark
 import site.bftx.video.data.Onward
 import site.bftx.video.data.Video
 import site.bftx.video.data.videos
@@ -84,7 +86,10 @@ private fun Header(vm: AppVm, page: ChannelPage, kolom: Kolom) {
             }
         }
         page.channel.about?.let { About(it) }
-        FollowButton(vm, page.channel, Modifier.padding(top = 14.dp).then(if (kolom.lebar < 600.dp) Modifier.fillMaxWidth() else Modifier.width(220.dp)))
+        Row(Modifier.padding(top = 14.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            FollowButton(vm, page.channel, if (kolom.lebar < 600.dp) Modifier.weight(1f) else Modifier.width(220.dp))
+            AnimatedVisibility(vm.isOn(Mark.Following(page.channel))) { BellButton(vm, page.channel, Modifier.padding(start = 6.dp)) }
+        }
     }
 }
 

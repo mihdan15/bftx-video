@@ -33,25 +33,33 @@ pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+/// Satuan umur video dan panjangnya dalam detik.
+const UNITS: [(u64, &str); 6] =
+    [(31_536_000, "tahun"), (2_592_000, "bulan"), (604_800, "minggu"), (86_400, "hari"), (3_600, "jam"), (60, "menit")];
+
 /// Jarak waktu `then` dari `now`: "3 hari lalu", atau "Mulai 2 jam lagi"
 /// untuk siaran yang belum mulai.
 pub fn relative(then: u64, now: u64) -> String {
     let span = then.abs_diff(now);
-    let units = [
-        (31_536_000, "tahun"),
-        (2_592_000, "bulan"),
-        (604_800, "minggu"),
-        (86_400, "hari"),
-        (3_600, "jam"),
-        (60, "menit"),
-    ];
-    let unit = units.iter().find(|(length, _)| span >= *length);
+    let unit = UNITS.iter().find(|(length, _)| span >= *length);
     match (unit, then > now) {
         (Some((length, name)), true) => format!("Mulai {} {name} lagi", span / length),
         (Some((length, name)), false) => format!("{} {name} lalu", span / length),
         (None, true) => "Segera mulai".to_owned(),
         (None, false) => "Baru saja".to_owned(),
     }
+}
+
+/// Umur yang ditulis "3 jam lalu", dalam detik: paling sedikit dan paling
+/// banyak, karena YouTube membulatkannya ke bawah.
+pub fn span(age: &str) -> Option<(u64, u64)> {
+    let (count, unit) = age.strip_suffix(" lalu")?.split_once(' ')?;
+    let count: u64 = count.parse().ok()?;
+    let length = match unit {
+        "detik" => 1,
+        unit => UNITS.iter().find(|(_, name)| *name == unit)?.0,
+    };
+    Some((count.checked_mul(length)?, count.checked_add(1)?.checked_mul(length)?))
 }
 
 /// Angka yang diringkas: 12345 menjadi "12 rb", 1500000 menjadi "1,5 jt".
@@ -91,6 +99,29 @@ mod tests {
         assert_eq!(relative(now - 800 * 86_400, now), "2 tahun lalu");
         assert_eq!(relative(now + 7_300, now), "Mulai 2 jam lagi");
         assert_eq!(relative(now + 5, now), "Segera mulai");
+    }
+
+    #[test]
+    fn ages_become_spans() {
+        assert_eq!(span("2 jam lalu"), Some((7_200, 10_800)));
+        assert_eq!(span("1 hari lalu"), Some((86_400, 172_800)));
+        assert_eq!(span("40 detik lalu"), Some((40, 41)));
+        for odd in [
+            "",
+            "Baru saja",
+            "lalu",
+            "dua jam lalu",
+            "3 windu lalu",
+            "Mulai 2 jam lagi",
+            "99999999999999999999 jam lalu",
+        ] {
+            assert_eq!(span(odd), None, "{odd}");
+        }
+        let now = 1_795_000_000;
+        for age in [61, 7_300, 90_000, 700_000, 40_000_000] {
+            let (least, most) = span(&relative(now - age, now)).unwrap();
+            assert!((least..most).contains(&age), "{age}");
+        }
     }
 
     #[test]

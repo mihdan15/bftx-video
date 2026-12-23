@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::items::{find, find_all, image, item_id, parse_item, parse_items, text, text_at};
 use crate::model::{
     Channel, ChannelFeed, ChannelPage, ChannelTab, Feed, Item, LATER, LIKED, Owner, Playlist, PlaylistPage, SearchPage,
-    Shelf, credit,
+    Shelf, Video, credit,
 };
 
 /// Semua rak berjudul di sebuah jawaban, berurutan.
@@ -143,15 +143,7 @@ pub fn parse_channel(answer: &Value, id: &str) -> Option<ChannelPage> {
     let mut known = Vec::new();
     let mut home = None;
     for tab in tabs.into_iter().flatten().filter_map(|tab| tab.get("tabRenderer")) {
-        let url = tab.pointer("/endpoint/commandMetadata/webCommandMetadata/url").and_then(Value::as_str);
-        let kind = match url.and_then(|url| url.rsplit('/').next()) {
-            Some("featured") => ChannelTab::Home,
-            Some("videos") => ChannelTab::Videos,
-            Some("shorts") => ChannelTab::Shorts,
-            Some("streams") => ChannelTab::Live,
-            Some("playlists") => ChannelTab::Playlists,
-            _ => continue,
-        };
+        let Some(kind) = tab_kind(tab) else { continue };
         if kind == ChannelTab::Home {
             home = tab.get("content");
         }
@@ -182,15 +174,38 @@ pub fn parse_channel(answer: &Value, id: &str) -> Option<ChannelPage> {
     })
 }
 
+fn tab_kind(tab: &Value) -> Option<ChannelTab> {
+    let url = tab.pointer("/endpoint/commandMetadata/webCommandMetadata/url")?.as_str()?;
+    Some(match url.rsplit('/').next()? {
+        "featured" => ChannelTab::Home,
+        "videos" => ChannelTab::Videos,
+        "shorts" => ChannelTab::Shorts,
+        "streams" => ChannelTab::Live,
+        "playlists" => ChannelTab::Playlists,
+        _ => return None,
+    })
+}
+
+/// Tab yang sedang dibuka di halaman kanal.
+fn selected_tab(answer: &Value) -> Option<&Value> {
+    let tabs = answer.pointer("/contents/twoColumnBrowseResultsRenderer/tabs")?.as_array()?;
+    let mut tabs = tabs.iter().filter_map(|tab| tab.get("tabRenderer"));
+    tabs.find(|tab| tab.get("selected").and_then(Value::as_bool) == Some(true))
+}
+
+/// Video di tab Video sebuah kanal. `None` kalau yang dijawab tab lain, karena
+/// kanalnya tidak punya tab itu dan isinya bisa dari kanal lain.
+pub fn parse_uploads(answer: &Value) -> Option<Vec<Video>> {
+    let tab = selected_tab(answer).filter(|tab| tab_kind(tab) == Some(ChannelTab::Videos))?;
+    let items = tab.get("content").map(feed).unwrap_or_default().items;
+    Some(items.into_iter().filter_map(|item| if let Item::Video(video) = item { Some(video) } else { None }).collect())
+}
+
 /// Isi satu tab kanal, dengan pilihan urutannya kalau ada.
 pub fn parse_channel_tab(answer: &Value) -> ChannelFeed {
-    let tabs = answer.pointer("/contents/twoColumnBrowseResultsRenderer/tabs").and_then(Value::as_array);
-    let selected = tabs.into_iter().flatten().find_map(|tab| {
-        let tab = tab.get("tabRenderer")?;
-        tab.get("selected").and_then(Value::as_bool).filter(|selected| *selected)?;
-        tab.get("content")
-    });
-    let Some(content) = selected else { return ChannelFeed::default() };
+    let Some(content) = selected_tab(answer).and_then(|tab| tab.get("content")) else {
+        return ChannelFeed::default();
+    };
     let chips = ["chipViewModel", "chipCloudChipRenderer"].iter().flat_map(|key| find_all(content, key));
     let sorts = chips.filter_map(|chip| Some((text_at(chip, "/text")?, token(chip)?))).collect();
     ChannelFeed { feed: feed(content), sorts }
@@ -445,11 +460,16 @@ mod tests {
             "header": { "chipBarViewModel": { "chips": [chip("Terbaru", "BARU"), chip("Populer", "RAMAI")] } },
             "contents": [lockup("bbbbbbbbbbb", "Video", json!([row(&["1 x ditonton"])]), "0.10"), more("LANJUT")],
         } });
-        let answer = json!({ "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [tab("featured", "", Value::Null), tab("videos", "", content)] } } });
+        let answer = json!({ "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [tab("featured", "", Value::Null), tab("videos", "", content.clone())] } } });
         let opened = parse_channel_tab(&answer);
         assert_eq!((opened.feed.items.len(), opened.feed.more.as_deref()), (1, Some("LANJUT")));
         assert_eq!(opened.sorts[1], ("Populer".to_owned(), "RAMAI".to_owned()));
         assert_eq!(parse_channel_tab(&json!({})), ChannelFeed::default());
+        let uploads = parse_uploads(&answer).unwrap();
+        assert_eq!(uploads.iter().map(|video| video.id.as_str()).collect::<Vec<_>>(), ["bbbbbbbbbbb"]);
+        let elsewhere =
+            json!({ "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [tab("featured", "", content)] } } });
+        assert!(parse_uploads(&elsewhere).is_none(), "beranda kanal bisa memuat video kanal lain");
     }
 
     #[test]

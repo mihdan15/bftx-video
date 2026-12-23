@@ -1,8 +1,8 @@
-//! Simpanan di komputer pengguna: pengaturan, koleksi, dan akun Google.
+//! Simpanan di komputer pengguna: pengaturan, koleksi, unggahan yang sudah
+//! diketahui, dan akun Google.
 //!
-//! Pengaturan dan koleksi berupa berkas JSON di folder data. Akunnya di berkas
-//! ketiga yang dienkripsi untuk pengguna Windows ini, dan hanya ada selama
-//! masuk. Semuanya ditulis lewat berkas sementara lalu diganti namanya, supaya
+//! Semuanya berupa berkas JSON di folder data, kecuali akunnya. Berkas akun
+//! dienkripsi untuk pengguna Windows ini, dan hanya ada selama masuk. Semuanya ditulis lewat berkas sementara lalu diganti namanya, supaya
 //! berkas lama tidak rusak kalau penulisan terputus. Folder datanya:
 //!
 //! - isi variabel lingkungan `BFTX_VIDEO_DATA`, kalau diisi;
@@ -12,10 +12,12 @@
 //! Berkas yang tidak terbaca tidak ditimpa diam-diam: namanya diganti dengan
 //! akhiran `.rusak`, lalu aplikasi mulai dari kosong.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use bftx_video_core::model::{Account, Channel, Playlist, Video};
+use bftx_video_core::uploads::{Memory, Uploads};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +28,7 @@ use crate::vault;
 const FOLDER: &str = "BFTX Video";
 const SETTINGS: &str = "pengaturan.json";
 const LIBRARY: &str = "koleksi.json";
+const NEWS: &str = "unggahan.json";
 const ACCOUNT: &str = "akun.bin";
 /// Penanda mode portabel di sebelah program.
 const PORTABLE_MARK: &str = "portabel.txt";
@@ -39,6 +42,8 @@ const PICKS_KEPT: usize = 4;
 const PICKS_EACH: usize = 12;
 /// Unggahan terbaru dari kanal langganan yang diingat antar sesi.
 const LATEST_KEPT: usize = 60;
+/// Video baru yang diingat selama belum dilihat.
+const UNSEEN_KEPT: usize = 200;
 /// Sisa video yang lebih pendek dari ini dianggap sudah selesai ditonton,
 /// dalam detik.
 const CREDITS: u32 = 15;
@@ -87,6 +92,11 @@ pub struct Settings {
     /// versi yang ditemukan.
     pub update_checked: u64,
     pub update_found: Option<String>,
+    /// Video baru dari kanal langganan diberitahukan.
+    pub notify: bool,
+    /// Kanal yang diatur sendiri dengan loncengnya, menurut ID-nya. Lihat
+    /// [`Settings::rings`].
+    pub bells: BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
@@ -111,7 +121,32 @@ impl Default for Settings {
             check_updates: true,
             update_checked: 0,
             update_found: None,
+            notify: false,
+            bells: BTreeMap::new(),
         }
+    }
+}
+
+impl Settings {
+    /// Video baru dari kanal ini diberitahukan.
+    pub fn rings(&self, channel: &str) -> bool {
+        self.bells.get(channel).copied().unwrap_or(self.notify)
+    }
+
+    /// Menyalakan atau mematikan lonceng satu kanal.
+    pub fn set_bell(&mut self, channel: &str, on: bool) {
+        if on == self.notify {
+            self.bells.remove(channel);
+        } else {
+            self.bells.insert(channel.to_owned(), on);
+        }
+    }
+
+    /// Menyalakan atau mematikan lonceng semua kanal, juga yang diatur
+    /// sendiri.
+    pub fn set_notify(&mut self, on: bool) {
+        self.notify = on;
+        self.bells.clear();
     }
 }
 
@@ -226,14 +261,21 @@ impl Lists {
         put(&mut self.playlists, playlist, on, |kept| kept.id == playlist.id);
     }
 
+    /// Memperbarui unggahan terbaru dari kanal-kanal yang menjawab. Yang dari
+    /// kanal lain dibiarkan, misalnya karena umpannya sedang rusak.
+    pub fn add_latest(&mut self, uploads: Vec<Uploads>) {
+        let uploads: Vec<Uploads> = uploads.into_iter().filter(|it| self.is_following(&it.channel)).collect();
+        let mut videos = std::mem::take(&mut self.latest);
+        videos.retain(|video| !uploads.iter().any(|it| video.owner.id.as_deref() == Some(it.channel.as_str())));
+        videos.extend(uploads.into_iter().flat_map(|it| it.videos));
+        self.set_latest(videos, self.latest_at);
+    }
+
     /// Mengganti daftar unggahan terbaru, diurutkan dari yang paling baru.
     /// Foto kanalnya diisi dari daftar langganan.
     pub fn set_latest(&mut self, mut videos: Vec<Video>, at: u64) {
-        let uploaded = |video: &Video| {
-            video.published.as_deref().and_then(|date| date.strip_prefix('@')?.parse::<u64>().ok()).unwrap_or(0)
-        };
         // Urutan yang tidak bertanggal pasti dibiarkan seperti datangnya.
-        videos.sort_by_key(|video| std::cmp::Reverse(uploaded(video)));
+        videos.sort_by_key(|video| std::cmp::Reverse(video.time().unwrap_or(0)));
         videos.truncate(LATEST_KEPT);
         for video in &mut videos {
             let channel = self.channels.iter().find(|channel| video.owner.id.as_deref() == Some(channel.id.as_str()));
@@ -326,6 +368,41 @@ impl Library {
     }
 }
 
+/// Video baru yang belum dilihat pengguna.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unseen {
+    pub video: String,
+    pub channel: String,
+}
+
+/// Yang diketahui tentang unggahan kanal langganan.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct News {
+    /// Kapan kanalnya terakhir diperiksa, dalam detik sejak 1970.
+    pub checked: u64,
+    /// Kanal yang loncengnya menyala, dan videonya yang sudah diketahui.
+    pub memory: Memory,
+    /// Urut dari yang paling lama.
+    pub unseen: Vec<Unseen>,
+}
+
+impl News {
+    pub fn arrived(&mut self, video: &Video) {
+        let channel = video.owner.id.clone().unwrap_or_default();
+        self.unseen.push(Unseen { video: video.id.clone(), channel });
+        let extra = self.unseen.len().saturating_sub(UNSEEN_KEPT);
+        self.unseen.drain(..extra);
+    }
+
+    /// Video itu sudah dilihat. Benar kalau tadinya belum.
+    pub fn saw(&mut self, video: &str) -> bool {
+        let before = self.unseen.len();
+        self.unseen.retain(|unseen| unseen.video != video);
+        self.unseen.len() < before
+    }
+}
+
 /// Akun Google yang tersimpan di komputer ini.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedAccount {
@@ -403,6 +480,14 @@ impl Store {
 
     pub fn save_library(&self, library: &Library) -> Result<(), String> {
         self.save(LIBRARY, library)
+    }
+
+    pub fn load_news(&self) -> News {
+        self.load(NEWS)
+    }
+
+    pub fn save_news(&self, news: &News) -> Result<(), String> {
+        self.save(NEWS, news)
     }
 
     /// Akun yang tersimpan. Kosong kalau belum masuk, atau kalau berkasnya
@@ -567,6 +652,71 @@ mod tests {
         let aged = |id: &str| Video { published: Some("2 hari lalu".to_owned()), ..video(id) };
         lists.set_latest(vec![aged("c"), aged("a"), aged("b")], 100);
         assert_eq!(ids(&lists.latest), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn channels_that_do_not_answer_keep_their_latest() {
+        let mut lists = Lists::default();
+        for id in ["UCa", "UCb"] {
+            lists.set_following(&channel(id), true);
+        }
+        let uploads = |owner: &str, videos: &[(&str, u64)]| {
+            let videos = videos.iter().map(|(id, at)| {
+                let mut video = video(id);
+                video.owner.id = Some(owner.to_owned());
+                video.published = Some(format!("@{at}"));
+                video
+            });
+            Uploads { channel: owner.to_owned(), videos: videos.collect() }
+        };
+        lists.add_latest(vec![uploads("UCa", &[("a1", 10)]), uploads("UCb", &[("b1", 20)])]);
+        assert_eq!((ids(&lists.latest), lists.latest_at), (vec!["b1", "a1"], 0));
+
+        // Hanya satu yang menjawab. Videonya yang dihapus ikut hilang, dan
+        // kanal yang sudah dilepas selama ditunggu tidak kembali.
+        let answers = vec![uploads("UCa", &[("a3", 40), ("a2", 30)]), uploads("UClepas", &[("x", 99)])];
+        lists.add_latest(answers);
+        assert_eq!(ids(&lists.latest), ["a3", "a2", "b1"]);
+        lists.add_latest(vec![uploads("UCb", &[])]);
+        assert_eq!(ids(&lists.latest), ["a3", "a2"]);
+    }
+
+    #[test]
+    fn one_switch_for_all_and_a_bell_for_each_channel() {
+        let mut settings = Settings::default();
+        assert!(!settings.rings("UCa"));
+        settings.set_bell("UCa", true);
+        assert!(settings.rings("UCa") && !settings.rings("UCb"));
+
+        // Sakelarnya berlaku untuk semua, juga yang tadi diatur sendiri.
+        settings.set_notify(true);
+        settings.set_bell("UCb", false);
+        assert!(settings.rings("UCa") && !settings.rings("UCb") && settings.rings("UCbaru"));
+        settings.set_bell("UCb", true);
+        assert!(settings.bells.is_empty(), "yang sama dengan sakelarnya tidak perlu dicatat");
+        settings.set_bell("UCa", false);
+        settings.set_notify(false);
+        assert!(!settings.rings("UCa") && !settings.rings("UCb") && settings.bells.is_empty());
+    }
+
+    #[test]
+    fn what_is_new_survives_a_restart() {
+        let folder = scratch("unggahan");
+        let store = Store::at(folder.clone());
+        assert_eq!(store.load_news(), News::default());
+        let mut news = News { checked: 99, ..News::default() };
+        news.memory.follow(["UCa"]);
+        news.arrived(&video("a"));
+        news.arrived(&video("b"));
+        store.save_news(&news).unwrap();
+        assert_eq!(store.load_news(), news);
+        assert!(news.saw("a") && !news.saw("a"));
+        assert_eq!(news.unseen, [Unseen { video: "b".to_owned(), channel: "UCa".to_owned() }]);
+        for number in 0..UNSEEN_KEPT {
+            news.arrived(&video(&number.to_string()));
+        }
+        assert_eq!((news.unseen.len(), news.unseen[0].video.as_str()), (UNSEEN_KEPT, "0"), "yang terlama dilepas");
+        let _ = fs::remove_dir_all(&folder);
     }
 
     #[test]

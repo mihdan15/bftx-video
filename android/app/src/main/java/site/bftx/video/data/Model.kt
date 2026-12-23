@@ -32,12 +32,12 @@ data class Video(
 
     val address: String get() = if (short) "https://www.youtube.com/shorts/$id" else "https://www.youtube.com/watch?v=$id"
 
+    /** Kapan diunggah atau mulai disiarkan, dalam detik sejak 1970, kalau waktunya diketahui. */
+    val time: Long? get() = published?.takeIf { it.startsWith("@") }?.drop(1)?.toLongOrNull()
+
     /** Umur video, atau kapan siarannya mulai. */
-    fun age(now: Long = System.currentTimeMillis() / 1000): String? {
-        val text = published ?: return null
-        if (!text.startsWith("@")) return text
-        return text.drop(1).toLongOrNull()?.let { relative(it, now) }
-    }
+    fun age(now: Long = System.currentTimeMillis() / 1000): String? =
+        if (published?.startsWith("@") == true) time?.let { relative(it, now) } else published
 
     /** Jumlah penonton dan umur video, untuk satu baris di bawah judulnya. */
     val facts: String get() = listOfNotNull(views, age()).joinToString(" \u00B7 ")
@@ -360,6 +360,19 @@ object Json {
         .put("short", video.short)
 
     fun videos(a: JSONArray?): List<Video> = list(a, ::video)
+
+    fun checked(o: JSONObject): Checked = Checked(
+        uploads = list(o.optJSONArray("uploads")) { Uploads(it.optString("channel"), videos(it.optJSONArray("videos"))) },
+        fresh = videos(o.optJSONArray("fresh")),
+        memory = memory(o.optJSONObject("memory")),
+    )
+
+    /** Ingatan mesin tentang tiap kanal. Isinya tidak dibaca di sini, hanya dikirim kembali. */
+    fun memory(o: JSONObject?): Map<String, String> =
+        o?.keys()?.asSequence()?.mapNotNull { id -> o.optJSONObject(id)?.let { id to it.toString() } }?.toMap().orEmpty()
+
+    fun memoryJson(memory: Map<String, String>): JSONObject =
+        JSONObject().apply { for ((id, known) in memory) put(id, JSONObject(known)) }
 
     fun videosJson(videos: List<Video>): JSONArray = JSONArray(videos.map(::videoJson))
 

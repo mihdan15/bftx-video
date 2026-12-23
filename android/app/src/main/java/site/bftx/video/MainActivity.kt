@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
         follow(intent)
     }
 
-    /** Tautan YouTube atau tulisan dari aplikasi lain, dan ketukan di kendali media. */
+    /** Tautan YouTube atau tulisan dari aplikasi lain, dan ketukan di notifikasi. */
     private fun follow(intent: Intent) {
         // Dibuka lagi dari daftar aplikasi terbaru: tautan lamanya sudah pernah dijalankan.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.dataString?.let(vm::follow)
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf(String::isNotBlank)?.let(vm::follow)
             SHOW_VIDEO -> vm.watch.expand()
+            SHOW_UPLOADS -> vm.showUploads()
         }
     }
 
@@ -86,6 +87,7 @@ class MainActivity : ComponentActivity() {
         vm.hub.visible = true
         Presence.current.value = if (isInPictureInPictureMode) Presence.PICTURE else Presence.VISIBLE
         vm.checkUpdateIfDue()
+        vm.returned()
     }
 
     override fun onStop() {
@@ -157,6 +159,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val SHOW_VIDEO = "site.bftx.video.TONTON"
+        const val SHOW_UPLOADS = "site.bftx.video.LANGGANAN"
 
         private const val CONNECT_MS = 400L
         private const val SETTLED_MS = 450L

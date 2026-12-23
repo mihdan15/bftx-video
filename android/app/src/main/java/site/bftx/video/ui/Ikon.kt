@@ -211,6 +211,19 @@ object Ikon {
         )
     }
 
+    val Lonceng by lazy {
+        ikon(
+            "lonceng",
+            "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.89,2 2,2zM18,16v-5c0,-3.07 -1.64,-5.64 -4.5,-6.32V4c0,-0.83 -0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68C7.63,5.36 6,7.92 6,11v5l-2,2v1h16v-1l-2,-2z",
+        )
+    }
+    val LoncengKosong by lazy {
+        ikon(
+            "lonceng-kosong",
+            "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.9,2 2,2zM18,16v-5c0,-3.07 -1.63,-5.64 -4.5,-6.32V4c0,-0.83 -0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68C7.64,5.36 6,7.92 6,11v5l-2,2v1h16v-1l-2,-2zM16,17H8v-6c0,-2.48 1.51,-4.5 4,-4.5s4,2.02 4,4.5v6z",
+        )
+    }
+
     /** Semua ikon, untuk memeriksa jalurnya terbaca. */
     val all: List<ImageVector>
         get() = listOf(
@@ -218,6 +231,6 @@ object Ikon {
             Pengaturan, Kembali, Turun, Naik, Kanan, Tutup, Suka, SukaKosong, Nanti, Bagikan, Komentar, Simpan,
             Tersimpan, Antrean, TambahAntrean, Tambah, Lainnya, Orang, Salin, Buka, Riwayat, Hapus, Segarkan,
             LayarPenuh, LayarBiasa, Subtitel, SubtitelMati, Kecepatan, Suara, Kualitas, Sematan, Isikan, Akun, Centang,
-            Info, Daftar, Bab, Berulang, Unduh, Tidur,
+            Info, Daftar, Bab, Berulang, Unduh, Tidur, Lonceng, LoncengKosong,
         )
 }

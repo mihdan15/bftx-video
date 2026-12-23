@@ -69,6 +69,10 @@ pub enum Icon {
     History,
     /// Bulan sabit, untuk timer tidur.
     Moon,
+    /// Lonceng bergaris, untuk kanal yang video barunya tidak diberitahukan.
+    Bell,
+    /// Lonceng penuh, untuk yang diberitahukan.
+    BellFilled,
     Captions,
     /// Balon percakapan, untuk komentar.
     Comments,
@@ -112,6 +116,8 @@ pub enum ButtonLook {
     Ghost,
     /// Lingkaran tipis tembus pandang, untuk tombol di atas isi halaman.
     Soft,
+    /// Seperti `Soft`, dengan ikon pink kalau menyala.
+    SoftSwitch(bool),
     /// Tanpa latar sampai ditunjuk, untuk tombol kecil di samping tulisan.
     Clear,
     /// Lingkaran gelap, untuk tombol di atas gambar yang terang atau gelap.
@@ -180,6 +186,10 @@ pub fn icon_button(
             halo(16.0, 34.0, 34);
             theme::TEXT
         }
+        ButtonLook::SoftSwitch(on) => {
+            halo(20.0, 38.0, 38);
+            if on { theme::PINK } else { theme::WHITE }
+        }
         ButtonLook::Soft => {
             halo(6.0, 6.0, 6);
             theme::FAINT.gamma_multiply(0.6)
@@ -214,7 +224,11 @@ pub fn icon_button(
         ButtonLook::Window | ButtonLook::Close => 10.0,
         ButtonLook::Primary => radius,
         ButtonLook::Clear if icon == Icon::Close => radius * 0.72,
-        ButtonLook::Ghost | ButtonLook::Soft | ButtonLook::Clear | ButtonLook::Switch(_) => radius * 1.05,
+        ButtonLook::Ghost
+        | ButtonLook::Soft
+        | ButtonLook::SoftSwitch(_)
+        | ButtonLook::Clear
+        | ButtonLook::Switch(_) => radius * 1.05,
         ButtonLook::Over => radius * 0.95,
     };
     glyph(ui, Rect::from_center_size(center, Vec2::splat(size)), icon, ink);
@@ -325,19 +339,25 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
         }
         Icon::Heart => heart_outline(painter, &heart_points(area), stroke),
         Icon::HeartFilled => {
-            // Kipas segitiga dari tengah hati, lalu garis tepinya supaya halus.
             let points = heart_points(area);
-            let mut mesh = Mesh::default();
-            mesh.colored_vertex(at(0.5, 0.52), color);
-            for point in &points {
-                mesh.colored_vertex(*point, color);
-            }
-            let count = points.len() as u32;
-            for index in 0..count {
-                mesh.add_triangle(0, 1 + index, 1 + (index + 1) % count);
-            }
-            painter.add(Shape::mesh(mesh));
+            painter.add(fan(at(0.5, 0.52), &points, color));
+            // Garis tepinya supaya halus.
             heart_outline(painter, &points, Stroke::new(1.0, color));
+        }
+        Icon::Bell | Icon::BellFilled => {
+            let dome = (0..=16).map(|step| {
+                let angle = (0.5 + 0.5 * step as f32 / 16.0) * TAU;
+                at(0.5 + 0.25 * angle.cos(), 0.43 + 0.25 * angle.sin())
+            });
+            let mut points = vec![at(0.14, 0.73), at(0.25, 0.59)];
+            points.extend(dome);
+            points.extend([at(0.75, 0.59), at(0.86, 0.73)]);
+            if icon == Icon::BellFilled {
+                painter.add(fan(at(0.5, 0.5), &points, color));
+            }
+            painter.add(Shape::closed_line(points, stroke));
+            painter.line_segment([at(0.5, 0.09), at(0.5, 0.18)], stroke);
+            painter.add(arc(at(0.5, 0.78), 0.12 * area.width(), 0.05, 0.45, stroke));
         }
         Icon::Check => {
             painter.add(Shape::line(vec![at(0.18, 0.52), at(0.42, 0.76), at(0.84, 0.28)], stroke));
@@ -546,6 +566,20 @@ fn arc(center: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) -> Shape {
         })
         .collect();
     Shape::line(points, stroke)
+}
+
+/// Bidang penuh di dalam `edge`: kipas segitiga dari `center`.
+fn fan(center: Pos2, edge: &[Pos2], color: Color32) -> Shape {
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, color);
+    for point in edge {
+        mesh.colored_vertex(*point, color);
+    }
+    let count = edge.len() as u32;
+    for index in 0..count {
+        mesh.add_triangle(0, 1 + index, 1 + (index + 1) % count);
+    }
+    Shape::mesh(mesh)
 }
 
 /// Titik-titik tepi hati di dalam `area`, dari rumus hati yang biasa.
@@ -796,13 +830,14 @@ pub fn option_row(ui: &mut Ui, label: &str, detail: Option<&str>, on: bool) -> R
 /// Satu tujuan di sisi kiri. `active` benar untuk halaman yang sedang dibuka,
 /// yang sorotannya digambar pemanggil karena bergeser dari satu tujuan ke
 /// tujuan lain. `narrow` hanya menggambar ikonnya, dengan nama yang muncul saat
-/// ditunjuk.
-pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool, narrow: bool) -> Response {
+/// ditunjuk. `news` banyaknya video baru di sana.
+pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool, narrow: bool, news: usize) -> Response {
     const HEIGHT: f32 = 42.0;
     const ICON: f32 = 19.0;
 
+    let name = if news > 0 { format!("{label}, {news} video baru") } else { label.to_owned() };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
 
     let painter = ui.painter();
     let lit = lit(ui, &response);
@@ -818,11 +853,28 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool, narrow: bool
     let area = Rect::from_min_size(pos2(left, rect.center().y - ICON / 2.0), Vec2::splat(ICON));
     paint_icon(painter, area, icon, color);
     if narrow {
-        return response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
+        if news > 0 {
+            count_badge(painter, area.right_top() + vec2(3.0, 0.0), news, 9);
+        }
+        return response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
     }
     let font = if active { theme::semibold(14.5) } else { theme::regular(14.5) };
     painter.text(pos2(area.right() + 14.0, rect.center().y), Align2::LEFT_CENTER, label, font, color);
+    if news > 0 {
+        count_badge(painter, pos2(rect.right() - 24.0, rect.center().y), news, 99);
+    }
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Lonjong pink berisi `count`, atau `most` dan tanda tambah kalau lebih dari
+/// itu.
+fn count_badge(painter: &Painter, center: Pos2, count: usize, most: usize) {
+    const HEIGHT: f32 = 18.0;
+    let text = if count > most { format!("{most}+") } else { count.to_string() };
+    let galley = painter.layout_no_wrap(text, theme::bold(11.0), theme::WHITE);
+    let rect = Rect::from_center_size(center, vec2((galley.size().x + 10.0).max(HEIGHT), HEIGHT));
+    painter.rect_filled(rect, HEIGHT / 2.0, theme::PINK);
+    painter.galley(rect.center() - galley.size() / 2.0, galley, theme::WHITE);
 }
 
 /// Satu pilihan nyala atau mati: judul dan keterangannya di kiri, sakelar di

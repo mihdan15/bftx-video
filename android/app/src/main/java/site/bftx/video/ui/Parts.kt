@@ -178,9 +178,15 @@ fun Failure(text: String, failed: Load.Failed, modifier: Modifier = Modifier, on
     Note(if (failed.offline) OFFLINE else text, modifier, action = "Coba lagi", onAction = onRetry)
 }
 
-/** Judul bagian di dalam halaman. [action] tombol kecil di kanannya. */
+/** Judul bagian di dalam halaman. [action] tombol kecil di kanannya, atau [end] untuk isi yang lain. */
 @Composable
-fun SectionTitle(text: String, modifier: Modifier = Modifier, action: String? = null, onAction: () -> Unit = {}) {
+fun SectionTitle(
+    text: String,
+    modifier: Modifier = Modifier,
+    action: String? = null,
+    end: @Composable () -> Unit = {},
+    onAction: () -> Unit = {},
+) {
     Row(
         modifier.fillMaxWidth().padding(start = TEPI, end = 6.dp, top = 24.dp, bottom = 4.dp).heightIn(min = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -193,6 +199,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, action: String? = 
             modifier = Modifier.weight(1f).semantics { heading() },
         )
         if (action != null) TextButton(action, onClick = onAction)
+        end()
     }
 }
 

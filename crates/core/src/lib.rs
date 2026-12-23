@@ -10,6 +10,7 @@ pub mod language;
 pub mod model;
 pub mod time;
 pub mod update;
+pub mod uploads;
 pub mod youtube;
 
 use std::time::Duration;
@@ -99,9 +100,12 @@ impl Engine {
     /// Untuk video yang baru diunggah, server YouTube bisa menjawab 404 dan
     /// isinya bergantian di alamat yang sama, jadi diminta beberapa kali.
     pub fn segment_list(&self, url: &str, user_agent: &str) -> Result<Vec<u8>> {
-        http::insist(LIST_TRIES, LIST_PAUSE, || {
-            http::fetch_piece(&self.agent, url, user_agent, MAX_PLAYLIST, "daftar segmen").map(|(bytes, _)| bytes)
-        })
+        http::insist(
+            LIST_TRIES,
+            LIST_PAUSE,
+            |code| code == 404,
+            || http::fetch_piece(&self.agent, url, user_agent, MAX_PLAYLIST, "daftar segmen").map(|(bytes, _)| bytes),
+        )
     }
 }
 

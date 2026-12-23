@@ -41,6 +41,7 @@ features = ["rwh_06"]
 # jendela, dan kontrol media Windows. Versinya sama dengan yang dipakai wgpu.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
     "Foundation",
     "Foundation_Collections",
     "Graphics_DirectX_Direct3D11",
@@ -50,6 +51,7 @@ windows = { version = "0.62", features = [
     "Media_Streaming_Adaptive",
     "Security_Cryptography",
     "Storage_Streams",
+    "UI_Notifications",
     "Web_Http",
     "Web_Http_Filters",
     "Web_Http_Headers",
@@ -70,6 +72,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
+    "Win32_UI_Notifications",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",

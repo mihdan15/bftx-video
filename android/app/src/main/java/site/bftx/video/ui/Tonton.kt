@@ -274,6 +274,24 @@ class Bentuk(
             val top = box.top + ((box.height - h) / 2).roundToInt()
             return IntRect(left, top, left + w.roundToInt(), top + h.roundToInt())
         }
+
+        /** Berapa kali [fit] dibesarkan supaya menutupi seluruh [box]. */
+        fun room(box: IntRect, aspect: Float): Float {
+            val whole = fit(box, aspect)
+            return maxOf(box.width / whole.width.toFloat(), box.height / whole.height.toFloat())
+        }
+
+        /**
+         * Letak gambar di tengah [box]. Utuh kalau [fill] nol, dan menutupi seluruhnya kalau satu, jadi
+         * sebagian tepinya di luar [box]. Hasilnya dibesarkan lagi [stretch] kali.
+         */
+        fun picture(box: IntRect, aspect: Float, fill: Float, stretch: Float): IntRect {
+            val whole = fit(box, aspect)
+            val by = (1 + (room(box, aspect) - 1) * fill) * stretch
+            if (by == 1f) return whole
+            val (w, h) = (whole.width * by).roundToInt() to (whole.height * by).roundToInt()
+            return IntRect(IntOffset(box.left + ((box.width - w) / 2f).roundToInt(), box.top + ((box.height - h) / 2f).roundToInt()), IntSize(w, h))
+        }
     }
 }
 
@@ -303,6 +321,7 @@ fun WatchLayer(vm: AppVm, play: PlayState, video: Video, opened: Opened?, lembar
 
     val bacaan = remember(video.id) { Bacaan() }
     val kendali = remember(video.id) { Kendali() }
+    val cubitan = remember { Cubitan(vm.settings.fill) }
     LaunchedEffect(full) {
         lembar.settle(full)
         // Lemparan yang terpotong karena videonya dibesarkan diselesaikan tanpa terlihat.
@@ -343,7 +362,7 @@ fun WatchLayer(vm: AppVm, play: PlayState, video: Video, opened: Opened?, lembar
         val pages = if (deck != null && deck.videos.isNotEmpty() && full && lembar.covers) rememberPages(vm, deck) else null
         val area = { now.above(box(), slide.value) }
         val inside = if (deck == null) {
-            { Bentuk.fit(box(), shaped.value) }
+            { cubitan.picture(box(), shaped.value, fullscreen = now.filled && !inPicture) }
         } else {
             {
                 // Videonya ikut bergeser bersama halamannya.
@@ -398,7 +417,8 @@ fun WatchLayer(vm: AppVm, play: PlayState, video: Video, opened: Opened?, lembar
         if (full && deck != null) {
             if (pages != null) ShortsLayer(vm, play, deck, pages, kendali, bacaan, shape, slide, area) else if (deck.videos.isEmpty()) ShortsWaiting(vm, shape)
         } else if (full) {
-            Controls(vm, play, video, opened, kendali, Modifier.at(box).seret(vm, lembar, shape))
+            val touched = Modifier.at(box).cubit(vm, cubitan, kendali) { Bentuk.room(box(), shaped.value) }.seret(vm, lembar, shape)
+            Controls(vm, play, video, opened, kendali, touched)
         } else {
             // Permukaan video menangkap sentuhan, jadi gambarnya punya lapisan sendiri di atasnya. Pembaca
             // layar memakai keterangannya, yang fungsinya sama.

@@ -32,19 +32,24 @@ class Artwork(private val context: Context) : BitmapLoader {
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
         val answer = SettableFuture.create<Bitmap>()
         CoroutineScope(Dispatchers.Default).launch {
-            val request = ImageRequest.Builder(context).data(uri.toString()).allowHardware(false).build()
-            when (val result = context.imageLoader.execute(request)) {
-                is SuccessResult -> answer.set(withoutBars(result.drawable.toBitmap()))
-                is ErrorResult -> answer.setException(result.throwable)
-            }
+            bitmap(context, uri.toString()).fold(answer::set, answer::setException)
         }
         return answer
     }
+}
 
-    /** Gambar video berukuran 4:3 punya pita hitam di atas dan bawah gambarnya. */
-    private fun withoutBars(picture: Bitmap): Bitmap {
-        val height = picture.width * 9 / 16
-        if (picture.width * 3 != picture.height * 4 || height >= picture.height) return picture
-        return Bitmap.createBitmap(picture, 0, (picture.height - height) / 2, picture.width, height)
+/** Gambar dari YouTube untuk ditampilkan sistem, tanpa pita hitam. [change] mengubah permintaannya. */
+suspend fun bitmap(context: Context, url: String, change: ImageRequest.Builder.() -> Unit = {}): Result<Bitmap> {
+    val request = ImageRequest.Builder(context).data(url).allowHardware(false).apply(change).build()
+    return when (val result = context.imageLoader.execute(request)) {
+        is SuccessResult -> Result.success(withoutBars(result.drawable.toBitmap()))
+        is ErrorResult -> Result.failure(result.throwable)
     }
+}
+
+/** Gambar video berukuran 4:3 punya pita hitam di atas dan bawah gambarnya. */
+private fun withoutBars(picture: Bitmap): Bitmap {
+    val height = picture.width * 9 / 16
+    if (picture.width * 3 != picture.height * 4 || height >= picture.height) return picture
+    return Bitmap.createBitmap(picture, 0, (picture.height - height) / 2, picture.width, height)
 }

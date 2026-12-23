@@ -106,6 +106,9 @@ class Kendali {
     /** Sedang dipercepat karena ditahan. */
     var hurried by mutableStateOf(false)
 
+    /** Yang terjadi kalau cubitannya dilepas. */
+    var pinch by mutableStateOf<Cubit?>(null)
+
     /** Bertambah setiap kali kendalinya disentuh, supaya hitungan hilangnya mulai lagi. */
     var touched by mutableIntStateOf(0)
 }
@@ -228,20 +231,26 @@ fun Controls(vm: AppVm, play: PlayState, video: Video, opened: Opened?, state: K
             if (play.loading || pending) Box(Modifier.align(Alignment.Center)) { Spinner(38.dp, Color.White) }
             if (!fullscreen && !play.live) ThinProgress(vm, Modifier.align(Alignment.BottomStart))
         }
-        AnimatedVisibility(state.hurried, Modifier.align(Alignment.TopCenter).padding(top = 14.dp), enter = fadeIn(tween(Gerak.KENDALI)), exit = fadeOut(tween(Gerak.KENDALI))) {
-            HurryMark()
-        }
+        val touch = state.pinch?.label ?: HURRIED.takeIf { state.hurried }
+        TouchMark(touch, Modifier.align(Alignment.TopCenter).dibawahKamera(fullscreen).padding(top = 14.dp))
     }
 }
 
 /** Tanda videonya sedang dipercepat karena ditahan. */
+val HURRIED = "Kecepatan ${rateLabel(Hub.HURRY)}"
+
+/** Yang sedang dilakukan jari di atas gambarnya. Tulisan terakhirnya diingat supaya bisa memudar keluar. */
 @Composable
-fun HurryMark() {
-    Text(
-        "Kecepatan ${rateLabel(Hub.HURRY)}",
-        style = gaya(13.sp, FontWeight.SemiBold, Color.White),
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 14.dp, vertical = 7.dp),
-    )
+fun TouchMark(text: String?, modifier: Modifier) {
+    var last by remember { mutableStateOf("") }
+    if (text != null) last = text
+    AnimatedVisibility(text != null, modifier, enter = fadeIn(tween(Gerak.KENDALI)), exit = fadeOut(tween(Gerak.KENDALI))) {
+        Text(
+            last,
+            style = gaya(13.sp, FontWeight.SemiBold, Color.White),
+            modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 14.dp, vertical = 7.dp),
+        )
+    }
 }
 
 /**

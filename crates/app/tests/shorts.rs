@@ -18,7 +18,7 @@ use bftx_video_core::Engine;
 use bftx_video_core::model::{More, Video};
 use eframe::egui;
 use serde_json::{Value, json};
-use server::{Asked, Reply, Server, continued, known, status};
+use server::{Asked, Reply, Server, continued, known, short_card, status};
 
 fn short(id: &str) -> Video {
     Video { id: id.to_owned(), short: true, ..Video::default() }
@@ -28,14 +28,6 @@ fn reel_entries(ids: &[&str], more: &str) -> Value {
     let entries: Vec<Value> =
         ids.iter().map(|id| json!({ "command": { "reelWatchEndpoint": { "videoId": id } } })).collect();
     json!({ "entries": entries, "continuationEndpoint": { "continuationCommand": { "token": more } } })
-}
-
-/// Kartu Shorts di halaman kanal.
-fn card(id: &str) -> Value {
-    json!({ "richItemRenderer": { "content": { "shortsLockupViewModel": {
-        "onTap": { "innertubeCommand": { "reelWatchEndpoint": { "videoId": id } } },
-        "overlayMetadata": { "primaryText": { "content": format!("Shorts {id}") } },
-    } } } })
 }
 
 /// Yang diminta: halaman dan isian pentingnya.
@@ -59,7 +51,7 @@ fn answer(asked: &Asked) -> Reply {
         "deretan P2" => reel_entries(&["pilihan--05", "pilihan--06", "pilihan--07"], "P3"),
         "deretan P3" => return status(500),
         subject if subject.starts_with("deretan ") => reel_entries(&["sesudah--01", "sesudah--02"], "S2"),
-        "browse KANAL2" => continued(vec![card("kanal----03"), card("kanal----04")]),
+        "browse KANAL2" => continued(vec![short_card("kanal----03"), short_card("kanal----04")]),
         subject if subject.starts_with("player ") => {
             json!({ "playabilityStatus": { "status": "ERROR", "reason": "Video tidak tersedia" } })
         }

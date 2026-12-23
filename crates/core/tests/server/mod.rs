@@ -9,6 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use bftx_video_core::time;
 use serde_json::{Value, json};
 
 /// Satu permintaan yang diterima.
@@ -17,6 +18,8 @@ pub struct Asked {
     /// Alamatnya tanpa server dan tanpa isian, misalnya `browse` atau
     /// `feeds/videos.xml`.
     pub path: String,
+    /// Isian di alamatnya, setelah tanda tanya.
+    pub query: String,
     pub headers: Vec<(String, String)>,
     pub body: Value,
 }
@@ -43,7 +46,8 @@ impl Asked {
     }
 }
 
-/// Jawaban server: status, isi, dan tujuan pengalihan kalau ada.
+/// Jawaban server: status, isi, dan tujuan pengalihan kalau ada. Isi berupa
+/// teks dikirim apa adanya, misalnya umpan kanal.
 pub struct Reply {
     pub status: u16,
     pub body: Value,
@@ -110,7 +114,9 @@ fn read(stream: &TcpStream) -> Option<Asked> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let target = line.split(' ').nth(1)?;
-    let path = target.split('?').next()?.trim_start_matches('/').trim_start_matches("youtubei/v1/").to_owned();
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let path = path.trim_start_matches('/').trim_start_matches("youtubei/v1/").to_owned();
+    let query = query.to_owned();
     let mut headers = Vec::new();
     loop {
         let mut line = String::new();
@@ -118,7 +124,7 @@ fn read(stream: &TcpStream) -> Option<Asked> {
         let Some((name, value)) = line.trim_end().split_once(": ") else { break };
         headers.push((name.to_owned(), value.to_owned()));
     }
-    let mut asked = Asked { path, headers, body: Value::Null };
+    let mut asked = Asked { path, query, headers, body: Value::Null };
     let length: u64 = asked.header("Content-Length").and_then(|length| length.parse().ok()).unwrap_or(0);
     let mut body = Vec::new();
     reader.take(length).read_to_end(&mut body).ok()?;
@@ -130,7 +136,7 @@ fn write(mut stream: TcpStream, reply: &Reply) {
     if reply.status == 0 {
         return;
     }
-    let body = reply.body.to_string();
+    let body = reply.body.as_str().map_or_else(|| reply.body.to_string(), str::to_owned);
     let location = reply.location.as_ref().map(|to| format!("Location: {to}\r\n")).unwrap_or_default();
     let _ = write!(
         stream,
@@ -172,8 +178,42 @@ pub fn video(id: &str, title: &str) -> Value {
     } } } })
 }
 
+/// Kartu Shorts di halaman kanal atau langganan.
+pub fn short_card(id: &str) -> Value {
+    json!({ "richItemRenderer": { "content": { "shortsLockupViewModel": {
+        "onTap": { "innertubeCommand": { "reelWatchEndpoint": { "videoId": id } } },
+        "overlayMetadata": { "primaryText": { "content": format!("Shorts {id}") } },
+    } } } })
+}
+
 pub fn channel(id: &str, name: &str) -> Value {
     json!({ "channelRenderer": { "channelId": id, "title": { "simpleText": name } } })
+}
+
+/// Umpan sebuah kanal: ID, judul, waktu unggah, dan jumlah penonton tiap
+/// video.
+pub fn feed(videos: &[(&str, &str, u64, u64)]) -> Value {
+    let entry = |(id, title, at, views): &(&str, &str, u64, u64)| {
+        let (year, month, day) = time::civil_from_days((at / 86_400) as i64);
+        let (hour, minute, second) = (at / 3_600 % 24, at / 60 % 60, at % 60);
+        format!(
+            "<entry><yt:videoId>{id}</yt:videoId><title>{title}</title>\
+             <link rel=\"alternate\" href=\"https://www.youtube.com/watch?v={id}\"/>\
+             <published>{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00</published>\
+             <media:statistics views=\"{views}\"/></entry>"
+        )
+    };
+    let entries: String = videos.iter().map(entry).collect();
+    Value::from(format!("<?xml version=\"1.0\"?><feed><title>Kanal</title>{entries}</feed>"))
+}
+
+/// Tab Video sebuah kanal.
+pub fn uploads_tab(videos: Vec<Value>) -> Value {
+    json!({ "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+        "selected": true,
+        "endpoint": { "commandMetadata": { "webCommandMetadata": { "url": "/channel/UCa/videos" } } },
+        "content": { "richGridRenderer": { "contents": videos } },
+    } }] } } })
 }
 
 pub fn playlist(id: &str, title: &str) -> Value {

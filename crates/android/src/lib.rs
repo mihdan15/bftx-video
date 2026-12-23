@@ -92,10 +92,13 @@ fn dispatch(method: &str, args: &str) -> Answer {
             let (id, params) = (text(&args, "id")?, text(&args, "params")?);
             youtube.channel_tab(&id, &params).map(|tab| dto::channel_feed(&tab)).map_err(error)
         }
-        "latest" => {
+        "uploads" => {
             let channels = dto::channels_from(&args)
                 .ok_or_else(|| failure("args", "isian channels bukan daftar kanal".to_owned()))?;
-            Ok(json!(youtube.latest_from(&channels)))
+            let memory = dto::memory_from(&args)
+                .ok_or_else(|| failure("args", "isian memory bukan ingatan kanal".to_owned()))?;
+            let most = args.get("most").and_then(Value::as_u64).and_then(|most| usize::try_from(most).ok());
+            Ok(dto::checked(&youtube.uploads(&channels, memory, most.unwrap_or(usize::MAX))))
         }
         "handle" => youtube.resolve(&text(&args, "handle")?).map(|id| json!(id)).map_err(error),
         "playlist" => youtube.playlist(&text(&args, "id")?).map(|page| dto::playlist_page(&page)).map_err(error),
@@ -274,7 +277,8 @@ mod tests {
             ("search", r#"{"query": "a", "filter": "semua"}"#),
             ("topic", r#"{"topic": "masak"}"#),
             ("more", r#"{"from": "mana", "token": "x"}"#),
-            ("latest", r#"{"channels": "UCa"}"#),
+            ("uploads", r#"{"channels": "UCa"}"#),
+            ("uploads", r#"{"channels": [], "memory": {"UCa": 7}}"#),
             ("open", r#"{"id": "bukan id"}"#),
             ("shorts_after", r#"{"id": "bukan id"}"#),
             ("captions", r#"{"id": "aaaaaaaaaaa", "track": 0}"#),
@@ -285,6 +289,17 @@ mod tests {
         ] {
             assert_eq!(kind(method, args), "args", "{method} {args}");
         }
+    }
+
+    #[test]
+    fn channels_that_are_not_asked_keep_their_memory() {
+        let kept = json!({ "UCa": { "asked": 5, "until": 4, "seen": ["a"], "waiting": { "b": 3 } } });
+        let args = json!({ "channels": [], "memory": kept, "most": 60 }).to_string();
+        assert_eq!(answer("uploads", &args)["ok"], json!({ "uploads": [], "fresh": [], "memory": kept }));
+        // Kanal yang belum pernah dibaca dikirim Kotlin tanpa isi.
+        let unread = answer("uploads", r#"{"channels": [], "memory": {"UCb": {}}}"#)["ok"]["memory"]["UCb"].clone();
+        assert_eq!(unread, json!({ "asked": 0, "until": null, "seen": [], "waiting": {} }));
+        assert_eq!(answer("uploads", r#"{"channels": []}"#)["ok"]["memory"], json!({}));
     }
 
     #[test]

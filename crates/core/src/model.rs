@@ -87,12 +87,19 @@ impl Video {
         format!("https://www.youtube.com/{page}{}", self.id)
     }
 
+    /// Kapan diunggah atau mulai disiarkan, dalam detik sejak 1970, kalau
+    /// waktunya diketahui.
+    pub fn time(&self) -> Option<u64> {
+        self.published.as_deref()?.strip_prefix('@')?.parse().ok()
+    }
+
     /// Umur video, atau kapan siarannya mulai.
     pub fn age(&self) -> Option<String> {
-        let published = self.published.as_deref()?;
-        match published.strip_prefix('@') {
-            Some(seconds) => seconds.parse().ok().map(|seconds| time::relative(seconds, time::now())),
-            None => Some(published.to_owned()),
+        let published = self.published.as_ref()?;
+        if published.starts_with('@') {
+            self.time().map(|seconds| time::relative(seconds, time::now()))
+        } else {
+            Some(published.clone())
         }
     }
 

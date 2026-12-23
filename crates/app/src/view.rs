@@ -243,6 +243,8 @@ pub struct Content<'a> {
     pub playlist: Option<&'a PlaylistView>,
     /// Unggahan kanal langganan sedang diperiksa.
     pub checking: bool,
+    /// Banyaknya video baru yang belum dilihat.
+    pub unseen: usize,
     pub account: &'a AccountState,
     /// Daftar yang sedang dipakai: milik akun selama masuk, atau yang di
     /// komputer ini.
@@ -369,6 +371,13 @@ pub enum Action {
     ClearHistory,
     /// Periksa unggahan terbaru kanal langganan.
     CheckSubscriptions,
+    /// Beri tahu video baru dari semua kanal langganan, atau tidak.
+    SetNotify(bool),
+    /// Beri tahu video baru dari satu kanal, atau tidak.
+    SetBell {
+        channel: Channel,
+        on: bool,
+    },
     Copy {
         text: String,
         note: &'static str,
@@ -934,7 +943,8 @@ fn sidebar(
             Action::Go(route) => content.route == route,
             _ => matches!(content.route, Route::Shorts(_)),
         };
-        let response = widgets::nav_item(ui, icon, label, current, rail);
+        let news = if icon == Icon::Subscriptions { content.unseen } else { 0 };
+        let response = widgets::nav_item(ui, icon, label, current, rail, news);
         if current {
             active = Some((Id::unique(label), response.rect));
         }

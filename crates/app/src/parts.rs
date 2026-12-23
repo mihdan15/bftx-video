@@ -1184,6 +1184,21 @@ pub fn follow_button(ui: &mut Ui, cx: &mut Cx<'_>, channel: &Channel) -> Respons
     response
 }
 
+/// Lonceng di samping [`follow_button`]. `rings` benar kalau video baru dari
+/// kanal itu diberitahukan.
+pub fn bell_button(ui: &mut Ui, cx: &mut Cx<'_>, channel: &Channel, rings: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+    let id = Id::unique(("lonceng", &channel.id));
+    let (icon, label) = if rings {
+        (Icon::BellFilled, "Berhenti memberi tahu video baru")
+    } else {
+        (Icon::Bell, "Beri tahu video baru")
+    };
+    if widgets::icon_button(ui, rect, id, icon, label, ButtonLook::SoftSwitch(rings), true).clicked() {
+        cx.actions.push(Action::SetBell { channel: channel.clone(), on: !rings });
+    }
+}
+
 /// Seperti [`follow_button`], hanya ikonnya, untuk tempat yang sempit.
 pub fn follow_round(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, id: Id, channel: &Channel) {
     let following = cx.lists.is_following(&channel.id);

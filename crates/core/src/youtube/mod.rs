@@ -23,6 +23,7 @@ mod watch;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use ureq::Agent;
@@ -35,6 +36,7 @@ use crate::model::{
     Shelf, Topic, Video, is_video_id,
 };
 use crate::time;
+use crate::uploads::{Checked, Memory, Uploads, settle};
 use captions::parse_tracks;
 use personal::Login;
 use player::parse_storyboards;
@@ -49,6 +51,14 @@ const REELS: &str = "reel/reel_watch_sequence";
 const SUGGEST: &str = "https://suggestqueries-clients6.youtube.com/complete/search";
 /// Kanal yang ditanyai unggahan terbarunya sekaligus.
 const CHECKERS: usize = 6;
+/// Berapa kali umpan sebuah kanal diminta, dan jedanya. Servernya sering
+/// menolak alamat yang sama, bergantian dengan isinya.
+const FEED_TRIES: usize = 4;
+const FEED_PAUSE: Duration = Duration::from_millis(250);
+/// Status dari server yang merasa terlalu sering ditanya.
+const TOO_MANY: u16 = 429;
+/// Isian untuk membuka tab Video sebuah kanal, dari yang terbaru.
+const UPLOADS: &str = "EgZ2aWRlb3PyBgQKAjoA";
 
 /// Aplikasi YouTube yang dipakai namanya saat meminta alamat video.
 struct Identity {
@@ -304,32 +314,107 @@ impl Client {
         Ok(pages::parse_channel_tab(&answer))
     }
 
-    /// Unggahan terakhir sebuah kanal, tanpa membuka halamannya.
+    /// Unggahan terakhir sebuah kanal, dari umpannya yang kecil. Kalau umpannya
+    /// tetap ditolak, dari halaman kanalnya.
     pub fn latest(&self, id: &str) -> Result<Vec<Video>> {
+        match self.feed(id, FEED_TRIES) {
+            Err(Error::Status { code, .. }) if code != TOO_MANY => self.uploads_page(id),
+            outcome => outcome,
+        }
+    }
+
+    fn feed(&self, id: &str, tries: usize) -> Result<Vec<Video>> {
         let url = format!("{}/feeds/videos.xml?channel_id={}", self.server, http::encode(id));
-        let text = http::fetch_text(&self.agent, &url, UA_WEB, 4 * 1024 * 1024, "unggahan kanal")?;
+        let passing = |code| code == 404 || code >= 500;
+        let text = http::insist(tries, FEED_PAUSE, passing, || {
+            http::fetch_text(&self.agent, &url, UA_WEB, 4 * 1024 * 1024, "unggahan kanal")
+        })?;
         Ok(rss::parse_feed(&text))
     }
 
+    fn uploads_page(&self, id: &str) -> Result<Vec<Video>> {
+        let answer = self.web("browse", json!({ "browseId": id, "params": UPLOADS }), "unggahan kanal")?;
+        pages::parse_uploads(&answer).ok_or_else(|| Error::Parse("kanal tanpa tab Video".to_owned()))
+    }
+
     /// Unggahan terakhir dari semua kanal di `channels`, ditanyakan beberapa
-    /// sekaligus. Kanal yang tidak menjawab dilewati.
-    pub fn latest_from(&self, channels: &[Channel]) -> Vec<Video> {
+    /// sekaligus. Kanal yang tidak menjawab tidak disebut.
+    fn latest_from(&self, channels: &[Channel]) -> Vec<Uploads> {
         let next = AtomicUsize::new(0);
+        // Berapa kanal berturut-turut yang umpannya ditolak, dan yang tidak
+        // terjangkau jaringan.
+        let (refused, lost) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let found = Mutex::new(Vec::new());
+        let check = |channel: &Channel| {
+            // Umpan yang sedang rusak untuk semua kanal tidak ditunggu lagi.
+            let tries = if refused.load(Ordering::Relaxed) < CHECKERS { FEED_TRIES } else { 1 };
+            let outcome = match self.feed(&channel.id, tries) {
+                Err(Error::Status { code, .. }) if code != TOO_MANY => {
+                    refused.fetch_add(1, Ordering::Relaxed);
+                    self.uploads_page(&channel.id)
+                }
+                outcome => {
+                    refused.store(0, Ordering::Relaxed);
+                    outcome
+                }
+            };
+            let stop = match &outcome {
+                Err(Error::Network(_)) => lost.fetch_add(1, Ordering::Relaxed) + 1 >= CHECKERS,
+                Err(Error::Status { code, .. }) => *code == TOO_MANY,
+                Err(_) => false,
+                Ok(_) => {
+                    lost.store(0, Ordering::Relaxed);
+                    false
+                }
+            };
+            if stop {
+                next.store(channels.len(), Ordering::Relaxed);
+            }
+            outcome
+        };
         thread::scope(|scope| {
             for _ in 0..channels.len().min(CHECKERS) {
                 scope.spawn(|| {
                     while let Some(channel) = channels.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let Ok(mut videos) = self.latest(&channel.id) else { continue };
+                        let Ok(mut videos) = check(channel) else { continue };
                         for video in &mut videos {
                             video.owner = channel.as_owner();
                         }
-                        found.lock().unwrap_or_else(PoisonError::into_inner).append(&mut videos);
+                        let uploads = Uploads { channel: channel.id.clone(), videos };
+                        found.lock().unwrap_or_else(PoisonError::into_inner).push(uploads);
                     }
                 });
             }
         });
         found.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Memeriksa unggahan `channels`, paling banyak `most` kanal sekali jalan,
+    /// dan mencari yang baru menurut `memory`.
+    pub fn uploads(&self, channels: &[Channel], mut memory: Memory, most: usize) -> Checked {
+        let now = time::now();
+        let asked = memory.due(channels, most);
+        let mut uploads = self.latest_from(&asked);
+        if !uploads.is_empty() {
+            memory.asked(&asked, now);
+        }
+        let mut fresh = Vec::new();
+        for uploads in &mut uploads {
+            fresh.extend(memory.note(uploads, now, |video| self.starts_later(&video.id)));
+            settle(&mut uploads.videos, now);
+        }
+        settle(&mut fresh, now);
+        fresh.sort_by_key(|video| std::cmp::Reverse(video.time()));
+        Checked { uploads, fresh, memory }
+    }
+
+    /// Videonya belum mulai, atau belum bisa dipastikan.
+    fn starts_later(&self, id: &str) -> bool {
+        match self.stream(id) {
+            Ok(_) => false,
+            Err(Error::Unplayable { status, .. }) => status == "LIVE_STREAM_OFFLINE",
+            Err(_) => true,
+        }
     }
 
     /// ID kanal dari nama pengenalnya, misalnya `@BlenderOfficial`.

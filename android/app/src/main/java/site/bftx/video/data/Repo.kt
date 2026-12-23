@@ -43,7 +43,7 @@ interface AccountApi {
 data class Release(val version: String, val newer: Boolean)
 
 /** Permintaan ke mesin, dijalankan di utas jaringan. */
-object Repo : AccountApi, ShortsApi {
+object Repo : AccountApi, ShortsApi, UploadsApi {
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { readable(block) }
 
     /** Jawaban yang bentuknya tidak dikenal dijadikan galat mesin, supaya tidak menghentikan aplikasi. */
@@ -82,9 +82,10 @@ object Repo : AccountApi, ShortsApi {
     suspend fun channelTab(id: String, params: String): ChannelFeed =
         io { Json.channelFeed(obj(engineCall("channel_tab", args("id" to id, "params" to params)))) }
 
-    /** Unggahan terakhir dari semua [channels]. */
-    suspend fun latest(channels: List<Channel>): List<Video> =
-        io { Json.videos(array(engineCall("latest", args("channels" to JSONArray(channels.map(Json::channelJson)))))) }
+    override suspend fun uploads(channels: List<Channel>, memory: Map<String, String>, most: Int): Checked = io {
+        val asked = args("channels" to JSONArray(channels.map(Json::channelJson)), "memory" to Json.memoryJson(memory), "most" to most)
+        Json.checked(obj(engineCall("uploads", asked)))
+    }
 
     /** ID kanal dari nama pengenalnya, misalnya `@BlenderOfficial`. */
     suspend fun handle(handle: String): String = io { engineCall("handle", args("handle" to handle)) as String }

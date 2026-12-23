@@ -92,12 +92,17 @@ pub fn fetch_piece(
     Ok((bytes, clock.elapsed().as_secs_f64()))
 }
 
-/// Mengulang `ask` selama jawabannya 404, paling banyak `tries` kali dengan
-/// jeda `pause`.
-pub(crate) fn insist<T>(tries: usize, pause: Duration, mut ask: impl FnMut() -> Result<T>) -> Result<T> {
+/// Mengulang `ask` selama status jawabannya termasuk `passing`, paling banyak
+/// `tries` kali dengan jeda `pause`.
+pub(crate) fn insist<T>(
+    tries: usize,
+    pause: Duration,
+    passing: fn(u16) -> bool,
+    mut ask: impl FnMut() -> Result<T>,
+) -> Result<T> {
     for _ in 1..tries {
         match ask() {
-            Err(Error::Status { code: 404, .. }) => thread::sleep(pause),
+            Err(Error::Status { code, .. }) if passing(code) => thread::sleep(pause),
             outcome => return outcome,
         }
     }
@@ -151,13 +156,18 @@ mod tests {
     /// Isi yang datang setelah beberapa jawaban 404, dan berapa kali dimintanya.
     fn insisted(tries: usize, answers: &[u16]) -> (Result<&'static str>, usize) {
         let mut asked = 0;
-        let outcome = insist(tries, Duration::ZERO, || {
-            asked += 1;
-            match answers.get(asked - 1) {
-                Some(200) | None => Ok("isi"),
-                Some(code) => Err(Error::Status { code: *code, what: "daftar segmen" }),
-            }
-        });
+        let outcome = insist(
+            tries,
+            Duration::ZERO,
+            |code| code == 404,
+            || {
+                asked += 1;
+                match answers.get(asked - 1) {
+                    Some(200) | None => Ok("isi"),
+                    Some(code) => Err(Error::Status { code: *code, what: "daftar segmen" }),
+                }
+            },
+        );
         (outcome, asked)
     }
 

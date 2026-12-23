@@ -14,6 +14,7 @@
 
 pub mod account;
 pub mod captions;
+pub mod clicks;
 mod gerak;
 pub mod identity;
 pub mod images;
@@ -30,6 +31,7 @@ pub mod sleep;
 pub mod store;
 mod system;
 pub mod theme;
+pub mod toast;
 mod vault;
 pub mod view;
 pub mod watch;
@@ -48,6 +50,7 @@ use bftx_video_core::model::{
     Account, Channel, ChannelFeed, ChannelPage, ChannelTab, Comments, Details, Feed, Filter, Item, LATER, LIKED, More,
     PlaylistPage, SearchPage, Shelf, Topic, Video, credit, short_views,
 };
+use bftx_video_core::uploads::{Checked, Memory};
 use bftx_video_core::youtube::{CaptionTrack, Client, Cue, Link, parse_link};
 use bftx_video_core::{Engine, Error, Playable, time, update};
 use eframe::egui_wgpu::{RenderState, WgpuSetup, WgpuSetupCreateNew};
@@ -61,7 +64,8 @@ use crate::player::{Pace, Player, Screen, Snapshot, Source, Stash, State};
 use crate::queue::Queue;
 use crate::reel::{Answer, Question, Reel};
 use crate::sleep::{Choice, Timer};
-use crate::store::{Library, Lists, SavedAccount, Settings, Store};
+use crate::store::{Library, Lists, News, SavedAccount, Settings, Store};
+use crate::toast::{Notice, Toasts};
 use crate::view::{
     Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, UpdateState,
     ViewState, Watching, WindowAction,
@@ -163,6 +167,15 @@ const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const UPDATE_RETRY: Duration = Duration::from_secs(60 * 60);
 /// Unggahan langganan diperiksa lagi kalau sudah lebih lama dari ini.
 const LATEST_AGE: Duration = Duration::from_secs(15 * 60);
+/// Kanal yang loncengnya menyala diperiksa tiap sekian lama, dan lebih cepat
+/// kalau tadi tidak ada yang menjawab.
+const NEWS_EVERY: Duration = Duration::from_secs(30 * 60);
+const NEWS_RETRY: Duration = Duration::from_secs(5 * 60);
+/// Jeda sebelum kanal yang belum pernah dibaca diperiksa, setelah pemeriksaan
+/// yang lain.
+const NEWS_PAUSE: Duration = Duration::from_secs(10);
+/// Kanal akun yang ditanya dalam satu pemeriksaan. Yang lain menunggu giliran.
+const NEWS_MOST: usize = 120;
 /// Bagian Koleksi milik akun dimuat ulang saat halamannya dibuka, kalau sudah
 /// lebih lama dari ini. Isinya bisa berubah dari ponsel.
 const COLLECTION_AGE: Duration = Duration::from_secs(60);
@@ -212,6 +225,17 @@ enum List {
         turn: u64,
         section: Section,
     },
+}
+
+/// Kanal mana yang unggahannya diperiksa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// Semua kanal langganan di komputer ini, untuk halaman Langganan.
+    Everything,
+    /// Kanal langganan akun yang loncengnya menyala.
+    Ringing,
+    /// Kanal yang loncengnya baru dinyalakan.
+    Started,
 }
 
 /// Yang diminta ke mesin. Dijalankan di utas tersendiri.
@@ -276,8 +300,13 @@ enum Request {
         index: usize,
         track: CaptionTrack,
     },
-    /// Unggahan terbaru kanal-kanal langganan.
-    Latest(Vec<Channel>),
+    /// Unggahan terbaru kanal-kanal itu, paling banyak `most` kanal.
+    Uploads {
+        check: Check,
+        channels: Vec<Channel>,
+        memory: Memory,
+        most: usize,
+    },
     /// ID kanal dari nama pengenalnya.
     Resolve(String),
     /// Buka jendela masuk Google dan tunggu sampai selesai. `turn` membedakan
@@ -367,7 +396,10 @@ enum Arrival {
         index: usize,
         cues: Load<Vec<Cue>>,
     },
-    Latest(Vec<Video>),
+    Uploads {
+        check: Check,
+        checked: Checked,
+    },
     Resolve(Result<String, String>),
     SignIn {
         turn: u64,
@@ -448,7 +480,9 @@ impl Request {
             Request::Captions { ticket, index, track } => {
                 Arrival::Captions { ticket, index, cues: loaded(youtube.captions(&track, None)) }
             }
-            Request::Latest(channels) => Arrival::Latest(engine.youtube.latest_from(&channels)),
+            Request::Uploads { check, channels, memory, most } => {
+                Arrival::Uploads { check, checked: youtube.uploads(&channels, memory, most) }
+            }
             Request::Resolve(handle) => Arrival::Resolve(youtube.resolve(&handle).map_err(|err| err.to_string())),
             Request::SignIn { turn, window } => Arrival::SignIn { turn, outcome: login::sign_in(&window) },
             Request::Welcome { turn, session } => Arrival::Welcome { turn, session, outcome: youtube.account() },
@@ -479,7 +513,9 @@ impl Request {
             Request::Details { ticket, signed, .. } => Arrival::Details { ticket, signed, details: failed(detail) },
             Request::Comments { ticket, part, .. } => Arrival::Comments { ticket, part, comments: failed(detail) },
             Request::Captions { ticket, index, .. } => Arrival::Captions { ticket, index, cues: failed(detail) },
-            Request::Latest(_) => Arrival::Latest(Vec::new()),
+            Request::Uploads { check, memory, .. } => {
+                Arrival::Uploads { check, checked: Checked { memory, ..Checked::default() } }
+            }
             Request::Resolve(_) => Arrival::Resolve(Err(detail.to_owned())),
             Request::SignIn { turn, .. } => Arrival::SignIn { turn, outcome: SignIn::Failed(detail.to_owned()) },
             Request::Welcome { turn, session } => {
@@ -740,7 +776,21 @@ pub struct App {
     playlists: HashMap<String, PlaylistView>,
     /// Playlist yang diputar begitu isinya selesai dimuat.
     play_when_loaded: Option<String>,
-    checking: bool,
+    /// Kanal yang unggahannya sedang diperiksa.
+    checking: Option<Check>,
+    /// Semua kanalnya diperiksa lagi setelah pemeriksaan yang sedang berjalan.
+    check_again: bool,
+
+    news: News,
+    /// Isi [`App::news`] yang terakhir ditulis ke berkas.
+    news_written: News,
+    /// Kapan kanal yang loncengnya menyala diperiksa lagi.
+    news_due: Instant,
+    /// Daftar unggahan terbaru dari akun sudah pernah tampil.
+    stream_seen: bool,
+    /// Notifikasi yang belum diteruskan ke Windows.
+    notices: Vec<Notice>,
+    toasts: Option<Toasts>,
 
     watching: Option<Watching>,
     playable: Option<Arc<Playable>>,
@@ -817,6 +867,7 @@ impl App {
         let (for_arrivals, arrivals) = mpsc::channel();
         let settings = store.load_settings();
         let library = store.load_library();
+        let news = store.load_news();
         let pace = Arc::new(Pace::new(settings.speed));
         pace.set_wanted(settings.quality);
         let now = Instant::now();
@@ -867,7 +918,14 @@ impl App {
             channels: HashMap::new(),
             playlists: HashMap::new(),
             play_when_loaded: None,
-            checking: false,
+            checking: None,
+            check_again: false,
+            news_written: news.clone(),
+            news,
+            news_due: now,
+            stream_seen: false,
+            notices: Vec::new(),
+            toasts: None,
             watching: None,
             playable: None,
             ticket: 0,
@@ -905,6 +963,7 @@ impl App {
         };
         app.home.suggested = app.library.suggested(SUGGESTED_ITEMS);
         app.reopen_account();
+        app.follow_bells();
         app.load_route();
         app.check_if_old();
         app
@@ -977,6 +1036,30 @@ impl App {
         &self.update
     }
 
+    /// Yang diketahui tentang unggahan kanal langganan.
+    pub fn news(&self) -> &News {
+        &self.news
+    }
+
+    /// Notifikasi yang belum diteruskan ke Windows. Untuk pengujian.
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
+    }
+
+    /// Unggahan kanal langganan sedang diperiksa.
+    pub fn is_checking(&self) -> bool {
+        self.checking.is_some()
+    }
+
+    /// Memeriksa kanal yang loncengnya menyala tanpa menunggu waktunya. Untuk
+    /// pengujian.
+    #[doc(hidden)]
+    pub fn check_now(&mut self) {
+        self.news.checked = 0;
+        self.news_due = Instant::now();
+        self.follow_news(&self.ctx.clone());
+    }
+
     pub fn images(&self) -> &Images {
         &self.images
     }
@@ -1041,6 +1124,11 @@ impl App {
                 ctx.request_repaint_after(wait);
             }
         }
+        self.follow_news(ctx);
+        let clicks = self.toasts.as_ref().map(Toasts::clicks).unwrap_or_default();
+        for notice in clicks {
+            self.open_notice(notice);
+        }
 
         let title = window_title(self.watching.as_ref().map(|watching| &watching.video));
         if title != self.title {
@@ -1091,6 +1179,9 @@ impl App {
         if let Some(retired) = self.retired.take() {
             discard(retired.player);
         }
+        if self.route == Route::Subscriptions && ui.input(|input| input.viewport().focused == Some(true)) {
+            self.saw_uploads();
+        }
         self.images.begin_frame();
         let snapshot = self.snapshot();
         let shown = |screen: &mut Option<Screen>, player: &Option<Box<Player>>| {
@@ -1123,7 +1214,8 @@ impl App {
                 Route::Playlist(id) => self.playlists.get(id),
                 _ => None,
             },
-            checking: personal.map_or(self.checking, |personal| personal.is_waiting(Section::Latest)),
+            checking: personal.map_or(self.checking.is_some(), |personal| personal.is_waiting(Section::Latest)),
+            unseen: self.news.unseen.len(),
             account: &self.account,
             lists: personal.map_or(&self.library.lists, |personal| &personal.lists),
             library: &self.library,
@@ -1383,6 +1475,9 @@ impl App {
     fn open(&mut self, video: Video, from: Option<f64>) {
         self.leave_reel();
         let id = video.id.clone();
+        if self.news.saw(&id) {
+            self.save_news();
+        }
         let from = from.or_else(|| self.library.resume(&id).map(f64::from)).unwrap_or(0.0);
         self.switch_to(video, from);
         self.ask_to_open();
@@ -2035,6 +2130,22 @@ impl App {
                 self.refresh(&[Section::Channels], LATEST_AGE);
             }
             Action::CheckSubscriptions => self.check_subscriptions(),
+            Action::SetNotify(on) => {
+                self.settings.set_notify(on);
+                self.bells_changed();
+                let text = if on {
+                    "Video baru diberitahukan selama aplikasi ini terbuka"
+                } else {
+                    "Video baru tidak diberitahukan lagi"
+                };
+                self.view.say(&self.ctx, text);
+            }
+            Action::SetBell { channel, on } => {
+                self.settings.set_bell(&channel.id, on);
+                self.bells_changed();
+                let what = if on { "diberitahukan selama aplikasi ini terbuka" } else { "tidak diberitahukan lagi" };
+                self.view.say(&self.ctx, format!("Video baru dari {} {what}", channel.name));
+            }
 
             Action::Copy { text, note } => {
                 self.ctx.copy_text(text);
@@ -2134,6 +2245,9 @@ impl App {
         }
         if self.route == Route::Home {
             self.home.suggested = self.library.suggested(SUGGESTED_ITEMS);
+        }
+        if self.route == Route::Subscriptions {
+            self.saw_uploads();
         }
         self.load_route();
     }
@@ -2379,6 +2493,7 @@ impl App {
         }
         self.session = Some(session);
         self.account = AccountState::SignedIn(Box::new(personal));
+        self.follow_bells();
         self.save_account();
         self.refresh(&[Section::Home], TOPICS_AGE);
         self.refresh(&BASICS, LATEST_AGE);
@@ -2403,6 +2518,7 @@ impl App {
         if private(&self.route) {
             self.route = Route::Library;
         }
+        self.follow_bells();
         self.account_switched();
         self.check_if_old();
     }
@@ -2459,13 +2575,18 @@ impl App {
             Load::Loading => return,
         };
         personal.progress.insert(section, progress);
-        if section == Section::Home {
-            let general = !personal.has_home();
-            self.arrange_home();
-            self.refresh(&BASICS, LATEST_AGE);
-            if general && self.route == Route::Home {
-                self.need_topics(&Topic::ALL);
+        let general = !personal.has_home();
+        match section {
+            Section::Home => {
+                self.arrange_home();
+                self.refresh(&BASICS, LATEST_AGE);
+                if general && self.route == Route::Home {
+                    self.need_topics(&Topic::ALL);
+                }
             }
+            Section::Channels => self.follow_bells(),
+            Section::Latest => self.stream_seen = false,
+            _ => {}
         }
         if !self.expects_account() {
             self.pressed.caught_up();
@@ -2502,6 +2623,12 @@ impl App {
                 self.account_changed = true;
             }
             _ => mark.set(&mut self.library.lists, on),
+        }
+        if let Mark::Following(channel) = mark {
+            if !on {
+                self.settings.bells.remove(&channel.id);
+            }
+            self.bells_changed();
         }
     }
 
@@ -2655,23 +2782,177 @@ impl App {
         }
     }
 
-    /// Memeriksa unggahan kanal langganan di komputer ini.
+    /// Memeriksa unggahan semua kanal langganan di komputer ini.
     fn check_subscriptions(&mut self) {
-        let channels = &self.library.lists.channels;
-        if channels.is_empty() || self.checking {
-            return;
-        }
-        self.checking = true;
-        self.send(Request::Latest(channels.clone()));
+        // Yang sedang berjalan belum tentu menanyakan semuanya.
+        self.check_again = self.checking.is_some();
+        let channels = self.library.lists.channels.clone();
+        self.check_uploads(Check::Everything, channels, usize::MAX);
     }
 
     /// Seperti [`App::check_subscriptions`], kalau sudah lama tidak diperiksa.
     /// Tidak selama masuk, karena daftar itu tidak tampil.
     fn check_if_old(&mut self) {
         let age = time::now().saturating_sub(self.library.lists.latest_at);
-        if self.account.personal().is_none() && age > LATEST_AGE.as_secs() {
+        let running = self.checking == Some(Check::Everything);
+        if self.account.personal().is_none() && age > LATEST_AGE.as_secs() && !running {
             self.check_subscriptions();
         }
+    }
+
+    fn check_uploads(&mut self, check: Check, channels: Vec<Channel>, most: usize) {
+        self.news_due = Instant::now() + NEWS_EVERY;
+        if channels.is_empty() || self.checking.is_some() {
+            return;
+        }
+        self.checking = Some(check);
+        self.send(Request::Uploads { check, channels, memory: self.news.memory.clone(), most });
+    }
+
+    fn accept_uploads(&mut self, check: Check, checked: Checked) {
+        self.checking = None;
+        let again = std::mem::take(&mut self.check_again);
+        // Tidak ada satu pun yang menjawab berarti internetnya terputus.
+        if checked.uploads.is_empty() {
+            self.news_due = Instant::now() + NEWS_RETRY;
+            return;
+        }
+        let now = time::now();
+        self.library.lists.add_latest(checked.uploads);
+        self.library_changed = true;
+        if check == Check::Everything {
+            self.library.lists.latest_at = now;
+        }
+        if check != Check::Started {
+            self.news.checked = now;
+        }
+        if !self.news.memory.is_empty() {
+            self.news.memory = checked.memory;
+            self.follow_bells();
+            self.news_due = self.news_due.max(Instant::now() + NEWS_PAUSE);
+            self.tell(checked.fresh);
+            self.save_news();
+        }
+        if again && self.account.personal().is_none() {
+            self.check_subscriptions();
+        }
+    }
+
+    /// Memeriksa kanal yang loncengnya menyala, kalau sudah waktunya. Berjalan
+    /// juga selama jendelanya diperkecil.
+    fn follow_news(&mut self, ctx: &egui::Context) {
+        if self.checking.is_some() || self.news.memory.is_empty() {
+            return;
+        }
+        let wait = self.news_due.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            return ctx.request_repaint_after(wait);
+        }
+        let everyone = until_due(self.news.checked, NEWS_EVERY, time::now()).is_zero();
+        if everyone && self.account.personal().is_none() {
+            return self.check_subscriptions();
+        }
+        let memory = &self.news.memory;
+        let due = |id: &str| if everyone { memory.follows(id) } else { memory.is_unasked(id) };
+        let channels = self.lists().channels.iter().filter(|channel| due(&channel.id)).cloned().collect();
+        self.check_uploads(if everyone { Check::Ringing } else { Check::Started }, channels, NEWS_MOST);
+    }
+
+    /// Menyamakan ingatannya dengan kanal yang loncengnya menyala, dan
+    /// menentukan kapan diperiksa lagi. Kanal yang belum pernah dibaca
+    /// diperiksa segera, supaya unggahan sesudah ini dikenali sebagai yang
+    /// baru.
+    fn follow_bells(&mut self) {
+        let lists = self.account.personal().map_or(&self.library.lists, |personal| &personal.lists);
+        let ringing = lists.channels.iter().map(|channel| channel.id.as_str()).filter(|id| self.settings.rings(id));
+        self.news.memory.follow(ringing);
+        let memory = &self.news.memory;
+        self.news.unseen.retain(|unseen| memory.follows(&unseen.channel));
+        let wait =
+            if memory.has_unasked() { Duration::ZERO } else { until_due(self.news.checked, NEWS_EVERY, time::now()) };
+        self.news_due = Instant::now() + wait;
+    }
+
+    fn bells_changed(&mut self) {
+        self.save_settings();
+        self.follow_bells();
+        self.save_news();
+    }
+
+    /// Memberitahukan video baru yang belum dilihat pengguna.
+    fn tell(&mut self, mut fresh: Vec<Video>) {
+        let personal = self.account.personal();
+        // Daftar di komputer ini sudah memuatnya, dan sedang dilihat.
+        let looking =
+            self.route == Route::Subscriptions && self.ctx.input(|input| input.viewport().focused == Some(true));
+        if looking && personal.is_none() {
+            return;
+        }
+        let listed = personal.filter(|_| self.stream_seen).map(|personal| &personal.latest);
+        fresh.retain(|video| {
+            let same = |other: &Video| other.id == video.id;
+            let seen = listed.is_some_and(|latest| latest.videos.iter().chain(&latest.shorts).any(same));
+            let watched = self.library.share(&video.id).is_some()
+                || self.watching.as_ref().is_some_and(|watching| same(&watching.video));
+            let follows = video.owner.id.as_deref().is_some_and(|channel| self.news.memory.follows(channel));
+            follows && !watched && !seen
+        });
+        if fresh.is_empty() {
+            return;
+        }
+        for video in fresh.iter().rev() {
+            self.news.arrived(video);
+        }
+        // Daftar akunnya dimuat ulang supaya sudah memuat video itu saat
+        // halamannya dibuka.
+        if self.route != Route::Subscriptions {
+            self.load_section(Section::Latest);
+        }
+        if self.store.wants_start_menu(&self.settings) {
+            self.notices.extend(Notice::gather(fresh));
+        } else {
+            self.view.say(&self.ctx, toast::summary(&fresh));
+        }
+    }
+
+    /// Halaman Langganan sedang dilihat pengguna.
+    fn saw_uploads(&mut self) {
+        self.stream_seen = true;
+        if !self.news.unseen.is_empty() {
+            self.news.unseen.clear();
+            self.save_news();
+        }
+    }
+
+    /// Meneruskan notifikasi yang menunggu ke Windows. Bunyinya dimatikan
+    /// selama ada video yang diputar.
+    fn show_notices(&mut self) {
+        if self.notices.is_empty() {
+            return;
+        }
+        let notices = std::mem::take(&mut self.notices);
+        // Jendela pemeriksa tidak boleh memunculkan apa pun di layar.
+        if self.held {
+            return;
+        }
+        let quiet = self.snapshot().state == State::Playing;
+        let toasts = self.toasts.get_or_insert_with(|| {
+            let ctx = self.ctx.clone();
+            Toasts::new(Arc::clone(&self.engine), move || ctx.request_repaint())
+        });
+        toasts.show(notices, quiet);
+    }
+
+    /// Membuka video yang notifikasinya diklik, di jendela yang dibawa ke
+    /// depan. Notifikasi tentang beberapa video membuka halaman Langganan.
+    #[doc(hidden)]
+    pub fn open_notice(&mut self, notice: Notice) {
+        self.window(egui::ViewportCommand::Minimized(false));
+        self.window(egui::ViewportCommand::Focus);
+        self.apply(match notice {
+            Notice::Video(video) => Action::Watch { video, from: None },
+            Notice::Several(_) => Action::Go(Route::Subscriptions),
+        });
     }
 
     /// Mencari versi baru aplikasi. Versi baru yang sudah diketahui tetap
@@ -2833,7 +3114,7 @@ impl App {
             let Some(shortcut) = shortcut else { return };
             match (on, exe) {
                 (true, Some(exe)) => {
-                    let _ = identity::ensure_shortcut(&shortcut, &exe, identity::APP_ID);
+                    let _ = identity::ensure_shortcut(&shortcut, &exe, identity::APP_ID, &identity::CLICK_CLASS);
                 }
                 (false, _) => {
                     let _ = identity::remove_shortcut(&shortcut);
@@ -2905,6 +3186,13 @@ impl App {
         self.library_changed = false;
         self.library_written = Instant::now();
         let _ = self.store.save_library(&self.library);
+    }
+
+    fn save_news(&mut self) {
+        if self.news != self.news_written {
+            let _ = self.store.save_news(&self.news);
+            self.news_written = self.news.clone();
+        }
     }
 
     fn save_account(&mut self) {
@@ -3038,14 +3326,7 @@ impl App {
             | Arrival::Details { .. }
             | Arrival::Comments { .. }
             | Arrival::Captions { .. } => {}
-            Arrival::Latest(videos) => {
-                self.checking = false;
-                // Tidak ada satu pun yang terbaca berarti internetnya terputus.
-                if !videos.is_empty() {
-                    self.library.lists.set_latest(videos, time::now());
-                    self.library_changed = true;
-                }
-            }
+            Arrival::Uploads { check, checked } => self.accept_uploads(check, checked),
             Arrival::Update(found) => self.accept_update(found),
             Arrival::SignIn { turn, outcome } if turn == self.turn => self.accept_sign_in(outcome),
             Arrival::Welcome { turn, session, outcome } if turn == self.turn => self.accept_welcome(session, outcome),
@@ -3339,6 +3620,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.attach_media(frame);
         self.tick(ctx);
+        self.show_notices();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -3347,6 +3629,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.save();
+        if let Some(toasts) = &self.toasts {
+            toasts.clear();
+        }
         // Gambar videonya dilepas sebelum penggambar jendelanya.
         self.screen = None;
         self.player = None;

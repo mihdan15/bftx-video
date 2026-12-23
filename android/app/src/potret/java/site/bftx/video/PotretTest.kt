@@ -1,5 +1,6 @@
 package site.bftx.video
 
+import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,6 +10,7 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
 import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
@@ -117,6 +119,7 @@ import site.bftx.video.ui.RepliesView
 import site.bftx.video.ui.Screen
 import site.bftx.video.ui.SearchView
 import site.bftx.video.ui.Sheet
+import site.bftx.video.ui.Stage
 import site.bftx.video.ui.Stretch
 import site.bftx.video.ui.Tab
 import site.bftx.video.ui.TemaVideo
@@ -385,6 +388,15 @@ class PotretTest {
         shot("subtitle lain")
         press("Kembalikan seperti semula")
         check(vm.settings.captionLook == CaptionLook())
+        scrollTo("Beri tahu video baru")
+        shot("video baru")
+        val notices = shadowOf(controller.get().getSystemService(NotificationManager::class.java))
+        notices.setNotificationsEnabled(false)
+        press("Beri tahu video baru")
+        check(vm.settings.notify)
+        shot("dimatikan di HP", 300)
+        notices.setNotificationsEnabled(true)
+        settings { it.withNotify(false) }
         scroll(2_000)
         shot("versi aplikasi")
         settings { it.copy(updateChecked = AppVm.now() - 3 * 3600) }
@@ -423,6 +435,11 @@ class PotretTest {
         hidden<MutableMap<String, ChannelView>>(vm, AppVm::class.java, "channels")["UCJalanRel"] = ChannelView(Load.Ready(Contoh.channelPage))
         vm.openChannel("UCJalanRel", "Jalan Rel")
         shot("kanal")
+        vm.toggle(Mark.Following(Contoh.channelPage.channel))
+        shot("kanal dilanggani")
+        press("Beri tahu video baru dari Jalan Rel")
+        check(vm.settings.rings("UCJalanRel") && !vm.settings.notify)
+        shot("lonceng menyala", 300)
         hidden<MutableMap<String, PlaylistView>>(vm, AppVm::class.java, "playlists")[Contoh.playlists[2].id] =
             PlaylistView(Load.Ready(Contoh.playlistPage), Stretch.of(Contoh.playlistPage.feed))
         vm.openPlaylist(Contoh.playlists[2])
@@ -448,6 +465,15 @@ class PotretTest {
         read(comments = talk)
         press("Komentar")
         shot("komentar")
+        pinch(200 to 130, 90, 104)
+        // Dua jari yang hampir tidak bergerak bukan cubitan, dan merapat di sini tidak mengecilkan apa pun.
+        pinch(200 to 130, 160, 162)
+        pinch(200 to 130, 260, 120)
+        check(!vm.watch.fullscreen && stage() == Stage.FULL) { "cubitan yang tidak berarti mengubah halamannya" }
+        pinch(200 to 130, 90, 180) { shot("dicubit keluar", 100) }
+        check(vm.watch.fullscreen) { "cubitan di halaman biasa tidak membuka layar penuh" }
+        vm.watch.showFullscreen(false)
+        settle()
         vm.watch.shrink()
         shot("video kecil")
         drag(300 to 740, 170 to 330)
@@ -463,6 +489,8 @@ class PotretTest {
             await("Sembunyikan kendali")
         }
     }
+
+    private fun stage(): Stage = vm.watch.stage(vm.hub.state.value)
 
     /** Timer tidur [minutes] menit yang sisanya tinggal [seconds] detik. */
     private fun sleep(minutes: Int, seconds: Int) {
@@ -575,6 +603,21 @@ class PotretTest {
         open()
         vm.watch.showFullscreen(true)
         shot("layar penuh")
+        pinch(430 to 200, 100, 126) { shot("baru dicubit", 100) }
+        check(!vm.settings.fill && vm.watch.fullscreen) { "cubitannya belum cukup jauh" }
+        pinch(430 to 200, 100, 180) { shot("dicubit keluar", 100) }
+        check(vm.settings.fill) { "gambarnya tidak memenuhi layar" }
+        press("Tampilkan kendali")
+        shot("memenuhi layar", 1_200)
+        pinch(430 to 200, 300, 200) { shot("dicubit ke dalam", 100) }
+        check(!vm.settings.fill && vm.watch.fullscreen) { "gambarnya tidak utuh lagi" }
+        shot("gambar utuh", 100)
+        pinch(430 to 200, 300, 200) { shot("dicubit lagi", 100) }
+        check(!vm.watch.fullscreen && stage() == Stage.FULL) { "cubitan ke dalam tidak menutup layar penuh" }
+        vm.watch.showFullscreen(true)
+        settle()
+        press("Tampilkan kendali")
+        settle()
         await("Tampilkan kendali")
         shot("kendali hilang")
         press("Tampilkan kendali")
@@ -710,6 +753,19 @@ class PotretTest {
         }
         vm.select(Tab.FOLLOWING)
         shot("langganan")
+        press("Beri tahu video baru")
+        check(vm.settings.notify)
+        settle(1_200)
+        vm.select(Tab.LIBRARY)
+        for (count in listOf(12, 3)) {
+            vm.store.note { it.copy(unseen = Contoh.lists.latest.filter { video -> video.owner.id in it.memory }.let { found -> List(count) { at -> found[at % found.size] } }) }
+            settle()
+            check(nodes().any { "$count video baru" in names(it) }) { "tidak ada hitungan $count video baru" }
+            shot(if (count > 9) "banyak video baru" else "tiga video baru")
+        }
+        vm.select(Tab.FOLLOWING)
+        shot("diberitahukan")
+        check(vm.news.unseen.isEmpty() && vm.news.listed == vm.uploads.map { it.id }.toSet()) { "yang sudah dilihat masih dihitung" }
         vm.say("Disimpan di Tonton nanti")
         shot("pesan singkat", 300)
     }
@@ -894,6 +950,16 @@ class PotretTest {
         settle(400)
     }
 
+    /** Menggulung sampai [label] ada di bagian atas layar. */
+    private fun scrollTo(label: String) {
+        val height = controller.get().window.decorView.height
+        repeat(40) {
+            if (nodes().any { node -> label in names(node) && node.positionInRoot.y in 0f..height * 0.5f }) return
+            scroll(120)
+        }
+        error("\"$label\" tidak ditemukan sampai ujung halamannya")
+    }
+
     /** Menyeret dari [from] ke [to], dalam dp, lalu berhenti sebentar sebelum diangkat. */
     private fun drag(from: Pair<Int, Int>, to: Pair<Int, Int>) = hold(from, to) {}
 
@@ -922,6 +988,37 @@ class PotretTest {
         repeat(8) { touch(MotionEvent.ACTION_MOVE, 1f) }
         during()
         touch(MotionEvent.ACTION_UP, 1f)
+        settle(500)
+    }
+
+    /**
+     * Mencubit dengan dua jari di kiri dan kanan [middle], yang jaraknya berubah dari [from] ke [to] dp.
+     * [during] dijalankan selama kedua jarinya masih menempel.
+     */
+    private fun pinch(middle: Pair<Int, Int>, from: Int, to: Int, during: () -> Unit = {}) {
+        val start = SystemClock.uptimeMillis()
+        val density = controller.get().resources.displayMetrics.density
+        fun touch(action: Int, gap: Float, fingers: Int = 2) {
+            val properties = Array(fingers) { finger -> MotionEvent.PointerProperties().apply { id = finger } }
+            val spots = Array(fingers) { finger ->
+                MotionEvent.PointerCoords().apply {
+                    x = (middle.first + gap * (finger - 0.5f)) * density
+                    y = middle.second * density
+                    pressure = 1f
+                }
+            }
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, fingers, properties, spots, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            controller.get().window.decorView.dispatchTouchEvent(event)
+            event.recycle()
+            settle(16)
+        }
+        val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        touch(MotionEvent.ACTION_DOWN, from.toFloat(), 1)
+        touch(MotionEvent.ACTION_POINTER_DOWN or second, from.toFloat())
+        for (step in 1..12) touch(MotionEvent.ACTION_MOVE, from + (to - from) * step / 12f)
+        during()
+        touch(MotionEvent.ACTION_POINTER_UP or second, to.toFloat())
+        touch(MotionEvent.ACTION_UP, to.toFloat(), 1)
         settle(500)
     }
 

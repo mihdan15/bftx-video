@@ -8,6 +8,7 @@ use bftx_video_core::model::{
     Channel, ChannelFeed, ChannelPage, ChannelTab, Comment, Comments, Details, Feed, Item, PlaylistPage, SearchPage,
     Shelf, Video,
 };
+use bftx_video_core::uploads::{Checked, Memory};
 use bftx_video_core::youtube::{Cue, Link, Tile};
 use serde_json::{Value, json};
 
@@ -231,6 +232,20 @@ pub fn link(link: &Link) -> Value {
 /// Kanal-kanal dari isian `channels`.
 pub fn channels_from(args: &Value) -> Option<Vec<Channel>> {
     serde_json::from_value(args.get("channels")?.clone()).ok()
+}
+
+/// Ingatan tentang kanal-kanal dari isian `memory`, yang boleh tidak ada.
+pub fn memory_from(args: &Value) -> Option<Memory> {
+    match args.get("memory") {
+        None | Some(Value::Null) => Some(Memory::default()),
+        Some(memory) => serde_json::from_value(memory.clone()).ok(),
+    }
+}
+
+/// Unggahan kanal-kanal yang menjawab, yang belum pernah dikabarkan, dan
+/// ingatan yang dikirim lagi di pemeriksaan berikutnya.
+pub fn checked(checked: &Checked) -> Value {
+    json!({ "uploads": checked.uploads, "fresh": checked.fresh, "memory": checked.memory })
 }
 
 /// Daftar pasangan teks `[["nama", "nilai"], ...]`.

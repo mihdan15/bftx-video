@@ -16,14 +16,17 @@ import site.bftx.video.data.Item
 import site.bftx.video.data.Lists
 import site.bftx.video.data.Shelf
 import site.bftx.video.data.Topic
+import site.bftx.video.data.Uploads
 import site.bftx.video.data.Video
 import site.bftx.video.play.PlayState
 import site.bftx.video.play.Queued
 import site.bftx.video.ui.Arah
 import site.bftx.video.ui.Bentuk
+import site.bftx.video.ui.Cubit
 import site.bftx.video.ui.HomeParts
 import site.bftx.video.ui.Images
 import site.bftx.video.ui.Pegangan
+import site.bftx.video.ui.Pinch
 import site.bftx.video.ui.Spot
 import site.bftx.video.ui.Stream
 import site.bftx.video.ui.Stretch
@@ -74,7 +77,49 @@ class TampilanTest {
             assertEquals(part.name, ids(part.get(once)), ids(part.get(home)))
         }
         assertEquals(once.playlists, home.playlists)
-        assertEquals("diunggah bersama dua kanal", 8, Lists(channels = Contoh.channels).withLatest(Contoh.videos + Contoh.videos, 1).latest.size)
+        val twice = Contoh.channels.take(2).map { Uploads(it.id, Contoh.videos) }
+        assertEquals("diunggah bersama dua kanal", 8, Lists(channels = Contoh.channels).withUploads(twice).latest.size)
+    }
+
+    @Test
+    fun `gambar di layar penuh bisa utuh atau memenuhi layar`() {
+        val screen = IntRect(0, 0, 2340, 1080)
+        val wide = 16 / 9f
+        assertEquals(IntRect(210, 0, 2130, 1080), Bentuk.picture(screen, wide, fill = 0f, stretch = 1f))
+        assertEquals("tepi atas dan bawahnya terpotong sama banyak", IntRect(0, -118, 2340, 1198), Bentuk.picture(screen, wide, fill = 1f, stretch = 1f))
+        assertEquals(2340 / 1920f, Bentuk.room(screen, wide), 0.001f)
+        val between = Bentuk.picture(screen, wide, fill = 0.5f, stretch = 1f)
+        assertEquals(IntSize(2130, 1198), between.size)
+
+        val upright = IntRect(0, 0, 1080, 2340)
+        val tall = Bentuk.picture(upright, 9 / 16f, fill = 1f, stretch = 1f)
+        assertTrue("video tegak memenuhi layar tegak", tall.top == 0 && tall.height == 2340 && tall.left < 0 && tall.right > 1080)
+
+        // Bentuknya sudah sama dengan layarnya, jadi tidak ada yang bisa dipenuhi.
+        assertEquals(1f, Bentuk.room(screen, 2340 / 1078f), 0f)
+        assertEquals(screen, Bentuk.picture(screen, 2340 / 1078f, fill = 1f, stretch = 1f))
+        assertEquals("mengecil sedikit sebelum keluar", IntRect(306, 54, 2034, 1026), Bentuk.picture(screen, wide, fill = 0f, stretch = 0.9f))
+    }
+
+    @Test
+    fun `cubitan naik atau turun satu tingkat`() {
+        val room = 1.22f
+        fun pinch(by: Float, fullscreen: Boolean = true, filled: Boolean = false, most: Float = room) = Pinch(fullscreen, filled, most, 400f).also { it.move(by) }
+        assertEquals("dari halaman biasa", listOf(null, Cubit.ENTER, null), listOf(60f, 100f, -200f).map { pinch(it, fullscreen = false).result })
+        assertEquals("dari gambar utuh", listOf(null, Cubit.FILL, Cubit.LEAVE), listOf(60f, 100f, -100f).map { pinch(it).result })
+        assertEquals("dari layar yang terisi", listOf(null, null, Cubit.WHOLE), listOf(-60f, 100f, -100f).map { pinch(it, filled = true).result })
+        assertEquals("tidak ada garis hitam yang bisa dihilangkan", listOf(null, Cubit.LEAVE), listOf(100f, -100f).map { pinch(it, most = 1f).result })
+
+        // Kembali ke jarak semula membatalkannya.
+        val changed = pinch(100f)
+        changed.move(-90f)
+        assertNull(changed.result)
+
+        // Gambarnya mengikuti jari di antara utuh dan penuh, dan berhenti di situ.
+        assertEquals(listOf(0f, 0.5f, 1f), listOf(-50f, 44f, 200f).map { Math.round(pinch(it).fill * 100) / 100f })
+        assertEquals(listOf(0f, 1f), listOf(-120f, 50f).map { pinch(it, filled = true).fill })
+        assertTrue(pinch(-60f, filled = true).fill in 0.1f..0.9f)
+        assertEquals("ukurannya hanya berubah sedikit sebelum masuk atau keluar", listOf(1.1f, 0.94f, 1f), listOf(pinch(400f, fullscreen = false), pinch(-300f), pinch(-300f, filled = true)).map { it.stretch })
     }
 
     private fun feed(ids: String, more: String?) =

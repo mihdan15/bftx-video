@@ -18,7 +18,7 @@ use crate::captions::{self, CaptionLook};
 use crate::gerak;
 use crate::paint::{self, Side};
 use crate::parts::{self, Credit, Cx, INSET, LineLook};
-use crate::view::{Action, ChannelView, Content, Load, Route, Search, TabView, UpdateState, ViewState, topic_icon};
+use crate::view::{Action, Content, Load, Route, Search, TabView, UpdateState, ViewState, topic_icon};
 use crate::widgets::{self, Icon, PillLook};
 use crate::{shorts, theme, watch};
 
@@ -42,7 +42,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         Route::Subscriptions => subscriptions(ui, cx, content),
         Route::Library => library(ui, state, cx, content),
         Route::Settings => settings(ui, cx, content),
-        Route::Channel(id) => channel(ui, cx, id, content.channel),
+        Route::Channel(id) => channel(ui, cx, id, content),
         Route::Playlist(id) => playlist(ui, cx, id, content),
         Route::Shorts(number) => shorts::page(ui, *number, state, cx, content),
         Route::Watch(_) => watch::page(ui, state, cx, content),
@@ -785,8 +785,8 @@ fn line_of(ui: &mut Ui, cx: &mut Cx<'_>, item: &Item) {
     }
 }
 
-fn channel(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, view: Option<&ChannelView>) {
-    let Some(view) = view else { return parts::notice(ui, "Memuat kanal", None, true) };
+fn channel(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, content: &Content<'_>) {
+    let Some(view) = content.channel else { return parts::notice(ui, "Memuat kanal", None, true) };
     let page = match &view.page {
         Load::Loading => return parts::notice(ui, "Memuat kanal", None, true),
         Load::Failed { offline, detail } => {
@@ -796,7 +796,7 @@ fn channel(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, view: Option<&ChannelView>) {
     };
     let tab = view.tabs.get(&view.tab);
     let near_end = scrolled(ui, ("kanal", id), |ui| {
-        channel_header(ui, cx, page);
+        channel_header(ui, cx, page, content.settings.rings(&page.channel.id));
         padded(ui, 14, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -823,8 +823,9 @@ fn channel(ui: &mut Ui, cx: &mut Cx<'_>, id: &str, view: Option<&ChannelView>) {
     }
 }
 
-/// Spanduk kanal, fotonya, nama, dan tombol berlangganan.
-fn channel_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &ChannelPage) {
+/// Spanduk kanal, fotonya, nama, dan tombol berlangganan. Kanal yang
+/// dilanggani punya lonceng, yang menyala kalau `rings`.
+fn channel_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &ChannelPage, rings: bool) {
     const PHOTO: f32 = 112.0;
     let channel = &page.channel;
     let width = ui.available_width();
@@ -849,12 +850,18 @@ fn channel_header(ui: &mut Ui, cx: &mut Cx<'_>, page: &ChannelPage) {
     ui.painter().circle_filled(photo.center(), PHOTO / 2.0 + 4.0, theme::PANEL);
     widgets::avatar(ui, cx.images, photo, channel.avatar.as_deref(), &channel.name);
 
+    let following = cx.lists.is_following(&channel.id);
+    let room = if following { 216.0 } else { 170.0 };
     let end = Rect::from_min_max(
-        pos2(rect.right() - PAD - INSET - 170.0, rect.bottom() - 74.0),
+        pos2(rect.right() - PAD - INSET - room, rect.bottom() - 74.0),
         rect.max - vec2(PAD + INSET, 12.0),
     );
     let mut buttons = ui.new_child(UiBuilder::new().max_rect(end).layout(Layout::right_to_left(Align::Center)));
+    buttons.spacing_mut().item_spacing.x = 10.0;
     parts::follow_button(&mut buttons, cx, channel);
+    if following {
+        parts::bell_button(&mut buttons, cx, channel, rings);
+    }
 
     let texts =
         Rect::from_min_max(pos2(photo.right() + 20.0, rect.bottom() - 82.0), pos2(end.left() - 12.0, rect.bottom()));
@@ -1107,6 +1114,9 @@ fn subscriptions(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
                 } else if parts::text_button(ui, "Periksa lagi", theme::ACCENT).clicked() {
                     cx.actions.push(Action::CheckSubscriptions);
                 }
+                if !lists.channels.is_empty() {
+                    notify_pill(ui, cx, content.settings.notify);
+                }
             });
             if videos.is_empty() {
                 if content.checking {
@@ -1133,6 +1143,22 @@ fn subscriptions(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
     if near_end && stream.is_some_and(|stream| stream.more.is_some() && !stream.loading_more) {
         cx.actions.push(Action::More);
     }
+}
+
+/// Pilihan memberi tahu video baru dari semua kanal, di ujung kanan baris.
+fn notify_pill(ui: &mut Ui, cx: &mut Cx<'_>, on: bool) {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add_space(INSET);
+        let (icon, look) = if on { (Icon::BellFilled, PillLook::On) } else { (Icon::Bell, PillLook::Quiet) };
+        let (label, name) = if on {
+            ("Video baru diberitahukan", "Video baru diberitahukan, klik untuk berhenti")
+        } else {
+            ("Beri tahu video baru", "Beri tahu video baru")
+        };
+        if widgets::small_pill(ui, Some(icon), label, name, look).clicked() {
+            cx.actions.push(Action::SetNotify(!on));
+        }
+    });
 }
 
 /// Judul sebuah bagian Koleksi dengan jumlah isinya, kalau diketahui, dan
@@ -1363,6 +1389,12 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
                     look_card(ui, cx, settings.caption_look);
 
                     ui.add_space(SHELF_GAP);
+                    group_title(ui, "Langganan");
+                    if widgets::switch_row(ui, "Beri tahu video baru", &notify_about(content), settings.notify).clicked() {
+                        cx.actions.push(Action::SetNotify(!settings.notify));
+                    }
+
+                    ui.add_space(SHELF_GAP);
                     group_title(ui, "Riwayat");
                     let about = "Dipakai untuk melanjutkan video yang belum selesai dan untuk saran di beranda. Hanya disimpan di komputer ini.";
                     if widgets::switch_row(ui, "Catat video yang ditonton", about, settings.keep_history).clicked() {
@@ -1400,6 +1432,26 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
             });
         });
     });
+}
+
+/// Keterangan sakelar "Beri tahu video baru", dengan jumlah kanal yang diatur
+/// sendiri.
+fn notify_about(content: &Content<'_>) -> String {
+    let settings = content.settings;
+    let own = |channel: &&Channel| settings.rings(&channel.id) != settings.notify;
+    let own = content.lists.channels.iter().filter(own).count();
+    let mut about =
+        "Kanal langganan diperiksa setiap setengah jam selama aplikasi ini terbuka, juga saat jendelanya diperkecil. "
+            .to_owned();
+    about += &match (own, settings.notify) {
+        (0, _) => "Satu kanal bisa diatur sendiri dengan lonceng di halamannya.".to_owned(),
+        (own, true) => format!("{own} kanal dikecualikan dengan lonceng di halamannya."),
+        (own, false) => format!("Sekarang hanya {own} kanal yang loncengnya dinyalakan."),
+    };
+    if !content.start_menu {
+        about += " Tanpa pintasan di menu Start, Windows tidak menampilkan notifikasinya.";
+    }
+    about
 }
 
 /// Judul kelompok pengaturan, sejajar dengan tepi kotak-kotaknya.

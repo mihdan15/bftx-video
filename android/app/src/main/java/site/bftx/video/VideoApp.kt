@@ -7,23 +7,36 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import java.io.File
+import site.bftx.video.data.Repo
 import site.bftx.video.data.Store
 import site.bftx.video.data.Vault
+import site.bftx.video.data.Video
+import site.bftx.video.news.Checker
+import site.bftx.video.news.Notices
 import site.bftx.video.play.Net
+import site.bftx.video.play.Presence
 import site.bftx.video.ui.SmallerPicture
 
-/** Benda yang dipakai bersama tampilan dan layanan pemutar, dalam satu proses. */
+/** Benda yang dipakai bersama tampilan, layanan pemutar, dan pemeriksaan di belakang layar, dalam satu proses. */
 class VideoApp : Application(), ImageLoaderFactory {
     lateinit var store: Store
         private set
     lateinit var vault: Vault
         private set
+    lateinit var checker: Checker
+        internal set
 
     override fun onCreate() {
         super.onCreate()
         instance = this
         store = Store(filesDir)
         vault = Vault(File(filesDir, "akun.bin"))
+        checker = Checker(store, Repo, ::tell)
+    }
+
+    /** Selama aplikasinya terlihat, jumlah di tab Langganan sudah cukup. */
+    internal suspend fun tell(fresh: List<Video>) {
+        if (Presence.current.value != Presence.VISIBLE) Notices.show(this, fresh, store.news.value.unseen)
     }
 
     /** Gambar dari server gambar YouTube, disimpan paling banyak 80 MB di HP. */

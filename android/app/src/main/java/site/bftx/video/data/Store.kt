@@ -56,7 +56,22 @@ data class Settings(
     /** Kapan versi baru terakhir dicari, dalam detik sejak 1970, dan nomor versi yang ditemukan. */
     val updateChecked: Long = 0,
     val updateFound: String? = null,
-)
+    /** Di layar penuh, gambarnya memenuhi layar walaupun tepinya terpotong. */
+    val fill: Boolean = false,
+    /** Video baru dari kanal langganan diberitahukan. */
+    val notify: Boolean = false,
+    /** Kanal yang loncengnya berbeda dari [notify], menurut ID-nya. */
+    val bells: Map<String, Boolean> = emptyMap(),
+) {
+    /** Video baru dari kanal ini diberitahukan. */
+    fun rings(channel: String): Boolean = bells[channel] ?: notify
+
+    fun withBell(channel: String, on: Boolean): Settings =
+        copy(bells = if (on == notify) bells - channel else bells + (channel to on))
+
+    /** Satu sakelar untuk semua kanal, jadi pengecualiannya dihapus. */
+    fun withNotify(on: Boolean): Settings = copy(notify = on, bells = emptyMap())
+}
 
 /** Satu video di riwayat tontonan. */
 data class Watched(
@@ -153,14 +168,17 @@ data class Lists(
     }
 
     /**
-     * Mengganti daftar unggahan terbaru. Foto kanalnya diisi dari daftar langganan. Video yang
+     * Memperbarui unggahan terbaru dari kanal-kanal yang menjawab. Yang dari kanal lain dibiarkan,
+     * misalnya karena umpannya sedang rusak. Foto kanalnya diisi dari daftar langganan. Video yang
      * diunggah dua kanal bersama-sama datang dua kali, dan dicatat sekali.
      */
-    fun withLatest(videos: List<Video>, at: Long): Lists {
+    fun withUploads(uploads: List<Uploads>): Lists {
         val owners = channels.associateBy { it.id }
-        val sorted = videos.distinctBy { it.id }.sortedByDescending { it.published?.removePrefix("@")?.toLongOrNull() ?: 0L }
-        val named = sorted.take(LATEST_KEPT).map { video -> owners[video.owner.id]?.let { video.copy(owner = it.asOwner()) } ?: video }
-        return copy(latest = named, latestAt = at)
+        val answered = uploads.filter { it.channel in owners }
+        val names = answered.mapTo(HashSet<String?>()) { it.channel }
+        val videos = latest.filter { it.owner.id !in names } + answered.flatMap { it.videos }
+        val sorted = videos.distinctBy { it.id }.sortedByDescending { it.time ?: 0L }
+        return copy(latest = sorted.take(LATEST_KEPT).map { video -> owners[video.owner.id]?.let { video.copy(owner = it.asOwner()) } ?: video })
     }
 
     val isEmpty: Boolean get() = later.isEmpty() && liked.isEmpty() && playlists.isEmpty() && channels.isEmpty()
@@ -241,10 +259,10 @@ data class Library(
 }
 
 /**
- * Pengaturan dan koleksi di folder aplikasi, sebagai `pengaturan.json` dan `koleksi.json`. Bentuk
- * koleksinya sama dengan versi Windows. Diubah dari utas tampilan saja. Berkas ditulis di utas
- * lain, lewat berkas sementara yang lalu diganti namanya, supaya berkas lama tidak rusak kalau
- * penulisan terputus.
+ * Pengaturan, koleksi, dan kabar unggahan di folder aplikasi, sebagai `pengaturan.json`,
+ * `koleksi.json`, dan `unggahan.json`. Bentuk koleksinya sama dengan versi Windows. Diubah dari utas
+ * tampilan saja. Berkas ditulis di utas lain, lewat berkas sementara yang lalu diganti namanya,
+ * supaya berkas lama tidak rusak kalau penulisan terputus.
  */
 class Store(private val folder: File) {
     private val writer = Executors.newSingleThreadScheduledExecutor { Thread(it, "video-simpan") }
@@ -260,6 +278,9 @@ class Store(private val folder: File) {
     private val _settings = MutableStateFlow(read(SETTINGS)?.let(::settings) ?: Settings())
     val settings: StateFlow<Settings> = _settings
 
+    private val _news = MutableStateFlow(read(NEWS)?.let(::news) ?: News())
+    val news: StateFlow<News> = _news
+
     fun update(change: (Settings) -> Settings) {
         val next = change(_settings.value)
         if (next == _settings.value) return
@@ -272,6 +293,13 @@ class Store(private val folder: File) {
         if (next == _library.value) return
         _library.value = next
         later(LIBRARY) { libraryJson(next) }
+    }
+
+    fun note(change: (News) -> News) {
+        val next = change(_news.value)
+        if (next == _news.value) return
+        _news.value = next
+        later(NEWS) { newsJson(next) }
     }
 
     /** Mengubah daftar di HP ini. */
@@ -322,6 +350,7 @@ class Store(private val folder: File) {
     companion object {
         const val LIBRARY = "koleksi.json"
         const val SETTINGS = "pengaturan.json"
+        const val NEWS = "unggahan.json"
 
         /** Berkas ditulis setelah isinya tidak berubah selama ini. */
         private const val SETTLE_MS = 400L
@@ -349,6 +378,9 @@ class Store(private val folder: File) {
             .put("checkUpdates", s.checkUpdates)
             .put("updateChecked", s.updateChecked)
             .put("updateFound", put(s.updateFound))
+            .put("fill", s.fill)
+            .put("notify", s.notify)
+            .put("bells", JSONObject().apply { for ((channel, on) in s.bells) put(channel, on) })
 
         /** Isian yang tidak ada, misalnya dari versi lama, memakai nilai bawaan. */
         fun settings(o: JSONObject): Settings {
@@ -368,8 +400,24 @@ class Store(private val folder: File) {
                 checkUpdates = o.optBoolean("checkUpdates", usual.checkUpdates),
                 updateChecked = o.optLong("updateChecked", usual.updateChecked),
                 updateFound = Json.str(o, "updateFound"),
+                fill = o.optBoolean("fill", usual.fill),
+                notify = o.optBoolean("notify", usual.notify),
+                bells = o.optJSONObject("bells")?.let { bells -> bells.keys().asSequence().associateWith { bells.optBoolean(it) } }.orEmpty(),
             )
         }
+
+        fun newsJson(news: News): JSONObject = JSONObject()
+            .put("checked", news.checked)
+            .put("memory", Json.memoryJson(news.memory))
+            .put("unseen", Json.videosJson(news.unseen))
+            .put("listed", JSONArray(news.listed))
+
+        fun news(o: JSONObject): News = News(
+            checked = o.optLong("checked"),
+            memory = Json.memory(o.optJSONObject("memory")),
+            unseen = Json.videos(o.optJSONArray("unseen")),
+            listed = Json.texts(o.optJSONArray("listed")).toSet(),
+        )
 
         private fun lookJson(look: CaptionLook): JSONObject = JSONObject()
             .put("size", look.size.key)

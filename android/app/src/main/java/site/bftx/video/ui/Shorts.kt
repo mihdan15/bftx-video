@@ -329,9 +329,7 @@ private fun ShortPage(
                 Icon(Ikon.Putar, contentDescription = null, tint = Color.White, modifier = Modifier.size(46.dp))
             }
         }
-        AnimatedVisibility(live && kendali.hurried, Modifier.align(Alignment.TopCenter).padding(top = top + 14.dp), enter = fadeIn(tween(Gerak.KENDALI)), exit = fadeOut(tween(Gerak.KENDALI))) {
-            HurryMark()
-        }
+        TouchMark(HURRIED.takeIf { live && kendali.hurried }, Modifier.align(Alignment.TopCenter).padding(top = top + 14.dp))
         if (failed != null) {
             ShortFailure(vm, video, failed, Modifier.align(Alignment.Center))
         } else {

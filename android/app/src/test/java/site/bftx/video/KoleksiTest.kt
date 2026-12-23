@@ -28,6 +28,7 @@ import site.bftx.video.data.MiniPlace
 import site.bftx.video.data.Owner
 import site.bftx.video.data.Playlist
 import site.bftx.video.data.Settings
+import site.bftx.video.data.Uploads
 import site.bftx.video.data.SoundChoice
 import site.bftx.video.data.Store
 import site.bftx.video.data.Video
@@ -86,15 +87,16 @@ class KoleksiTest {
         fun upload(id: String, owner: String, at: Int) = video(id).copy(owner = Owner("Kanal", owner), published = "@$at")
         var lists = Lists().with(Mark.Following(channel("UCa")), true).with(Mark.Following(channel("UCb")), true)
         assertTrue(lists.isFollowing("UCa"))
-        lists = lists.withLatest(listOf(upload("lama", "UCa", 10), upload("baru", "UCb", 30), upload("tengah", "UCa", 20)), 99)
-        assertEquals("baru tengah lama", ids(lists.latest))
+        val first = Uploads("UCa", listOf(upload("tengah", "UCa", 20), upload("lama", "UCa", 10)))
+        lists = lists.withUploads(listOf(first, Uploads("UCb", listOf(upload("baru", "UCb", 30))), Uploads("UCx", listOf(upload("asing", "UCx", 40)))))
+        assertEquals("kanal yang tidak dilanggani dilewati", "baru tengah lama", ids(lists.latest))
         assertEquals("fotonya dari daftar langganan", "foto", lists.latest[0].owner.avatar)
+
+        // Umpan kanal kedua sedang rusak, jadi unggahannya yang terakhir dibiarkan.
+        lists = lists.withUploads(listOf(Uploads("UCa", listOf(upload("terbaru", "UCa", 50), upload("tengah", "UCa", 20)))))
+        assertEquals("terbaru baru tengah", ids(lists.latest))
         lists = lists.with(Mark.Following(channel("UCa")), false)
         assertEquals("unggahan kanal yang dilepas ikut hilang", "baru", ids(lists.latest))
-
-        // Halaman langganan akun menulis umurnya, bukan tanggalnya, dan sudah urut.
-        val aged = listOf("c", "a", "b").map { video(it).copy(published = "2 hari lalu") }
-        assertEquals("c a b", ids(lists.withLatest(aged, 100).latest))
     }
 
     @Test

@@ -14,12 +14,15 @@ use bftx_video_app::App;
 use bftx_video_app::account::{AccountState, Personal, Section};
 use bftx_video_app::store::{Library, Settings, Store};
 use bftx_video_app::view::{Action, Load, Route};
-use bftx_video_core::Engine;
 use bftx_video_core::account::Session;
 use bftx_video_core::model::{Channel, LATER, Playlist, Video};
+use bftx_video_core::{Engine, time};
 use eframe::egui;
 use serde_json::{Value, json};
-use server::{Asked, Reply, Server, account_menu, channel, continued, known, more, page, playlist, status, video};
+use server::{
+    Asked, Reply, Server, account_menu, channel, continued, feed, known, more, page, playlist, short_card, status,
+    video,
+};
 
 /// Isi akun di server tiruan.
 struct World {
@@ -30,6 +33,8 @@ struct World {
     liked: Vec<String>,
     channels: Vec<String>,
     playlists: Vec<String>,
+    /// Umpan tiap kanal: ID video dan kapan diunggah.
+    uploads: Vec<(&'static str, u64)>,
     /// Permintaan yang dijawab dengan galat, menurut [`subject`].
     broken: Vec<&'static str>,
     /// Permintaan yang jawabannya ditahan. Isinya tetap menurut keadaan akun
@@ -47,6 +52,7 @@ impl Default for World {
             liked: owned(&["suka----001"]),
             channels: owned(&["UCdapurpagi"]),
             playlists: owned(&["PLresep"]),
+            uploads: Vec::new(),
             broken: Vec::new(),
             held: Vec::new(),
         }
@@ -96,8 +102,14 @@ impl World {
                 videos(&["beranda-003", "beranda-004", "beranda-005"]).into_iter().chain([more("BERANDA3")]).collect(),
             ),
             "BERANDA3" if mine => continued(vec![video("beranda-001", "Lagi"), more("BERANDA4")]),
-            "FEsubscriptions" if mine => page(videos(&["unggahan001", "unggahan002"])),
+            "FEsubscriptions" if mine => {
+                page(videos(&["unggahan001", "unggahan002"]).into_iter().chain([short_card("shorts--001")]).collect())
+            }
             "FEhistory" if mine => page(videos(&["riwayat-001"])),
+            "feeds/videos.xml" if !self.uploads.is_empty() => {
+                let videos: Vec<_> = self.uploads.iter().map(|(id, at)| (*id, *id, *at, 12)).collect();
+                return feed(&videos).into();
+            }
             "FEchannels" if mine => page(self.channels.iter().map(|id| channel(id, id)).collect()),
             "FEplaylist_aggregation" if mine => page(self.playlists.iter().map(|id| playlist(id, id)).collect()),
             "VLWL" if mine => list(&self.later),
@@ -314,6 +326,46 @@ impl Scene {
     fn account_file(&self) -> PathBuf {
         self.folder.join("akun.bin")
     }
+}
+
+#[test]
+fn new_uploads_come_from_the_channels_of_the_account() {
+    let mut scene = Scene::signed_in("unggahan");
+    let now = time::now();
+    let check = |scene: &mut Scene| {
+        scene.app.check_now();
+        scene.until("jawaban kanalnya", |scene| !scene.app.is_checking());
+    };
+    scene.site.change(|world| world.uploads = vec![("unggahan001", now - 3_600)]);
+    scene.press(Action::SetNotify(true));
+    check(&mut scene);
+    let memory = &scene.app.news().memory;
+    assert!(memory.follows("UCdapurpagi") && !memory.follows("UClokal"));
+    assert!(scene.app.notices().is_empty(), "yang lama bukan kabar");
+
+    // Yang sudah tampil di halaman Langganan tidak dikabarkan lagi.
+    scene.press(Action::Go(Route::Subscriptions));
+    let latest = &scene.personal().latest;
+    assert_eq!((ids(&latest.videos), ids(&latest.shorts)), (vec!["unggahan001", "unggahan002"], vec!["shorts--001"]));
+    scene.site.change(|world| world.uploads.extend([("unggahan002", now - 60), ("shorts--001", now - 50)]));
+    check(&mut scene);
+    assert!(scene.app.notices().is_empty());
+
+    // Setelah ada yang baru, daftarnya dimuat ulang.
+    scene.press(Action::Go(Route::Library));
+    scene.rest();
+    scene.server.take();
+    scene.site.change(|world| world.uploads.insert(0, ("unggahan003", now - 30)));
+    check(&mut scene);
+    assert_eq!((scene.app.notices().len(), scene.app.news().unseen.len()), (1, 1));
+    scene.rest();
+    assert_eq!(scene.asked("FEsubscriptions"), 1);
+    assert!(scene.server.seen().iter().all(|asked| asked.signed() || subject(asked) == "feeds/videos.xml"));
+
+    // Setelah keluar, yang diikuti kanal di komputer ini.
+    scene.press(Action::SignOut);
+    let news = scene.app.news();
+    assert!(news.unseen.is_empty() && news.memory.follows("UClokal") && !news.memory.follows("UCdapurpagi"));
 }
 
 fn open(ctx: &egui::Context, server: &Server, folder: &std::path::Path) -> App {

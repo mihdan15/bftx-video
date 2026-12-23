@@ -26,12 +26,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -64,12 +66,15 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.bftx.video.play.Openings
 
@@ -97,6 +102,14 @@ fun AppRoot(vm: AppVm, inPicture: Boolean = false, onLeave: (() -> Unit)? = null
     // Papan ketik ditutup begitu halaman tontonnya menutupi kolom carinya.
     val focus = LocalFocusManager.current
     LaunchedEffect(stage == Stage.FULL) { if (stage == Stage.FULL) focus.clearFocus() }
+
+    // Hitungan video barunya habis setelah daftarnya dilihat.
+    if (vm.screen == Screen.Root(Tab.FOLLOWING) && stage != Stage.FULL && !inPicture && !vm.signingIn) {
+        LifecycleResumeEffect(vm.news.unseen, vm.uploads) {
+            vm.sawUploads()
+            onPauseOrDispose {}
+        }
+    }
 
     // Letak gulungan tiap halaman diingat sampai halamannya keluar dari tumpukan.
     val kept = rememberSaveableStateHolder()
@@ -213,7 +226,8 @@ private fun BottomBar(vm: AppVm, navigation: Dp) {
             for (tab in Tab.entries) {
                 val on = tab == vm.tab
                 val ink by animateColorAsState(if (on) Warna.AksenTeks else Warna.Redup, tween(Gerak.WARNA), label = "warna tab")
-                Button(tab.icon, tab.label, ink, Modifier.selectable(selected = on, role = Role.Tab) { vm.select(tab) })
+                val news = if (tab == Tab.FOLLOWING) vm.news.unseen.size else 0
+                Button(tab.icon, tab.label, ink, Modifier.selectable(selected = on, role = Role.Tab) { vm.select(tab) }, news)
                 // Shorts langsung menonton, jadi tidak punya halaman sendiri di menu ini.
                 if (tab == Tab.HOME) Button(Ikon.Shorts, "Shorts", Warna.Redup, Modifier.clickable(role = Role.Button) { vm.watch.browse() })
             }
@@ -221,18 +235,40 @@ private fun BottomBar(vm: AppVm, navigation: Dp) {
     }
 }
 
-/** Satu tombol di menu bawah. */
+/** Satu tombol di menu bawah. [news] jumlah video baru di baliknya. */
 @Composable
-private fun RowScope.Button(icon: ImageVector, label: String, ink: Color, modifier: Modifier) {
+private fun RowScope.Button(icon: ImageVector, label: String, ink: Color, modifier: Modifier, news: Int = 0) {
     Column(
         Modifier.weight(1f).fillMaxHeight().then(modifier),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(24.dp))
+        Box {
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(24.dp))
+            if (news > 0) Count(news, Modifier.align(Alignment.TopEnd).offset(x = 11.dp, y = (-5).dp))
+        }
         Spacer(Modifier.height(3.dp))
         Text(label, style = gaya(11.5.sp, FontWeight.SemiBold, ink), maxLines = 1)
     }
+}
+
+/** Jumlah video baru, di sudut ikonnya. */
+@Composable
+private fun Count(news: Int, modifier: Modifier) {
+    val shape = RoundedCornerShape(50)
+    Text(
+        if (news > 9) "9+" else "$news",
+        style = gaya(10.sp, FontWeight.Bold, Color.White, 14.sp),
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .border(2.dp, Warna.Panel, shape)
+            .padding(2.dp)
+            .clip(shape)
+            .background(Warna.Aksen)
+            .defaultMinSize(minWidth = 15.dp)
+            .padding(horizontal = 4.dp)
+            .clearAndSetSemantics { contentDescription = "$news video baru" },
+    )
 }
 
 /** Keterangan singkat di atas menu bawah. Tulisan terakhirnya diingat supaya bisa memudar keluar. */

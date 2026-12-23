@@ -113,6 +113,10 @@ fun SettingsScreen(vm: AppVm) {
                 }
             }
 
+            Group("Langganan")
+            Toggle("Beri tahu video baru", notifyAbout(settings, vm.lists.channels), settings.notify, rememberRinging(vm, vm::setNotify))
+            if (settings.notify || settings.bells.containsValue(true)) NotAllowed(vm)
+
             Group("Riwayat")
             Toggle(
                 "Catat video yang ditonton",
