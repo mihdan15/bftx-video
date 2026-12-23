@@ -2,7 +2,7 @@
 
 Aplikasi menonton YouTube untuk Windows dan Android. Mesinnya ditulis dengan Rust. Bisa dipakai tanpa akun, atau masuk dengan akun Google.
 
-Versi 0.3.0, 22 Desember 2026.
+Versi 0.4.0, 23 Desember 2026.
 
 ## Unduh
 
@@ -10,14 +10,14 @@ Unduh di [video.bftx.site](https://video.bftx.site) atau di halaman [Releases](h
 
 Untuk Windows 10 dan 11:
 
-- `bftx-video-0.3.0-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
-- `bftx-video-0.3.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-video-0.4.0-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
+- `bftx-video-0.4.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Untuk Android 8.0 ke atas:
 
-- `bftx-video-0.3.0-android-arm64.apk`: untuk hampir semua HP.
-- `bftx-video-0.3.0-android-armv7.apk`: untuk HP lama atau HP 32 bit.
-- `bftx-video-0.3.0-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
+- `bftx-video-0.4.0-android-arm64.apk`: untuk hampir semua HP.
+- `bftx-video-0.4.0-android-armv7.apk`: untuk HP lama atau HP 32 bit.
+- `bftx-video-0.4.0-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
 
 Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
 
@@ -27,7 +27,10 @@ Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memp
 - Setelah masuk dengan akun Google, berandanya berisi rekomendasi akun itu, dan langganan, Tonton nanti, video disukai, playlist, serta riwayat YouTube tampil di aplikasi. Tombol suka, langganan, dan simpan ikut mengubah akunnya.
 - Halaman Musik, Game, Berita, Olahraga, dan Live, dan halaman kanal dengan tab Video, Shorts, Live, dan Playlist.
 - Pencarian video, kanal, dan playlist dengan saran, riwayat cari, dan saringan. Tautan YouTube yang ditempel di kolom cari langsung dibuka.
-- Halaman tonton dengan bab, pratinjau di batang posisi, subtitle, keterangan, komentar, dan video terkait. Kualitasnya sampai 1080p, dipilih otomatis atau dikunci, dan kecepatan putarnya bisa diubah.
+- Halaman tonton dengan bab, pratinjau di batang posisi, keterangan, komentar, dan video terkait. Kualitasnya sampai 1080p, dipilih otomatis atau dikunci, dan kecepatan putarnya bisa diubah.
+- Shorts diputar satu per satu di halamannya sendiri. Geser ke atas di HP, atau putar roda tetikus di Windows, untuk pindah ke Shorts berikutnya.
+- Video yang punya dub diputar dengan suara aslinya. Bahasa lain dipilih di menu setelan video atau di Pengaturan.
+- Subtitle dengan ukuran, warna, latar, tepi huruf, dan letak yang bisa diatur.
 - Antrean, playlist yang bisa diputar berurutan atau diacak, dan video berikutnya yang terputar sendiri.
 - Video mengecil ke pojok saat halaman lain dibuka, bisa digeser ke mana saja di dalam jendela, dan tetap jalan saat jendela dikecilkan ke bilah tugas.
 - Di Android, video kecilnya pindah ke atas aplikasi lain saat aplikasinya ditinggalkan, dan suaranya tetap jalan saat layar dimatikan. Di Pengaturan bisa dipilih suaranya saja, atau dijeda.
