@@ -34,7 +34,7 @@ use crate::reel::{Onward, Reel};
 use crate::sleep;
 use crate::store::{Library, Lists, Settings};
 use crate::widgets::{self, ButtonLook, Icon};
-use crate::{gerak, pages, paint, shorts, theme, watch};
+use crate::{gerak, pages, paint, settings, shorts, theme, watch};
 
 /// Halaman yang bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -46,7 +46,6 @@ pub enum Route {
     Subscriptions,
     /// Riwayat, Tonton nanti, video yang disukai, dan playlist tersimpan.
     Library,
-    Settings,
     Channel(String),
     Playlist(String),
     /// Shorts, satu per satu. Tiap deretan punya nomornya sendiri, jadi kembali
@@ -387,6 +386,8 @@ pub enum Action {
     OpenLink(String),
     SetAutoplay(bool),
     SetKeepHistory(bool),
+    /// Buka Pengaturan di bagian ini, atau di bagian yang terakhir dibuka.
+    OpenSettings(Option<settings::Section>),
     SetStartMenu(bool),
     OpenDataFolder,
     /// Cari versi baru aplikasi sekarang.
@@ -439,6 +440,10 @@ pub struct ViewState {
     toast: Option<(String, f64)>,
     /// Menu akun minta dibuka pada bingkai berikutnya.
     open_account: bool,
+    /// Jendela Pengaturan, selama terbuka, dan bagian yang terakhir dibuka di
+    /// sana.
+    pub(crate) settings: Option<settings::Dialog>,
+    pub(crate) last_section: settings::Section,
 }
 
 impl ViewState {
@@ -446,6 +451,28 @@ impl ViewState {
     pub fn show_account(&mut self, ctx: &egui::Context) {
         self.open_account = true;
         ctx.request_repaint();
+    }
+
+    /// Membuka Pengaturan di `section`, atau di bagian yang terakhir dibuka.
+    pub fn open_settings(&mut self, ctx: &egui::Context, section: Option<settings::Section>) {
+        match (&mut self.settings, section) {
+            (Some(dialog), Some(section)) => dialog.turn(section, gerak::now(ctx)),
+            (Some(_), None) => {}
+            (None, section) => self.settings = Some(settings::Dialog::new(section.unwrap_or(self.last_section))),
+        }
+        ctx.request_repaint();
+    }
+
+    /// Menutup Pengaturan kalau sedang terbuka.
+    pub fn close_settings(&mut self) {
+        if let Some(dialog) = self.settings.take() {
+            self.last_section = dialog.section();
+        }
+    }
+
+    /// Bagian Pengaturan yang sedang terbuka.
+    pub fn settings_section(&self) -> Option<settings::Section> {
+        self.settings.as_ref().map(settings::Dialog::section)
     }
 
     /// Menampilkan pemberitahuan singkat di bawah jendela.
@@ -626,6 +653,8 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
         watch::mini(ui, sheet, state, &mut cx, content);
     }
     suggestions(ui, state, content, &mut actions);
+    let mut cx = Cx::new(images, content, &mut actions);
+    settings::show(ui.ctx(), window, state, &mut cx, content);
     toast(ui, state, window);
     if !maximized {
         resize_edges(ui, window, &mut actions);
@@ -633,20 +662,28 @@ pub fn draw(ui: &mut Ui, state: &mut ViewState, images: &mut Images, content: &C
     actions
 }
 
-/// Tombol papan ketik dan tetikus yang berlaku di seluruh jendela.
+/// Tombol papan ketik dan tetikus yang berlaku di seluruh jendela, kecuali
+/// selama Pengaturan menutupinya.
 fn shortcuts(ui: &Ui, state: &mut ViewState, content: &Content<'_>, actions: &mut Vec<Action>) {
-    let (back, forward, find) = ui.input_mut(|input| {
+    if state.settings.is_some() {
+        return;
+    }
+    let (back, forward, find, settings) = ui.input_mut(|input| {
         let back =
             input.pointer.button_pressed(PointerButton::Extra1) | input.consume_key(Modifiers::ALT, Key::ArrowLeft);
         let forward =
             input.pointer.button_pressed(PointerButton::Extra2) | input.consume_key(Modifiers::ALT, Key::ArrowRight);
-        (back, forward, input.consume_key(Modifiers::COMMAND, Key::F))
+        let find = input.consume_key(Modifiers::COMMAND, Key::F);
+        (back, forward, find, input.consume_key(Modifiers::COMMAND, Key::Comma))
     });
     if back && content.can_go_back {
         actions.push(Action::Back);
     }
     if forward && content.can_go_forward {
         actions.push(Action::Forward);
+    }
+    if settings && !content.fullscreen {
+        actions.push(Action::OpenSettings(None));
     }
 
     // Tombol tanpa Ctrl atau Alt berlaku selama tidak ada kendali yang sedang
@@ -941,7 +978,8 @@ fn sidebar(
     let mut item = |ui: &mut Ui, icon: Icon, label: &str, action: Action| {
         let current = match &action {
             Action::Go(route) => content.route == route,
-            _ => matches!(content.route, Route::Shorts(_)),
+            Action::BrowseShorts => matches!(content.route, Route::Shorts(_)),
+            _ => false,
         };
         let news = if icon == Icon::Subscriptions { content.unseen } else { 0 };
         let response = widgets::nav_item(ui, icon, label, current, rail, news);
@@ -976,7 +1014,7 @@ fn sidebar(
     let bottom = Rect::from_min_max(pos2(whole.left(), whole.bottom() - height), whole.max);
     let mut foot = ui.new_child(UiBuilder::new().max_rect(bottom).layout(Layout::top_down(Align::Min)));
     let download = newer.is_some_and(|version| update_item(&mut foot, version, rail).clicked());
-    item(&mut foot, Icon::Settings, "Pengaturan", Action::Go(Route::Settings));
+    item(&mut foot, Icon::Settings, "Pengaturan", Action::OpenSettings(None));
     if download {
         actions.push(Action::OpenOutside(update::WEBSITE.to_owned()));
     }

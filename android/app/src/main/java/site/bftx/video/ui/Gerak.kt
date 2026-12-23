@@ -39,6 +39,9 @@ object Gerak {
     /** Isi yang hilang, sedikit lebih cepat dari yang muncul. */
     const val HILANG = 150
 
+    /** Lembar Pengaturan yang naik dari bawah. */
+    const val LEMBAR = 280
+
     /** Warna atau sorotan yang berpindah. */
     const val WARNA = 180
 

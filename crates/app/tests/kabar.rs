@@ -328,8 +328,10 @@ fn a_notice_opens_what_it_tells() {
     scene.change(|world| world.upload("UCa", "baru-----01"));
     scene.check();
     let notice = scene.app.notices()[0].clone();
+    scene.app.perform(Action::OpenSettings(None));
     scene.app.open_notice(notice);
     assert_eq!(*scene.app.route(), Route::Watch("baru-----01".to_owned()));
+    assert_eq!(scene.app.settings_section(), None, "Pengaturan tidak menutupi videonya");
     assert_eq!(scene.unseen(), 0, "sudah dibuka");
 
     // Lebih dari tiga sekaligus menjadi satu notifikasi.

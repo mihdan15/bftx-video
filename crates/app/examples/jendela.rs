@@ -12,7 +12,8 @@
 //! cargo run -p bftx-video-app --example jendela -- <folder potret> <langkah>...
 //! ```
 //!
-//! - `beranda`, `topik:musik`, `langganan`, `koleksi`, `pengaturan`
+//! - `beranda`, `topik:musik`, `langganan`, `koleksi`
+//! - `pengaturan` atau `pengaturan:<judul bagian>`, misalnya `pengaturan:Tentang`
 //! - `cari:<tulisan>`, `kanal:<id>`, `playlist:<id>`
 //! - `tonton:<id>` atau `tonton:<id>@<detik>`, lalu `nanti`, `suka`, `ikuti`
 //! - `shorts` atau `shorts:<id>`, lalu `roda:1` atau `roda:-1` untuk memutar
@@ -40,6 +41,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use bftx_video_app::player::State;
+use bftx_video_app::settings::Section;
 use bftx_video_app::sleep::Choice;
 use bftx_video_app::store::Store;
 use bftx_video_app::view::{Action, Load, Route};
@@ -98,7 +100,14 @@ fn parse(word: &str) -> Result<Step, String> {
         "beranda" => go(Route::Home),
         "langganan" => go(Route::Subscriptions),
         "koleksi" => go(Route::Library),
-        "pengaturan" => go(Route::Settings),
+        "pengaturan" => {
+            let named = |section: &Section| section.title().eq_ignore_ascii_case(value);
+            let section = (!value.is_empty()).then(|| Section::all().find(named));
+            if section == Some(None) {
+                return Err(format!("bagian Pengaturan tidak dikenal: {value}"));
+            }
+            Step::Do(Box::new(Action::OpenSettings(section.flatten())))
+        }
         "topik" => {
             let topic = Topic::ALL.into_iter().find(|topic| topic.name().eq_ignore_ascii_case(value));
             go(Route::Topic(topic.ok_or_else(|| format!("topik tidak dikenal: {value}"))?))

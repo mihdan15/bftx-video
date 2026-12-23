@@ -99,12 +99,14 @@ fun AppRoot(vm: AppVm, inPicture: Boolean = false, onLeave: (() -> Unit)? = null
     ScreenTurning(vm, play, stage, shorts, inPicture)
     SystemBars(hidden = filled && !inPicture)
 
-    // Papan ketik ditutup begitu halaman tontonnya menutupi kolom carinya.
+    // Papan ketik ditutup begitu halaman tonton atau Pengaturan menutupi kolom carinya.
     val focus = LocalFocusManager.current
-    LaunchedEffect(stage == Stage.FULL) { if (stage == Stage.FULL) focus.clearFocus() }
+    LaunchedEffect(stage == Stage.FULL, vm.inSettings) { if (stage == Stage.FULL || vm.inSettings) focus.clearFocus() }
+    // Video yang dibuka dari luar aplikasi tampil di atas halaman, jadi Pengaturannya ditutup.
+    LaunchedEffect(stage == Stage.FULL) { if (stage == Stage.FULL) vm.closeSettings() }
 
     // Hitungan video barunya habis setelah daftarnya dilihat.
-    if (vm.screen == Screen.Root(Tab.FOLLOWING) && stage != Stage.FULL && !inPicture && !vm.signingIn) {
+    if (vm.screen == Screen.Root(Tab.FOLLOWING) && stage != Stage.FULL && !inPicture && !vm.signingIn && !vm.inSettings) {
         LifecycleResumeEffect(vm.news.unseen, vm.uploads) {
             vm.sawUploads()
             onPauseOrDispose {}
@@ -128,8 +130,9 @@ fun AppRoot(vm: AppVm, inPicture: Boolean = false, onLeave: (() -> Unit)? = null
 
     Box(Modifier.fillMaxSize().background(Warna.Latar)) {
         val sides = if (filled || inPicture) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+        val covered = vm.signingIn || vm.inSettings
         if (!inPicture) {
-            val hidden = stage == Stage.FULL || vm.signingIn
+            val hidden = stage == Stage.FULL || covered
             val card = with(LocalDensity.current) { lembar.height.toDp() }
             Main(
                 vm,
@@ -145,14 +148,18 @@ fun AppRoot(vm: AppVm, inPicture: Boolean = false, onLeave: (() -> Unit)? = null
             Box(Modifier.fillMaxSize().background(Color.Black))
         }
         if (video != null) {
-            Box(Modifier.fillMaxSize().then(sides)) { WatchLayer(vm, play, video, opened, lembar, inPicture) }
+            Box(Modifier.fillMaxSize().then(sides).then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
+                WatchLayer(vm, play, video, opened, lembar, inPicture)
+            }
         }
         if (inPicture) return@Box
         if (stage == Stage.FULL) PlayerSheet(vm, play, opened)
+        SettingsLayer(vm)
         AnimatedVisibility(vm.signingIn, enter = fadeIn(tween(Gerak.HALAMAN)), exit = fadeOut(tween(Gerak.HILANG))) {
             LoginScreen(onCookies = vm::signedIn, onClose = vm::cancelSignIn)
         }
         val above = when {
+            vm.inSettings -> 20.dp
             // Di atas kanal dan judul Shorts-nya.
             shorts -> 132.dp + with(LocalDensity.current) { lembar.strip.toDp() }
             stage == Stage.FULL -> if (filled) 64.dp else 14.dp
@@ -207,7 +214,6 @@ private fun Page(vm: AppVm, screen: Screen) {
         is Screen.OfChannel -> ChannelScreen(vm, screen)
         is Screen.OfPlaylist -> PlaylistScreen(vm, screen)
         is Screen.OfList -> KeptScreen(vm, screen.list)
-        Screen.Settings -> SettingsScreen(vm)
     }
 }
 

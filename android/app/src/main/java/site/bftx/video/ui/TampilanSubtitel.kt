@@ -159,7 +159,7 @@ private fun LookTile(description: String, on: Boolean, onClick: () -> Unit, samp
         Modifier
             .size(44.dp)
             .clip(shape)
-            .background(Warna.Permukaan)
+            .background(LocalAlas.current)
             .border(2.dp, ring, shape)
             .selectable(selected = on, role = Role.RadioButton, onClick = onClick)
             .semantics { contentDescription = description },

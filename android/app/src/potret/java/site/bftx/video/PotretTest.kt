@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.ViewGroup
+import androidx.activity.ComponentDialog
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -69,6 +70,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowDialog
 import site.bftx.video.data.CaptionBacking
 import site.bftx.video.data.CaptionEdge
 import site.bftx.video.data.CaptionInk
@@ -105,6 +107,7 @@ import site.bftx.video.ui.AccountState
 import site.bftx.video.ui.Akun
 import site.bftx.video.ui.AppRoot
 import site.bftx.video.ui.AppVm
+import site.bftx.video.ui.Bagian
 import site.bftx.video.ui.ChannelView
 import site.bftx.video.ui.CommentsView
 import site.bftx.video.ui.HomeParts
@@ -164,6 +167,8 @@ class PotretTest {
         Scene("12-ikon", scale = 1f) { ikon() },
         Scene("13-shorts") { shorts() },
         Scene("14-shorts-lebar", "sw720dp-w1100dp-h720dp-land-hdpi", 0.6f) { shortsLebar() },
+        Scene("15-pengaturan") { pengaturan() },
+        Scene("16-pengaturan-lebar", "sw720dp-w1100dp-h720dp-land-hdpi", 0.6f) { pengaturanLebar() },
         Scene("situs-film") { situs() },
     )
 
@@ -360,11 +365,11 @@ class PotretTest {
 
     private fun beranda() {
         shot("beranda tanpa akun")
-        put(vm, "update", UpdateState.Newer("0.5.0"))
+        put(vm, "update", UpdateState.Newer("0.6.0"))
         shot("versi baru")
         settings { it.copy(checkUpdates = false) }
         settle()
-        check(nodes().none { "Versi 0.5.0 tersedia" in names(it) }) { "pemberitahuannya sudah dimatikan" }
+        check(nodes().none { "Versi 0.6.0 tersedia" in names(it) }) { "pemberitahuannya sudah dimatikan" }
         settings { it.copy(checkUpdates = true) }
         put(vm, "update", UpdateState.Unknown)
         settle()
@@ -379,35 +384,6 @@ class PotretTest {
         shot("beranda akun")
         scroll(900)
         shot("beranda akun digulung")
-        vm.go(Screen.Settings)
-        shot("pengaturan")
-        scroll(560)
-        shot("pengaturan digulung")
-        settings { it.copy(sound = SoundChoice("ja.3", "Jepang"), captionLook = CaptionLook(CaptionSize.LARGE, CaptionInk.YELLOW, CaptionBacking.NONE, CaptionEdge.OUTLINE)) }
-        scroll(240)
-        shot("subtitle lain")
-        press("Kembalikan seperti semula")
-        check(vm.settings.captionLook == CaptionLook())
-        scrollTo("Beri tahu video baru")
-        shot("video baru")
-        val notices = shadowOf(controller.get().getSystemService(NotificationManager::class.java))
-        notices.setNotificationsEnabled(false)
-        press("Beri tahu video baru")
-        check(vm.settings.notify)
-        shot("dimatikan di HP", 300)
-        notices.setNotificationsEnabled(true)
-        settings { it.withNotify(false) }
-        scroll(2_000)
-        shot("versi aplikasi")
-        settings { it.copy(updateChecked = AppVm.now() - 3 * 3600) }
-        for (state in listOf(UpdateState.Latest, UpdateState.Failed, UpdateState.Newer("0.5.0"))) {
-            put(vm, "update", state)
-            settle()
-            val button = if (state is UpdateState.Newer) "Buka halaman unduhan" else "Cek lagi"
-            check(nodes().any { button in names(it) }) { "$state: tidak ada tombol \"$button\"" }
-        }
-        shot("versi baru di pengaturan")
-        put(vm, "update", UpdateState.Unknown)
         put(vm.akun, "state", AccountState.SignedOut)
         put(vm, "home", null)
         hidden<MutableMap<Topic, Load<Any>>>(vm, AppVm::class.java, "topics").putAll(Topic.entries.associateWith { Load.Failed(offline = true) })
@@ -784,12 +760,129 @@ class PotretTest {
         scroll(1_300)
         shot("digulung")
         put(vm.akun, "state", AccountState.Checking)
-        vm.go(Screen.Settings)
+        vm.openSettings(Bagian.ACCOUNT)
         shot("memeriksa sesi")
         put(vm.akun, "state", AccountState.Failed("Google menerima masuknya, tetapi YouTube tidak mengenali sesinya. Coba masuk sekali lagi."))
         shot("masuk gagal")
         put(vm, "signingIn", true)
         shot("halaman masuk")
+    }
+
+    /** Tombol kembali HP-nya. */
+    private fun back() {
+        controller.get().onBackPressedDispatcher.onBackPressed()
+        settle(500)
+    }
+
+    private fun shows(label: String) = nodes().any { label in names(it) }
+
+    /** Lembar Pengaturan di HP, dibuka dan ditutup dengan semua caranya. */
+    private fun pengaturan() {
+        vm.store.change { it.watched(Contoh.videos[6], 700, 2210, 1).watched(Contoh.videos[3], 3000, 3605, 2).searched("kereta malam") }
+        press("Pengaturan dan akun")
+        check(!shows("Shorts")) { "halaman di balik Pengaturan tidak boleh ikut dibacakan" }
+        shot("daftar bagian")
+        press("Akun Google")
+        shot("akun")
+        back()
+        check(vm.inSettings && vm.section == null) { "tombol kembali menuju daftarnya dulu" }
+        press("Pemutaran")
+        shot("pemutaran")
+        press("720p")
+        press("Indonesia")
+        check(vm.settings.quality == 720 && vm.settings.sound == SoundChoice("id", "Indonesia"))
+        scroll(900)
+        shot("pemutaran digulung")
+        press("Kembali ke daftar pengaturan")
+        press("Subtitle")
+        shot("subtitle")
+        settings { it.copy(captionLook = CaptionLook(CaptionSize.LARGE, CaptionInk.YELLOW, CaptionBacking.NONE, CaptionEdge.OUTLINE)) }
+        scroll(400)
+        shot("subtitle lain")
+        press("Kembalikan seperti semula")
+        check(vm.settings.captionLook == CaptionLook())
+        back()
+        press("Notifikasi")
+        shot("notifikasi")
+        val notices = shadowOf(controller.get().getSystemService(NotificationManager::class.java))
+        notices.setNotificationsEnabled(false)
+        press("Beri tahu video baru")
+        check(vm.settings.notify)
+        shot("dimatikan di HP", 300)
+        notices.setNotificationsEnabled(true)
+        back()
+        press("Data")
+        shot("data")
+        press("Hapus riwayat pencarian")
+        check(vm.library.searches.isEmpty())
+        press("Hapus riwayat tontonan")
+        check(vm.library.history.size == 2) { "riwayat tontonan baru dihapus setelah ditanya" }
+        (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+        settle()
+        back()
+        press("Tentang")
+        settings { it.copy(updateChecked = AppVm.now() - 3 * 3600) }
+        shot("tentang")
+        for (state in listOf(UpdateState.Latest, UpdateState.Failed, UpdateState.Newer("0.6.0"))) {
+            put(vm, "update", state)
+            settle()
+            val button = if (state is UpdateState.Newer) "Buka halaman unduhan" else "Cek lagi"
+            check(shows(button)) { "$state: tidak ada tombol \"$button\"" }
+        }
+        shot("versi baru")
+        back()
+        shot("daftar setelah diubah")
+        type("Cari pengaturan", "dub")
+        shot("dicari")
+        press("Bahasa audio")
+        check(vm.section == Bagian.PLAYBACK)
+        shot("yang dicari menyala", 300)
+        back()
+        type("Cari pengaturan", "kulkas")
+        shot("tidak ketemu")
+        back()
+        check(vm.inSettings && shows("Akun Google")) { "kolom carinya dikosongkan dulu" }
+        back()
+        check(!vm.inSettings && shows("Shorts"))
+
+        vm.openSettings()
+        settle()
+        drag(200 to 30, 200 to 420)
+        check(!vm.inSettings) { "lembarnya ditarik ke bawah" }
+        vm.openSettings(Bagian.DATA)
+        settle()
+        vm.showUploads()
+        check(!vm.inSettings) { "notifikasi video baru membuka halamannya" }
+        play(playing(), time(251))
+        settle()
+        press("Pengaturan dan akun")
+        check(vm.inSettings && vm.section == null) { "selalu mulai dari daftarnya" }
+        vm.watch.expand()
+        settle()
+        check(!vm.inSettings) { "video yang dibuka dari luar tidak tertutup Pengaturan" }
+    }
+
+    private fun pengaturanLebar() {
+        press("Pengaturan dan akun")
+        shot("akun")
+        signIn()
+        shot("sudah masuk")
+        press("Subtitle")
+        shot("subtitle")
+        type("Cari pengaturan", "versi")
+        press("Beri tahu kalau ada versi baru")
+        check(vm.section == Bagian.ABOUT)
+        shot("dicari", 300)
+        back()
+        check(vm.inSettings && shows("Pemutaran")) { "kolom carinya dikosongkan dulu" }
+        back()
+        check(!vm.inSettings)
+        vm.openSettings(Bagian.PLAYBACK)
+        settle()
+        tap(550 to 300)
+        check(vm.inSettings) { "ketukan di jendelanya tidak menembus" }
+        tap(30 to 300)
+        check(!vm.inSettings) { "ketukan di luarnya menutup" }
     }
 
     private fun tablet() {
@@ -818,6 +911,11 @@ class PotretTest {
 
     private fun sempit() {
         shot("beranda")
+        vm.openSettings()
+        shot("pengaturan")
+        vm.openSection(Bagian.CAPTIONS)
+        shot("subtitle di pengaturan")
+        vm.closeSettings()
         open()
         shot("tonton")
         sleep(120, 7_172)

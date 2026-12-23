@@ -10,16 +10,15 @@ use bftx_video_core::error::Result;
 use bftx_video_core::model::{Account, Channel, Feed, Item, Playlist, Video};
 use bftx_video_core::youtube::Client;
 use eframe::egui::{
-    Align, Color32, CursorIcon, Frame, Id, Layout, Margin, Popup, PopupCloseBehavior, Rect, RectAlign, Response,
-    RichText, Role, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, CursorIcon, Frame, Id, Layout, Margin, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Role,
+    Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
-use crate::paint;
 use crate::parts::{self, Cx};
 use crate::store::Lists;
-use crate::theme;
-use crate::view::{Action, Load, Route, menu_frame};
+use crate::view::{Action, Load, menu_frame};
 use crate::widgets::{self, Icon, PillLook};
+use crate::{paint, settings, theme};
 
 /// Akun Google di aplikasi ini.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -440,7 +439,7 @@ fn account_menu(ui: &mut Ui, cx: &mut Cx<'_>, account: &Account) {
     ui.painter().rect_filled(line, 0, theme::LINE);
     ui.add_space(4.0);
     if widgets::menu_row(ui, Some(Icon::Settings), "Akun dan pengaturan", None, false).clicked() {
-        cx.actions.push(Action::Go(Route::Settings));
+        cx.actions.push(Action::OpenSettings(Some(settings::Section::Account)));
     }
     if widgets::menu_row(ui, Some(Icon::Leave), "Keluar", None, false).clicked() {
         cx.actions.push(Action::SignOut);
@@ -479,44 +478,37 @@ pub fn header(ui: &mut Ui, cx: &mut Cx<'_>, account: &Account) {
 }
 
 /// Akun di Pengaturan: siapa yang masuk atau cara masuknya, dan tombolnya.
-pub fn settings_card(ui: &mut Ui, cx: &mut Cx<'_>, state: &AccountState) {
+pub fn section(ui: &mut Ui, cx: &mut Cx<'_>, state: &AccountState) {
     const PHOTO: f32 = 52.0;
-    let card = Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(14);
-    card.inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 6.0;
-        if let AccountState::SignedIn(personal) = state {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PHOTO), Sense::hover());
-            let photo = Rect::from_min_size(rect.min, Vec2::splat(PHOTO));
-            let account = &personal.account;
-            widgets::avatar(ui, cx.images, photo, account.photo.as_deref(), &account.name);
-            let layout = Layout::right_to_left(Align::Center);
-            let mut end = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
-            let leave = widgets::small_pill(&mut end, None, "Keluar", "Keluar dari akun Google", PillLook::Quiet);
-            if leave.clicked() {
-                cx.actions.push(Action::SignOut);
-            }
-            let right = leave.rect.left() - 16.0;
-            names(ui, Rect::from_min_max(pos2(photo.right() + 16.0, rect.top()), pos2(right, rect.bottom())), account);
-            ui.add_space(6.0);
-            for text in [
-                "Beranda, Langganan, Koleksi, dan tombol suka memakai akun ini. Pencarian dan pemutaran video tetap tanpa akun, jadi tidak tercatat di riwayat akunnya.",
-                "Daftar yang dibuat sebelum masuk tetap ada di komputer ini, dan tampil lagi setelah keluar.",
-            ] {
-                ui.label(RichText::new(text).font(theme::regular(13.0)).color(theme::MUTED));
-            }
-            return;
+    let note = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).font(theme::regular(14.0)).color(theme::MUTED));
+    if let AccountState::SignedIn(personal) = state {
+        let account = &personal.account;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PHOTO), Sense::hover());
+        let photo = Rect::from_min_size(rect.min, Vec2::splat(PHOTO));
+        widgets::avatar(ui, cx.images, photo, account.photo.as_deref(), &account.name);
+        names(ui, Rect::from_min_max(pos2(photo.right() + 14.0, rect.top()), rect.max), account);
+        ui.add_space(4.0);
+        for text in [
+            "Beranda, Langganan, Koleksi, dan tombol suka memakai akun ini. Pencarian dan pemutaran video tetap tanpa akun, jadi tidak tercatat di riwayat akunnya.",
+            "Daftar yang dibuat sebelum masuk tetap ada di komputer ini, dan tampil lagi setelah keluar.",
+        ] {
+            note(ui, text);
         }
-        let Some(message) = message(state) else { return };
-        ui.label(RichText::new(message.title).font(theme::semibold(15.0)).color(theme::WHITE));
-        ui.label(RichText::new(message.text).font(theme::regular(13.0)).color(theme::MUTED));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let icon = matches!(state, AccountState::SigningIn { .. }).then_some(Icon::Loading);
-            if widgets::small_pill(ui, icon, message.button, message.button, button_look(state)).clicked() {
-                cx.actions.push(message.action);
-            }
-        });
+        ui.add_space(4.0);
+        if widgets::small_pill(ui, None, "Keluar", "Keluar dari akun Google", PillLook::Quiet).clicked() {
+            cx.actions.push(Action::SignOut);
+        }
+        return;
+    }
+    let Some(message) = message(state) else { return };
+    ui.label(RichText::new(message.title).font(theme::semibold(16.0)).color(theme::WHITE));
+    note(ui, message.text);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let icon = matches!(state, AccountState::SigningIn { .. }).then_some(Icon::Loading);
+        if widgets::small_pill(ui, icon, message.button, message.button, button_look(state)).clicked() {
+            cx.actions.push(message.action);
+        }
     });
 }
 

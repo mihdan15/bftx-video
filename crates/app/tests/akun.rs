@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use bftx_video_app::App;
 use bftx_video_app::account::{AccountState, Personal, Section};
+use bftx_video_app::settings;
 use bftx_video_app::store::{Library, Settings, Store};
 use bftx_video_app::view::{Action, Load, Route};
 use bftx_video_core::account::Session;
@@ -504,12 +505,12 @@ fn signing_out_removes_the_account() {
     scene.until("Tonton nanti", |scene| {
         scene.app.playlist(LATER).is_some_and(|view| view.page.ready().is_some_and(|page| page.feed.items.len() == 1))
     });
-    scene.press(Action::Go(Route::Settings));
+    scene.press(Action::Go(Route::Library));
     scene.rest();
     scene.server.take();
 
     scene.press(Action::SignOut);
-    assert_eq!((scene.app.account(), scene.app.route()), (&AccountState::SignedOut, &Route::Settings));
+    assert_eq!((scene.app.account(), scene.app.route()), (&AccountState::SignedOut, &Route::Library));
     assert!(!scene.account_file().exists() && scene.app.playlist(LATER).is_none());
     assert_eq!((scene.later(), scene.following()), (vec!["lokal---001"], vec!["UClokal"]));
     scene.press(Action::Back);
@@ -521,16 +522,16 @@ fn signing_out_removes_the_account() {
     // Dari halaman Tonton nanti sendiri, yang tampil sesudahnya Koleksi.
     scene.sign_in();
     scene.press(Action::Go(later.clone()));
-    scene.press(Action::Go(Route::Settings));
+    scene.press(Action::Go(Route::Subscriptions));
     scene.press(Action::Go(later));
     scene.press(Action::Back);
     scene.press(Action::Back);
     scene.press(Action::SignOut);
     assert_eq!(*scene.app.route(), Route::Library);
     scene.press(Action::Forward);
-    assert_eq!(*scene.app.route(), Route::Settings);
+    assert_eq!(*scene.app.route(), Route::Subscriptions);
     scene.press(Action::Forward);
-    assert_eq!(*scene.app.route(), Route::Settings, "begitu juga dengan maju");
+    assert_eq!(*scene.app.route(), Route::Subscriptions, "begitu juga dengan maju");
 
     scene.reopen();
     assert_eq!(*scene.app.account(), AccountState::SignedOut);
@@ -687,6 +688,12 @@ fn a_sign_in_that_does_not_work_is_explained() {
     scene.app.sign_in_with(session());
     scene.until("penolakan", |scene| matches!(scene.app.account(), AccountState::Failed(_)));
     assert!(!scene.account_file().exists());
+    assert_eq!(scene.app.settings_section(), None, "sebabnya ada di menu akun");
+    // Pengaturan yang sedang terbuka berpindah ke bagian yang menampilkannya.
+    scene.press(Action::OpenSettings(Some(settings::Section::Playback)));
+    scene.app.sign_in_with(session());
+    scene.until("penolakan lagi", |scene| matches!(scene.app.account(), AccountState::Failed(_)));
+    assert_eq!(scene.app.settings_section(), Some(settings::Section::Account));
     scene.server.take();
     scene.press(Action::Watch { video: some_video("suka----001"), from: None });
     scene.rest();

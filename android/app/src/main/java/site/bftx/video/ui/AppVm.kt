@@ -77,8 +77,6 @@ sealed interface Screen {
     data class OfPlaylist(val id: String, val title: String = "") : Screen
 
     data class OfList(val list: Kept) : Screen
-
-    data object Settings : Screen
 }
 
 /** Satu halaman di tumpukannya. Halaman yang sama bisa terbuka di dua tab. */
@@ -192,6 +190,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     /** Membuka [next] di atas halaman sekarang. Video yang sedang tampil penuh mengecil dulu. */
     fun go(next: Screen) {
         watch.shrink()
+        closeSettings()
         if (screen != next) stacks[tab] = (stack + next).let { if (it.size > DEPTH) it.take(1) + it.takeLast(DEPTH - 1) else it }
         load(next)
     }
@@ -201,6 +200,32 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     fun openPlaylist(playlist: Playlist) = go(Screen.OfPlaylist(playlist.id, playlist.title))
+
+    // Pengaturan.
+
+    /** Pengaturan sedang terbuka di atas halamannya. */
+    var inSettings by mutableStateOf(false)
+        private set
+
+    /** Bagian Pengaturan yang terbuka. Null selama yang tampil daftar bagiannya. */
+    var section by mutableStateOf<Bagian?>(null)
+        private set
+
+    /** Membuka Pengaturan di [section], atau di daftar bagiannya. */
+    fun openSettings(section: Bagian? = null) {
+        watch.shrink()
+        openSection(section)
+        inSettings = true
+    }
+
+    fun openSection(section: Bagian?) {
+        this.section = section
+    }
+
+    /** Bagian yang terbuka tidak diganti, karena masih terlihat selama Pengaturan bergeser keluar. */
+    fun closeSettings() {
+        inSettings = false
+    }
 
     /** Meminta isi sebuah halaman, kalau belum ada atau sudah lama. */
     fun load(screen: Screen) {
@@ -225,7 +250,6 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             is Screen.OfChannel -> if (channels[screen.id]?.page.let { it == null || it is Load.Failed }) loadChannel(screen.id)
             is Screen.OfPlaylist -> if (playlists[screen.id]?.page.let { it == null || it is Load.Failed }) loadPlaylist(screen.id)
             is Screen.OfList -> if (signed) akun.refresh(Section.COLLECTION, Akun.COLLECTION_AGE)
-            Screen.Settings -> {}
         }
     }
 
@@ -569,6 +593,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     /** Membuka halaman Langganan dari notifikasinya. */
     fun showUploads() {
         watch.shrink()
+        closeSettings()
         stacks[Tab.FOLLOWING] = listOf(Screen.Root(Tab.FOLLOWING))
         tab = Tab.FOLLOWING
         load(screen)
@@ -687,6 +712,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     /** Mencari [text] di tab Cari, dari halaman mana pun. */
     fun searchFor(text: String) {
         watch.shrink()
+        closeSettings()
         stacks[Tab.SEARCH] = listOf(Screen.Root(Tab.SEARCH))
         tab = Tab.SEARCH
         lookFor(text.take(MAX_QUERY))

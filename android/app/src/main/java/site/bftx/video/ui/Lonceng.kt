@@ -12,6 +12,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -89,7 +90,7 @@ fun BellButton(vm: AppVm, channel: Channel, modifier: Modifier = Modifier) {
 
 /** Tampil selama notifikasi aplikasi ini dimatikan di pengaturan HP, dengan tombol untuk membukanya. */
 @Composable
-fun NotAllowed(vm: AppVm) {
+fun NotAllowed(vm: AppVm, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(true) }
     LifecycleResumeEffect(Unit) {
@@ -97,10 +98,12 @@ fun NotAllowed(vm: AppVm) {
         onPauseOrDispose {}
     }
     if (allowed) return
-    Text("$BLOCKED. Jumlah video barunya tetap tampil di tab Langganan.", style = Gaya.Kecil, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
-    Pill("Buka pengaturan HP", look = PillLook.QUIET) {
-        val open = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        runCatching { context.startActivity(open) }.onFailure { vm.say("Pengaturan HP ini tidak bisa dibuka dari sini") }
+    Column(modifier) {
+        Text("$BLOCKED. Jumlah video barunya tetap tampil di tab Langganan.", style = Gaya.Biasa, modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
+        Pill("Buka pengaturan HP", look = PillLook.QUIET) {
+            val open = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            runCatching { context.startActivity(open) }.onFailure { vm.say("Pengaturan HP ini tidak bisa dibuka dari sini") }
+        }
     }
 }
 

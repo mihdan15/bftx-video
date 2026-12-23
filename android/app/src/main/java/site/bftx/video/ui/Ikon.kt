@@ -224,6 +224,10 @@ object Ikon {
         )
     }
 
+    val Folder by lazy {
+        ikon("folder", "M10,4H4c-1.1,0 -1.99,0.9 -1.99,2L2,18c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2h-8l-2,-2z")
+    }
+
     /** Semua ikon, untuk memeriksa jalurnya terbaca. */
     val all: List<ImageVector>
         get() = listOf(
@@ -231,6 +235,6 @@ object Ikon {
             Pengaturan, Kembali, Turun, Naik, Kanan, Tutup, Suka, SukaKosong, Nanti, Bagikan, Komentar, Simpan,
             Tersimpan, Antrean, TambahAntrean, Tambah, Lainnya, Orang, Salin, Buka, Riwayat, Hapus, Segarkan,
             LayarPenuh, LayarBiasa, Subtitel, SubtitelMati, Kecepatan, Suara, Kualitas, Sematan, Isikan, Akun, Centang,
-            Info, Daftar, Bab, Berulang, Unduh, Tidur, Lonceng, LoncengKosong,
+            Info, Daftar, Bab, Berulang, Unduh, Tidur, Lonceng, LoncengKosong, Folder,
         )
 }

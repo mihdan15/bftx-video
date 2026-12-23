@@ -23,6 +23,7 @@ use bftx_video_app::images::{Fetcher, Images};
 use bftx_video_app::player::{Picture, Snapshot, State};
 use bftx_video_app::queue::Queue;
 use bftx_video_app::reel::Reel;
+use bftx_video_app::settings;
 use bftx_video_app::sleep::{self, Choice};
 use bftx_video_app::store::{Library, Settings};
 use bftx_video_app::theme;
@@ -37,7 +38,7 @@ use bftx_video_core::model::{
 };
 use bftx_video_core::youtube::Cue;
 use eframe::egui::{
-    self, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, TextureHandle,
+    self, ColorImage, Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, TextureHandle,
     TextureOptions, Vec2, accesskit::Toggled, pos2, vec2,
 };
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -56,6 +57,8 @@ const OFFLINE: &str = "Tidak bisa terhubung ke YouTube. Periksa sambungan intern
 /// Keadaan yang digambar, sebelum pemuat gambarnya ada.
 struct Setup {
     route: Route,
+    /// Pengaturan terbuka di bagian ini sejak awal.
+    dialog: Option<settings::Section>,
     can_go_back: bool,
     can_go_forward: bool,
     home: Home,
@@ -92,6 +95,7 @@ impl Default for Setup {
     fn default() -> Setup {
         Setup {
             route: Route::Home,
+            dialog: None,
             can_go_back: false,
             can_go_forward: false,
             home: Home::default(),
@@ -210,7 +214,11 @@ fn build(builder: HarnessBuilder<Scene>, setup: Setup) -> Harness<'static, Scene
         let load = |picture: ColorImage| ctx.load_texture("video-uji", picture, TextureOptions::LINEAR);
         let texture = setup.picture.clone().map(load);
         let left = setup.left.clone().map(|(_, picture)| load(picture));
-        Scene { state: ViewState::default(), images, setup, texture, left, actions: Vec::new() }
+        let mut state = ViewState::default();
+        if setup.dialog.is_some() {
+            state.open_settings(ctx, setup.dialog);
+        }
+        Scene { state, images, setup, texture, left, actions: Vec::new() }
     })
 }
 
@@ -238,12 +246,24 @@ fn press_role(harness: &mut Harness<'_, Scene>, role: Role, label: &str) {
     harness.run_ok();
 }
 
+/// Seperti [`press_role`], untuk yang letaknya masih di bawah tepi gulungan.
+fn reach(harness: &mut Harness<'_, Scene>, role: Role, label: &str) {
+    harness.get_by_role_and_label(role, label).scroll_to_me();
+    harness.run_ok();
+    press_role(harness, role, label);
+}
+
 fn has_button(harness: &Harness<'_, Scene>, label: &str) -> bool {
     harness.query_by_role_and_label(Role::Button, label).is_some()
 }
 
 fn says(harness: &Harness<'_, Scene>, text: &str) -> bool {
     harness.query_by_label(text).is_some()
+}
+
+/// Ada tulisan yang memuat `text`, misalnya keterangan sebuah pengaturan.
+fn mentions(harness: &Harness<'_, Scene>, text: &str) -> bool {
+    harness.query_all_by_label_contains(text).next().is_some()
 }
 
 /// Ada tulisan `text` yang bukan tombol, misalnya judul sebuah rak.
@@ -609,7 +629,6 @@ fn sidebar_and_history_buttons_navigate() {
         ("Koleksi", Route::Library),
         ("Musik", Route::Topic(Topic::Music)),
         ("Live", Route::Topic(Topic::Live)),
-        ("Pengaturan", Route::Settings),
         ("Senja Kala", Route::Channel("UCSenjaKala".to_owned())),
     ];
     for (name, route) in places {
@@ -617,7 +636,8 @@ fn sidebar_and_history_buttons_navigate() {
         assert_eq!(taken(&mut harness), [Action::Go(route)], "{name}");
     }
     press(&mut harness, "Shorts");
-    assert_eq!(taken(&mut harness), [Action::BrowseShorts]);
+    press(&mut harness, "Pengaturan");
+    assert_eq!(taken(&mut harness), [Action::BrowseShorts, Action::OpenSettings(None)]);
     press(&mut harness, "Kembali");
     // Tombol maju ada tetapi belum bisa dipakai.
     harness.get_by_role_and_label(Role::Button, "Maju").click();
@@ -641,7 +661,7 @@ fn a_new_version_is_offered_in_the_sidebar() {
         press(&mut harness, OFFER);
         press(&mut harness, "Pengaturan");
         let site = Action::OpenOutside("https://video.bftx.site".to_owned());
-        assert_eq!(taken(&mut harness), [site, Action::Go(Route::Settings)]);
+        assert_eq!(taken(&mut harness), [site, Action::OpenSettings(None)]);
     }
     // Kanal langganan tetap tampil di atasnya.
     let mut offered = harness(setup);
@@ -697,8 +717,8 @@ fn bells_choose_whose_new_videos_are_told() {
 
 #[test]
 fn settings_tell_whose_new_videos_are_told() {
-    let setup = Setup { route: Route::Settings, library: used_library(), ..Setup::default() };
-    let mut harness = harness_sized(setup, TALL);
+    let setup = Setup { dialog: Some(settings::Section::Notify), library: used_library(), ..Setup::default() };
+    let mut harness = harness(setup);
     harness.run_ok();
     press_role(&mut harness, Role::Switch, "Beri tahu video baru");
     harness.state_mut().setup.settings.set_notify(true);
@@ -973,7 +993,8 @@ fn the_account_button_explains_every_state() {
     press(&mut harness, "Akun dan pengaturan");
     press(&mut harness, "Akun Google");
     press(&mut harness, "Keluar");
-    assert_eq!(taken(&mut harness), [Action::Go(Route::Settings), Action::SignOut]);
+    let account = Some(settings::Section::Account);
+    assert_eq!(taken(&mut harness), [Action::OpenSettings(account), Action::SignOut]);
 }
 
 #[test]
@@ -1184,7 +1205,8 @@ fn empty_pages_offer_to_sign_in() {
 #[test]
 fn settings_show_the_account() {
     let at_settings = |account: AccountState| {
-        let mut harness = harness(Setup { route: Route::Settings, account, ..Setup::default() });
+        let dialog = Some(settings::Section::Account);
+        let mut harness = harness(Setup { dialog, account, ..Setup::default() });
         harness.run_steps(4);
         harness
     };
@@ -1204,44 +1226,172 @@ fn settings_show_the_account() {
 #[test]
 fn settings_send_their_choices() {
     let folder = PathBuf::from("C:\\Data\\BFTX Video");
-    let setup =
-        Setup { route: Route::Settings, library: used_library(), data_folder: Some(folder), ..Setup::default() };
-    let mut harness = harness_sized(setup, TALL);
+    let dialog = Some(settings::Section::Playback);
+    let setup = Setup { dialog, library: used_library(), data_folder: Some(folder), ..Setup::default() };
+    let mut harness = harness(setup);
     harness.run_ok();
     press(&mut harness, "720p");
     press(&mut harness, "Inggris");
-    press_role(&mut harness, Role::RadioButton, "Ukuran: Besar");
-    press_role(&mut harness, Role::RadioButton, "Letak: Atas");
+    press_role(&mut harness, Role::Switch, "Lanjut ke video berikutnya");
+    press_role(&mut harness, Role::Tab, "Subtitle");
+    press_role(&mut harness, Role::Switch, "Tampilkan subtitle");
     assert!(!has_button(&harness, "Kembalikan seperti semula"), "tampilannya masih yang semula");
-    for name in
-        ["Lanjut ke video berikutnya", "Tampilkan subtitle", "Catat video yang ditonton", "Tampilkan di menu Start"]
-    {
-        press_role(&mut harness, Role::Switch, name);
-    }
-    press(&mut harness, "Hapus 3 video dari riwayat");
-    press(&mut harness, "Buka folder");
-    press(&mut harness, "bftx.site");
+    reach(&mut harness, Role::RadioButton, "Ukuran: Besar");
+    reach(&mut harness, Role::RadioButton, "Letak: Atas");
+    press_role(&mut harness, Role::Tab, "Data");
+    assert!(mentions(&harness, "C:\\Data\\BFTX Video"));
+    press_role(&mut harness, Role::Switch, "Catat video yang ditonton");
+    press(&mut harness, "Hapus riwayat tontonan");
+    press(&mut harness, "Hapus riwayat pencarian");
+    press(&mut harness, "Buka folder data");
+    press_role(&mut harness, Role::Tab, "Menu Start");
+    press_role(&mut harness, Role::Switch, "Tampilkan di menu Start");
+    press_role(&mut harness, Role::Tab, "Tentang");
+    press(&mut harness, "Buka halaman BFTX Video di GitHub");
+    press(&mut harness, "Buka situs BFTX Video");
     assert_eq!(
         taken(&mut harness),
         [
             Action::SetQuality(Some(720)),
             Action::SetSound(Some("en".to_owned())),
-            Action::SetCaptionLook(CaptionLook { size: Size::Large, ..CaptionLook::default() }),
-            Action::SetCaptionLook(CaptionLook { spot: Spot::Top, ..CaptionLook::default() }),
             Action::SetAutoplay(false),
             Action::ToggleCaptions,
+            Action::SetCaptionLook(CaptionLook { size: Size::Large, ..CaptionLook::default() }),
+            Action::SetCaptionLook(CaptionLook { spot: Spot::Top, ..CaptionLook::default() }),
             Action::SetKeepHistory(false),
-            Action::SetStartMenu(false),
             Action::ClearHistory,
+            Action::ForgetSearches,
             Action::OpenDataFolder,
-            Action::OpenOutside("https://bftx.site".to_owned()),
+            Action::SetStartMenu(false),
+            Action::OpenOutside("https://github.com/mihdan15/bftx-video".to_owned()),
+            Action::OpenOutside("https://video.bftx.site".to_owned()),
         ]
     );
 }
 
+/// Pengaturan melayang di atas halaman, yang tidak ikut bereaksi selama itu.
+#[test]
+fn settings_float_over_the_page() {
+    let is_open = |harness: &Harness<'_, Scene>| harness.query_by_role_and_label(Role::Dialog, "Pengaturan").is_some();
+    let open = |harness: &mut Harness<'_, Scene>, section: Option<settings::Section>| {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().state.open_settings(&ctx, section);
+        harness.run_ok();
+    };
+    let chosen = |harness: &Harness<'_, Scene>, title: &str| {
+        harness.get_by_role_and_label(Role::Tab, title).accesskit_node().toggled() == Some(Toggled::True)
+    };
+    let mut harness = harness(on_watch_page());
+    harness.run_ok();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    harness.run_ok();
+    assert_eq!(taken(&mut harness), [Action::OpenSettings(None)]);
+
+    assert!(!is_open(&harness));
+    open(&mut harness, None);
+    assert!(is_open(&harness) && chosen(&harness, "Akun Google"), "yang pertama akunnya");
+    for pressed in [Key::Space, Key::F, Key::M, Key::ArrowRight, Key::N, Key::I] {
+        key(&mut harness, pressed);
+    }
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+    harness.run_ok();
+    assert_eq!(taken(&mut harness), [], "tombol halaman di belakangnya tidak berlaku");
+
+    // Bagian yang terakhir dibuka tampil lagi, setelah ditutup dengan silang,
+    // Esc, atau klik di luarnya.
+    press_role(&mut harness, Role::Tab, "Pintasan");
+    press(&mut harness, "Tutup pengaturan");
+    assert!(!is_open(&harness));
+    open(&mut harness, None);
+    assert!(chosen(&harness, "Pintasan") && mentions(&harness, "Putar dan jeda: Spasi atau K"));
+    key(&mut harness, Key::Escape);
+    assert!(!is_open(&harness));
+    open(&mut harness, Some(settings::Section::About));
+    assert!(chosen(&harness, "Tentang") && !chosen(&harness, "Pintasan"));
+    let outside = harness.get_by_role_and_label(Role::Button, "Suka, 111 rb").rect().center();
+    let outside = pos2(outside.x, WINDOW.y - 20.0);
+    tap_at(&mut harness, outside);
+    harness.run_ok();
+    assert!(!is_open(&harness));
+    assert_eq!(taken(&mut harness), [], "kliknya hanya menutup");
+    press(&mut harness, "Suka, 111 rb");
+    assert_eq!(taken(&mut harness).len(), 1);
+}
+
+#[test]
+fn settings_can_be_searched() {
+    let mut harness = harness(Setup { dialog: Some(settings::Section::Account), ..Setup::default() });
+    harness.run_ok();
+    let field = Id::unique("cari-pengaturan");
+    let focused = |harness: &Harness<'_, Scene>| harness.ctx.memory(|memory| memory.has_focus(field));
+    // Garis miringnya membuka kolom cari dan tidak ikut tertulis.
+    harness.key_press(Key::Slash);
+    harness.event(Event::Text("/".to_owned()));
+    harness.run_ok();
+    assert!(focused(&harness));
+    harness.event(Event::Text("dub".to_owned()));
+    harness.run_ok();
+    assert!(harness.query_by_role_and_label(Role::Tab, "Data").is_none(), "hasilnya menggantikan daftar bagian");
+    press(&mut harness, "Bahasa audio, Pemutaran");
+    press(&mut harness, "Indonesia");
+    assert_eq!(taken(&mut harness), [Action::SetSound(Some("id".to_owned()))]);
+
+    // Enter membuka hasil pertama. Esc mengosongkan kolomnya dulu, baru
+    // menutup jendelanya.
+    key(&mut harness, Key::Escape);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run_ok();
+    harness.event(Event::Text("cek versi".to_owned()));
+    harness.run_ok();
+    key(&mut harness, Key::Enter);
+    assert!(has_button(&harness, "Cek versi baru"));
+    key(&mut harness, Key::Escape);
+    assert!(harness.query_by_role_and_label(Role::Tab, "Data").is_some());
+    harness.event(Event::Text("/".to_owned()));
+    harness.run_ok();
+    harness.event(Event::Text("kulkas".to_owned()));
+    harness.run_ok();
+    assert!(says(&harness, "Tidak ada pengaturan yang cocok dengan \"kulkas\"."));
+    key(&mut harness, Key::Escape);
+    key(&mut harness, Key::Escape);
+    assert!(harness.query_by_role_and_label(Role::Dialog, "Pengaturan").is_none());
+}
+
+/// Semua bagian muat di jendela terkecil, tanpa yang keluar dari tepinya.
+#[test]
+fn settings_fit_the_smallest_window() {
+    for size in [WINDOW, SMALLEST] {
+        let library = used_library();
+        let folder = Some(PathBuf::from("C:\\Users\\Pengguna\\AppData\\Roaming\\BFTX Video"));
+        let update = UpdateState::Newer("9.9.9".to_owned());
+        let setup =
+            Setup { dialog: Some(settings::Section::Account), library, data_folder: folder, update, ..at_home() };
+        let mut harness = harness_sized(setup, size);
+        harness.run_ok();
+        let edge = harness.get_by_role_and_label(Role::Dialog, "Pengaturan").rect();
+        assert!(Rect::from_min_size(Pos2::ZERO, size).contains_rect(edge), "{edge:?}");
+        for section in settings::Section::all() {
+            let tab = harness.get_by_role_and_label(Role::Tab, section.title()).rect();
+            assert!(edge.contains_rect(tab), "{section:?} di {tab:?}");
+            press_role(&mut harness, Role::Tab, section.title());
+            let dialog = harness.get_by_role_and_label(Role::Dialog, "Pengaturan");
+            let mut seen = 0;
+            for role in [Role::Switch, Role::Button, Role::RadioButton, Role::Label] {
+                for node in dialog.query_all_by_role(role) {
+                    let (rect, name) = (node.rect(), node.accesskit_node().label());
+                    let inside = edge.left() <= rect.left() && rect.right() <= edge.right();
+                    assert!(inside, "{section:?} selebar {}: {name:?} di {rect:?}", size.x);
+                    seen += 1;
+                }
+            }
+            assert!(seen > 3, "{section:?} hanya berisi {seen}");
+        }
+    }
+}
+
 #[test]
 fn settings_tell_whether_there_is_a_new_version() {
-    let mut harness = harness_sized(Setup { route: Route::Settings, ..Setup::default() }, TALL);
+    let mut harness = harness(Setup { dialog: Some(settings::Section::About), ..Setup::default() });
     let states = [
         (UpdateState::Unknown, "Versi baru belum pernah dicek.", "Cek versi baru"),
         (UpdateState::Latest, "Ini versi terbaru.", "Cek lagi"),
@@ -1250,19 +1400,19 @@ fn settings_tell_whether_there_is_a_new_version() {
     for (state, about, button) in states {
         harness.state_mut().setup.update = state;
         harness.run_ok();
-        assert!(says(&harness, about), "{about}");
+        assert!(mentions(&harness, about), "{about}");
         press(&mut harness, button);
         assert_eq!(taken(&mut harness), [Action::CheckUpdate]);
     }
     harness.state_mut().setup.update = UpdateState::Checking;
     harness.run_ok();
-    assert!(says(&harness, "Mencari versi baru di GitHub."));
+    assert!(mentions(&harness, "Mencari versi baru di GitHub."));
     press(&mut harness, "Cek versi baru");
     assert_eq!(taken(&mut harness), [], "sudah sedang dicari");
 
     harness.state_mut().setup.update = UpdateState::Newer("9.9.9".to_owned());
     harness.run_ok();
-    assert!(says(&harness, "Versi 9.9.9 sudah bisa diunduh."));
+    assert!(mentions(&harness, "Versi 9.9.9 sudah bisa diunduh."));
     press(&mut harness, "Buka halaman unduhan");
     press_role(&mut harness, Role::Switch, "Beri tahu kalau ada versi baru");
     let site = Action::OpenOutside("https://video.bftx.site".to_owned());
@@ -1272,18 +1422,19 @@ fn settings_tell_whether_there_is_a_new_version() {
 /// Suara dan tampilan yang dipilih saat menonton juga terlihat di Pengaturan.
 #[test]
 fn settings_show_what_was_chosen_while_watching() {
-    let mut setup = Setup { route: Route::Settings, ..Setup::default() };
+    let mut setup = Setup { dialog: Some(settings::Section::Playback), ..Setup::default() };
     setup.settings.sound = Some("es-US.10".to_owned());
     setup.settings.caption_look.ink = Ink::Yellow;
-    let mut harness = harness_sized(setup, TALL);
+    let mut harness = harness(setup);
     harness.run_ok();
     // Bahasa selain Indonesia dan Inggris ikut ditawarkan selama dipakai, dan
     // mengekliknya tidak mengubah apa-apa.
     press(&mut harness, "Spanyol");
-    press_role(&mut harness, Role::RadioButton, "Warna: Kuning");
     assert_eq!(taken(&mut harness), []);
     press(&mut harness, "Asli");
-    press(&mut harness, "Kembalikan seperti semula");
+    press_role(&mut harness, Role::Tab, "Subtitle");
+    reach(&mut harness, Role::RadioButton, "Warna: Kuning");
+    reach(&mut harness, Role::Button, "Kembalikan seperti semula");
     assert_eq!(taken(&mut harness), [Action::SetSound(None), Action::SetCaptionLook(CaptionLook::default())]);
 }
 
@@ -1656,7 +1807,7 @@ fn fullscreen_shows_only_the_video() {
 #[test]
 fn a_small_player_follows_to_other_pages() {
     let video = watching().video;
-    let mut harness = harness(Setup { route: Route::Settings, ..on_watch_page() });
+    let mut harness = harness(Setup { route: Route::Library, ..on_watch_page() });
     harness.run_ok();
     press(&mut harness, "Jeda");
     press(&mut harness, "Tutup video");
@@ -2014,7 +2165,7 @@ fn a_clicked_short_grows_into_its_page() {
     assert!(short_title(&harness, &shorts[1]).is_some());
 
     // Dari tempat lain, misalnya tautan, halamannya langsung lengkap.
-    let mut harness = in_motion(Setup { route: Route::Settings, ..Setup::default() }, WINDOW);
+    let mut harness = in_motion(Setup { route: Route::Library, ..Setup::default() }, WINDOW);
     open_short(&mut harness, 1);
     harness.step();
     assert!(short_title(&harness, &shorts[1]).is_some());
@@ -2337,7 +2488,7 @@ fn a_refused_video_for_kids_says_why() {
     assert_eq!(watching(|watching| watching.failure.as_mut().unwrap().unexplained = false), (false, [true, true]));
 
     // Di video kecil hanya muat satu kalimat.
-    let mut small = harness_sized(Setup { route: Route::Settings, ..refused_for_kids() }, WINDOW);
+    let mut small = harness_sized(Setup { route: Route::Library, ..refused_for_kids() }, WINDOW);
     small.run_ok();
     assert!(says(&small, kids) && !says(&small, advice));
 }
@@ -2525,8 +2676,8 @@ fn potret() {
         library: used_library(),
         ..at_home()
     };
-    let settings = || Setup {
-        route: Route::Settings,
+    let settings = |section: settings::Section| Setup {
+        dialog: Some(section),
         library: used_library(),
         data_folder: Some(PathBuf::from("C:\\Users\\Pengguna\\AppData\\Roaming\\BFTX Video")),
         ..at_home()
@@ -2573,7 +2724,7 @@ fn potret() {
         let checking = personal.is_waiting(Section::Latest);
         Setup { route, checking, library: used_library(), can_go_back: true, ..signed_in(personal) }
     };
-    let offering = |setup: Setup| Setup { update: UpdateState::Newer("0.5.0".to_owned()), ..setup };
+    let offering = |setup: Setup| Setup { update: UpdateState::Newer("0.6.0".to_owned()), ..setup };
     let ringing = |mut setup: Setup| {
         setup.settings.set_notify(true);
         setup
@@ -2601,12 +2752,20 @@ fn potret() {
         ("12-langganan", WINDOW, Setup { route: Route::Subscriptions, library: used_library(), ..at_home() }),
         ("13-langganan-kosong", WINDOW, Setup { route: Route::Subscriptions, ..at_home() }),
         ("14-koleksi", WINDOW, Setup { route: Route::Library, library: used_library(), ..at_home() }),
-        ("15-pengaturan", vec2(1240.0, 2300.0), settings()),
-        ("54-pengaturan-subtitle", vec2(1240.0, 2300.0), {
-            let mut setup = looking(bold, settings());
+        ("15-pengaturan-pemutaran", WINDOW, {
+            let mut setup = settings(settings::Section::Playback);
             setup.settings.sound = Some("ja.10".to_owned());
             setup
         }),
+        ("54-pengaturan-subtitle", WINDOW, looking(bold, settings(settings::Section::Captions))),
+        ("91-pengaturan-data", WINDOW, settings(settings::Section::Data)),
+        ("92-pengaturan-menu-start", WINDOW, settings(settings::Section::StartMenu)),
+        ("93-pengaturan-pintasan", WINDOW, settings(settings::Section::Keys)),
+        ("94-pengaturan-tentang", WINDOW, settings(settings::Section::About)),
+        ("95-pengaturan-dicari", WINDOW, settings(settings::Section::Playback)),
+        ("96-terkecil-pengaturan", SMALLEST, settings(settings::Section::Captions)),
+        ("97-tonton-pengaturan", WINDOW, Setup { dialog: Some(settings::Section::Playback), ..on_watch_page() }),
+        ("98-besar-pengaturan", vec2(1900.0, 1000.0), settings(settings::Section::About)),
         ("55-tonton-audio", WINDOW, captioned(on_watch_page())),
         ("56-tonton-tampilan", WINDOW, looking(bold, on_watch_page())),
         ("57-terkecil-tampilan", SMALLEST, looking(CaptionLook::default(), on_watch_page())),
@@ -2642,11 +2801,15 @@ fn potret() {
         ("43-akun-koleksi", TALL, of_account(Route::Library, bahan::personal())),
         ("44-akun-koleksi-dimuat", WINDOW, of_account(Route::Library, arriving())),
         ("45-akun-koleksi-gagal", vec2(1240.0, 1100.0), of_account(Route::Library, unreachable)),
-        ("46-akun-pengaturan", WINDOW, of_account(Route::Settings, bahan::personal())),
+        (
+            "46-akun-pengaturan",
+            WINDOW,
+            Setup { dialog: Some(settings::Section::Account), ..signed_in(bahan::personal()) },
+        ),
         ("47-terkecil-akun-beranda", SMALLEST, signed_in(bahan::personal())),
         ("48-terkecil-akun-koleksi", SMALLEST, of_account(Route::Library, bahan::personal())),
         ("49-koleksi-kosong", WINDOW, Setup { route: Route::Library, ..at_home() }),
-        ("50-pengaturan-masuk", WINDOW, Setup { route: Route::Settings, ..at_home() }),
+        ("50-pengaturan-masuk", WINDOW, settings(settings::Section::Account)),
         ("51-tonton-gagal-anak", WINDOW, refused_for_kids()),
         ("52-terkecil-gagal-anak", SMALLEST, refused_for_kids()),
         ("53-video-kecil-gagal-anak", WINDOW, Setup { route: Route::Topic(Topic::Music), ..refused_for_kids() }),
@@ -2687,7 +2850,7 @@ fn potret() {
         ),
         ("81-versi-baru", WINDOW, offering(Setup { library: used_library(), ..at_home() })),
         ("82-terkecil-versi-baru", SMALLEST, offering(at_home())),
-        ("83-pengaturan-versi-baru", vec2(1240.0, 2300.0), offering(settings())),
+        ("83-pengaturan-versi-baru", WINDOW, offering(settings(settings::Section::About))),
         ("84-tonton-ulangi", WINDOW, Setup { repeat: true, ..on_watch_page() }),
         (
             "85-terkecil-ulangi-timer",
@@ -2706,7 +2869,7 @@ fn potret() {
         ),
         ("88-kanal-lonceng", WINDOW, ringing(channel(ChannelTab::Videos))),
         ("89-terkecil-kanal-lonceng", SMALLEST, Setup { unseen: 12, ..channel(ChannelTab::Videos) }),
-        ("90-pengaturan-kabar", vec2(1240.0, 2300.0), ringing(Setup { library: used_library(), ..settings() })),
+        ("90-pengaturan-kabar", WINDOW, ringing(settings(settings::Section::Notify))),
     ];
     // Misalnya "16,17" untuk menggambar dua saja.
     let only = std::env::var("BFTX_VIDEO_POTRET_HANYA").unwrap_or_default();
@@ -2756,6 +2919,15 @@ fn potret() {
                 press(&mut harness, "Deskripsi Ayam menyeberang");
                 harness.remove_cursor();
                 settle(&mut harness);
+            }
+            "95-pengaturan-dicari" => {
+                harness.remove_cursor();
+                harness.event(Event::Text("/".to_owned()));
+                harness.run_steps(2);
+                harness.event(Event::Text("versi".to_owned()));
+                harness.run_steps(2);
+                press(&mut harness, "Beri tahu kalau ada versi baru, Tentang");
+                harness.remove_cursor();
             }
             _ if name.contains("akun-menu") => {
                 harness.get_by_role_and_label(Role::Button, "Akun Google").click();

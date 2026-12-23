@@ -171,7 +171,7 @@ fn leaving_the_page_stops_and_coming_back_resumes() {
     scene.press(Action::WatchShorts { videos: list, index: 1, more: None });
     assert_eq!((scene.app.route(), scene.watched()), (&Route::Shorts(1), Some("aaaaaaaaa02")));
     scene.press(Action::Next);
-    scene.press(Action::Go(Route::Settings));
+    scene.press(Action::Go(Route::Home));
     assert_eq!(scene.watched(), None, "tidak ada yang tetap jalan di pojok");
     scene.press(Action::Back);
     assert_eq!((scene.app.route(), scene.watched()), (&Route::Shorts(1), Some("aaaaaaaaa03")));

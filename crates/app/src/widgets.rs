@@ -47,8 +47,14 @@ pub enum Icon {
     Plus,
     /// Dua panah bersilang, untuk memutar acak.
     Shuffle,
-    /// Roda gigi, untuk halaman Pengaturan dan pilihan kualitas.
+    /// Roda gigi, untuk Pengaturan dan setelan video.
     Settings,
+    /// Bagian-bagian Pengaturan: folder data, menu Start, pintasan papan ketik,
+    /// dan keterangan aplikasi.
+    Folder,
+    Tiles,
+    Keyboard,
+    Info,
     /// Siku ke empat arah: kembali, maju, menggeser deretan kartu, dan membuka
     /// keterangan.
     Left,
@@ -508,6 +514,27 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
                 painter.line_segment([inner, outer], Stroke::new(stroke.width * 1.3, color));
             }
         }
+        Icon::Folder => {
+            let edge = [(0.12, 0.78), (0.12, 0.24), (0.40, 0.24), (0.50, 0.36), (0.88, 0.36), (0.88, 0.78)];
+            painter.add(Shape::closed_line(edge.map(|(x, y)| at(x, y)).to_vec(), stroke));
+        }
+        Icon::Tiles => {
+            for (x, y) in [(0.14, 0.14), (0.54, 0.14), (0.14, 0.54), (0.54, 0.54)] {
+                painter.rect_filled(Rect::from_min_max(at(x, y), at(x + 0.32, y + 0.32)), corner, color);
+            }
+        }
+        Icon::Keyboard => {
+            frame(0.06, 0.24, 0.94, 0.78);
+            for x in [0.26, 0.42, 0.58, 0.74] {
+                painter.circle_filled(at(x, 0.43), 0.05 * area.width(), color);
+            }
+            painter.line_segment([at(0.32, 0.61), at(0.68, 0.61)], stroke);
+        }
+        Icon::Info => {
+            painter.circle_stroke(at(0.5, 0.5), 0.38 * area.width(), stroke);
+            painter.line_segment([at(0.5, 0.47), at(0.5, 0.70)], stroke);
+            painter.circle_filled(at(0.5, 0.32), 0.065 * area.width(), color);
+        }
         Icon::Left => {
             painter.add(Shape::line(vec![at(0.60, 0.22), at(0.34, 0.50), at(0.60, 0.78)], stroke));
         }
@@ -877,36 +904,55 @@ fn count_badge(painter: &Painter, center: Pos2, count: usize, most: usize) {
     painter.galley(rect.center() - galley.size() / 2.0, galley, theme::WHITE);
 }
 
+/// Jarak isi satu baris pengaturan dari tepi kiri dan kanannya.
+const ROW_SIDE: f32 = 20.0;
+
+/// Latar, judul, dan keterangan satu baris pengaturan, dengan ruang selebar
+/// `control` di kanannya.
+fn setting_row(ui: &mut Ui, title: &str, detail: &str, control: f32, sense: Sense) -> (Rect, Response) {
+    let width = ui.available_width();
+    let text_width = (width - control - 3.0 * ROW_SIDE).max(120.0);
+    let painter = ui.painter().clone();
+    let heading = painter.layout(title.to_owned(), theme::semibold(15.0), theme::WHITE, text_width);
+    let note = painter.layout(detail.to_owned(), theme::regular(13.0), theme::MUTED, text_width);
+    let texts = heading.size().y + 4.0 + note.size().y;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, (texts + 2.0 * 16.0).max(64.0)), sense);
+    if !ui.is_rect_visible(rect) {
+        return (rect, response);
+    }
+    let lit = if sense.senses_click() { lit(ui, &response) } else { 0.0 };
+    painter.rect_filled(rect, 14, Color32::from_white_alpha((8.0 + 6.0 * lit) as u8));
+    if response.has_focus() {
+        painter.rect_stroke(rect, 14, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+    }
+    let top = rect.center().y - texts / 2.0;
+    let note_top = top + heading.size().y + 4.0;
+    painter.galley(pos2(rect.left() + ROW_SIDE, top), heading, theme::WHITE);
+    painter.galley(pos2(rect.left() + ROW_SIDE, note_top), note, theme::MUTED);
+    (rect, response)
+}
+
 /// Satu pilihan nyala atau mati: judul dan keterangannya di kiri, sakelar di
 /// kanan. Seluruh barisnya bisa diklik.
 pub fn switch_row(ui: &mut Ui, title: &str, detail: &str, on: bool) -> Response {
     const SWITCH: Vec2 = vec2(44.0, 24.0);
-    const SIDE: f32 = 20.0;
-
-    let width = ui.available_width();
-    let text_width = (width - SWITCH.x - 3.0 * SIDE).max(120.0);
-    let painter = ui.painter().clone();
-    let heading = painter.layout(title.to_owned(), theme::semibold(15.0), theme::WHITE, text_width);
-    let note = painter.layout(detail.to_owned(), theme::regular(13.0), theme::MUTED, text_width);
-    let height = (heading.size().y + 4.0 + note.size().y + 2.0 * 16.0).max(64.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let (rect, response) = setting_row(ui, title, detail, SWITCH.x, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Switch, true, on, title));
-    if !ui.is_rect_visible(rect) {
-        return response;
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(detail));
+    if ui.is_rect_visible(rect) {
+        let center = pos2(rect.right() - ROW_SIDE - SWITCH.x / 2.0, rect.center().y);
+        paint_switch(ui, Rect::from_center_size(center, SWITCH), response.id, on, 40.0);
     }
-
-    painter.rect_filled(rect, 14, Color32::from_white_alpha((8.0 + 6.0 * lit(ui, &response)) as u8));
-    if response.has_focus() {
-        painter.rect_stroke(rect, 14, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
-    }
-    let texts_top = rect.center().y - (heading.size().y + 4.0 + note.size().y) / 2.0;
-    let note_top = texts_top + heading.size().y + 4.0;
-    painter.galley(pos2(rect.left() + SIDE, texts_top), heading, theme::WHITE);
-    painter.galley(pos2(rect.left() + SIDE, note_top), note, theme::MUTED);
-
-    let area = Rect::from_center_size(pos2(rect.right() - SIDE - SWITCH.x / 2.0, rect.center().y), SWITCH);
-    paint_switch(ui, area, response.id, on, 40.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Seperti [`switch_row`], untuk kendali lain sebesar `control`. Mengembalikan
+/// letak barisnya dan letak kendalinya.
+pub fn control_row(ui: &mut Ui, title: &str, detail: &str, control: Vec2) -> (Rect, Rect) {
+    let (rect, response) = setting_row(ui, title, detail, control.x, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title}. {detail}")));
+    let center = pos2(rect.right() - ROW_SIDE - control.x / 2.0, rect.center().y);
+    (rect, Rect::from_center_size(center, control))
 }
 
 /// Sakelar di `area`. Bulatannya bergeser dan warnanya berganti pelan-pelan.

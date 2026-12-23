@@ -1,24 +1,22 @@
-//! Isi tiap halaman: beranda, topik, hasil cari, kanal, playlist, Langganan,
-//! Koleksi, dan Pengaturan. Halaman tonton ada di `watch`.
+//! Isi tiap halaman: beranda, topik, hasil cari, kanal, playlist, Langganan, dan
+//! Koleksi. Halaman tonton ada di `watch`.
 
 use std::time::Duration;
 
-use bftx_video_core::language;
 use bftx_video_core::model::{
     Channel, ChannelPage, ChannelTab, Feed, Filter, Item, LATER, LIKED, More, Playlist, Shelf, Topic, Video,
 };
-use bftx_video_core::{time, update};
+use bftx_video_core::time;
 use eframe::egui::{
     Align, Color32, CursorIcon, Frame, Id, Layout, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
     Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::account::{self, AccountState, Personal, Section};
-use crate::captions::{self, CaptionLook};
 use crate::gerak;
 use crate::paint::{self, Side};
 use crate::parts::{self, Credit, Cx, INSET, LineLook};
-use crate::view::{Action, Content, Load, Route, Search, TabView, UpdateState, ViewState, topic_icon};
+use crate::view::{Action, Content, Load, Route, Search, TabView, ViewState, topic_icon};
 use crate::widgets::{self, Icon, PillLook};
 use crate::{shorts, theme, watch};
 
@@ -41,7 +39,6 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, cx: &mut Cx<'_>, content: &Conte
         Route::Search => search(ui, cx, content.search),
         Route::Subscriptions => subscriptions(ui, cx, content),
         Route::Library => library(ui, state, cx, content),
-        Route::Settings => settings(ui, cx, content),
         Route::Channel(id) => channel(ui, cx, id, content),
         Route::Playlist(id) => playlist(ui, cx, id, content),
         Route::Shorts(number) => shorts::page(ui, *number, state, cx, content),
@@ -1330,328 +1327,6 @@ fn missing(ui: &mut Ui, cx: &mut Cx<'_>, personal: &Personal, section: Section, 
     } else {
         parts::section_note(ui, "Belum ada isinya.", false);
     }
-}
-
-/// Kualitas yang bisa dikunci di Pengaturan. Kosong berarti otomatis.
-const QUALITIES: [Option<u32>; 6] = [None, Some(1080), Some(720), Some(480), Some(360), Some(240)];
-
-/// Bahasa audio yang selalu ditawarkan di Pengaturan, selain suara asli.
-const SOUNDS: [&str; 2] = ["id", "en"];
-
-const KEYS: [(&str, &str); 14] = [
-    ("Spasi atau K", "Putar dan jeda"),
-    ("J dan L", "Mundur dan maju 10 detik"),
-    ("Panah kiri dan kanan", "Mundur dan maju 5 detik"),
-    ("Panah atas dan bawah", "Volume"),
-    ("M", "Bisukan"),
-    ("F", "Layar penuh"),
-    ("T", "Video selebar jendela"),
-    ("I", "Kecilkan video ke pojok"),
-    ("C", "Subtitle"),
-    ("N", "Video berikutnya"),
-    ("0 sampai 9", "Lompat ke bagian video"),
-    ("Shift + , dan .", "Kecepatan putar"),
-    ("/ atau Ctrl + F", "Kolom cari"),
-    ("Alt + panah", "Kembali dan maju"),
-];
-
-fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
-    let settings = content.settings;
-    scrolled(ui, ("pengaturan", ""), |ui| {
-        padded(ui, 26, |ui| {
-            let side = ((ui.available_width() - 720.0) / 2.0).max(0.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(side);
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width().min(720.0));
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.label(RichText::new("Pengaturan").font(theme::bold(30.0)).color(theme::TEXT));
-                    ui.add_space(14.0);
-                    group_title(ui, "Akun Google");
-                    account::settings_card(ui, cx, content.account);
-
-                    ui.add_space(SHELF_GAP);
-                    group_title(ui, "Memutar video");
-                    quality_row(ui, cx, settings.quality);
-                    sound_row(ui, cx, settings.sound.as_deref());
-                    let about = "Setelah video selesai, video berikutnya di antrean atau video terkait diputar.";
-                    if widgets::switch_row(ui, "Lanjut ke video berikutnya", about, settings.autoplay).clicked() {
-                        cx.actions.push(Action::SetAutoplay(!settings.autoplay));
-                    }
-
-                    ui.add_space(SHELF_GAP);
-                    group_title(ui, "Subtitle");
-                    let about = "Dipakai kalau videonya punya subtitle. Bahasanya bisa dipilih saat menonton.";
-                    if widgets::switch_row(ui, "Tampilkan subtitle", about, settings.captions).clicked() {
-                        cx.actions.push(Action::ToggleCaptions);
-                    }
-                    look_card(ui, cx, settings.caption_look);
-
-                    ui.add_space(SHELF_GAP);
-                    group_title(ui, "Langganan");
-                    if widgets::switch_row(ui, "Beri tahu video baru", &notify_about(content), settings.notify).clicked() {
-                        cx.actions.push(Action::SetNotify(!settings.notify));
-                    }
-
-                    ui.add_space(SHELF_GAP);
-                    group_title(ui, "Riwayat");
-                    let about = "Dipakai untuk melanjutkan video yang belum selesai dan untuk saran di beranda. Hanya disimpan di komputer ini.";
-                    if widgets::switch_row(ui, "Catat video yang ditonton", about, settings.keep_history).clicked() {
-                        cx.actions.push(Action::SetKeepHistory(!settings.keep_history));
-                    }
-                    if !cx.library.history.is_empty() {
-                        ui.add_space(4.0);
-                        let label = format!("Hapus {} video dari riwayat", cx.library.history.len());
-                        if widgets::small_pill(ui, Some(Icon::Trash), &label, &label, PillLook::Quiet).clicked() {
-                            cx.actions.push(Action::ClearHistory);
-                        }
-                    }
-
-                    ui.add_space(SHELF_GAP);
-                    group_title(ui, "Aplikasi");
-                    version_row(ui, cx, content.update, settings.update_checked);
-                    let about = "Sekali sehari aplikasi melihat nomor versi terbaru di GitHub.";
-                    if widgets::switch_row(ui, "Beri tahu kalau ada versi baru", about, settings.check_updates).clicked() {
-                        cx.actions.push(Action::SetCheckUpdates(!settings.check_updates));
-                    }
-                    let about = "Pintasannya dibuat di menu Start dan mengikuti letak program ini.";
-                    if widgets::switch_row(ui, "Tampilkan di menu Start", about, content.start_menu).clicked() {
-                        cx.actions.push(Action::SetStartMenu(!content.start_menu));
-                    }
-                    folder_row(ui, cx, content);
-
-                    ui.add_space(SHELF_GAP);
-                    group_title(ui, "Pintasan papan ketik");
-                    keys_table(ui);
-
-                    ui.add_space(SHELF_GAP);
-                    group_title(ui, "Tentang");
-                    about_app(ui, cx);
-                });
-            });
-        });
-    });
-}
-
-/// Keterangan sakelar "Beri tahu video baru", dengan jumlah kanal yang diatur
-/// sendiri.
-fn notify_about(content: &Content<'_>) -> String {
-    let settings = content.settings;
-    let own = |channel: &&Channel| settings.rings(&channel.id) != settings.notify;
-    let own = content.lists.channels.iter().filter(own).count();
-    let mut about =
-        "Kanal langganan diperiksa setiap setengah jam selama aplikasi ini terbuka, juga saat jendelanya diperkecil. "
-            .to_owned();
-    about += &match (own, settings.notify) {
-        (0, _) => "Satu kanal bisa diatur sendiri dengan lonceng di halamannya.".to_owned(),
-        (own, true) => format!("{own} kanal dikecualikan dengan lonceng di halamannya."),
-        (own, false) => format!("Sekarang hanya {own} kanal yang loncengnya dinyalakan."),
-    };
-    if !content.start_menu {
-        about += " Tanpa pintasan di menu Start, Windows tidak menampilkan notifikasinya.";
-    }
-    about
-}
-
-/// Judul kelompok pengaturan, sejajar dengan tepi kotak-kotaknya.
-fn group_title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(theme::bold(20.0)).color(theme::TEXT));
-    ui.add_space(4.0);
-}
-
-/// Kotak tempat sebuah pengaturan yang isinya lebih dari satu baris.
-fn card() -> Frame {
-    Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(14).inner_margin(Margin::symmetric(20, 16))
-}
-
-/// Judul, keterangan, dan deretan pilihannya. Mengembalikan pilihan yang baru.
-fn chips_row<T: PartialEq + Clone>(
-    ui: &mut Ui,
-    title: &str,
-    about: &str,
-    options: &[(String, T)],
-    chosen: &T,
-) -> Option<T> {
-    let mut picked = None;
-    card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new(title).font(theme::semibold(15.0)).color(theme::WHITE));
-        ui.label(RichText::new(about).font(theme::regular(13.0)).color(theme::MUTED));
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for (label, value) in options {
-                if widgets::chip(ui, label, value == chosen).clicked() && value != chosen {
-                    picked = Some(value.clone());
-                }
-            }
-        });
-    });
-    picked
-}
-
-fn quality_row(ui: &mut Ui, cx: &mut Cx<'_>, chosen: Option<u32>) {
-    let about = "Otomatis menyesuaikan dengan kecepatan internet dan besar gambarnya di layar. Paling tinggi 1080p.";
-    let name = |quality: u32| format!("{quality}p");
-    let options = QUALITIES.map(|quality| (quality.map_or_else(|| "Otomatis".to_owned(), name), quality));
-    if let Some(quality) = chips_row(ui, "Kualitas video", about, &options, &chosen) {
-        cx.actions.push(Action::SetQuality(quality));
-    }
-}
-
-/// Bahasa suara. `chosen` seperti di [`Settings::sound`], jadi bisa juga
-/// bahasa lain yang pernah dipilih saat menonton.
-///
-/// [`Settings::sound`]: crate::store::Settings::sound
-fn sound_row(ui: &mut Ui, cx: &mut Cx<'_>, chosen: Option<&str>) {
-    let about = "Dub dalam bahasa ini diputar kalau videonya punya. Video lain tetap memakai suara asli.";
-    let chosen = chosen.map(|chosen| language::base(chosen.split('.').next().unwrap_or_default()));
-    let mut options = vec![("Asli".to_owned(), None)];
-    let own = chosen.as_deref().filter(|code| !SOUNDS.contains(code));
-    for code in SOUNDS.into_iter().chain(own) {
-        options.push((language::name(code).unwrap_or(code).to_owned(), Some(code.to_owned())));
-    }
-    if let Some(sound) = chips_row(ui, "Bahasa audio", about, &options, &chosen) {
-        cx.actions.push(Action::SetSound(sound));
-    }
-}
-
-/// Contoh subtitle dan pilihan tampilannya.
-fn look_card(ui: &mut Ui, cx: &mut Cx<'_>, look: CaptionLook) {
-    card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 12.0;
-        ui.label(RichText::new("Tampilan subtitle").font(theme::semibold(15.0)).color(theme::WHITE));
-        captions::preview(ui, look);
-        ui.add_space(2.0);
-        if let Some(look) = captions::options(ui, look, 40.0, true) {
-            cx.actions.push(Action::SetCaptionLook(look));
-        }
-        if look != CaptionLook::default() {
-            let label = "Kembalikan seperti semula";
-            if widgets::small_pill(ui, Some(Icon::Replay), label, label, PillLook::Quiet).clicked() {
-                cx.actions.push(Action::SetCaptionLook(CaptionLook::default()));
-            }
-        }
-    });
-}
-
-/// Kotak dengan judul dan satu baris keterangan di kiri, dan sebuah tombol di
-/// kanan. Benar kalau tombolnya diklik.
-fn button_row(ui: &mut Ui, title: &str, about: &str, button: &str, look: PillLook) -> bool {
-    let mut clicked = false;
-    card().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let room = (ui.available_width() - widgets::small_pill_width(ui, false, button) - 20.0).max(120.0);
-            ui.allocate_ui_with_layout(vec2(room, 42.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_min_width(room);
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(RichText::new(title).font(theme::semibold(15.0)).color(theme::WHITE));
-                ui.add(parts::plain_label(RichText::new(about).font(theme::regular(13.0)).color(theme::MUTED)))
-                    .on_hover_text(about);
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                clicked = widgets::small_pill(ui, None, button, button, look).clicked();
-            });
-        });
-    });
-    clicked
-}
-
-fn folder_row(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
-    let Some(folder) = content.data_folder else { return };
-    if button_row(ui, "Folder data", &folder.display().to_string(), "Buka folder", PillLook::Quiet) {
-        cx.actions.push(Action::OpenDataFolder);
-    }
-}
-
-/// Versi yang sedang berjalan, dan apakah ada yang lebih baru. `checked`
-/// seperti di [`Settings::update_checked`].
-///
-/// [`Settings::update_checked`]: crate::store::Settings::update_checked
-fn version_row(ui: &mut Ui, cx: &mut Cx<'_>, state: &UpdateState, checked: u64) {
-    let title = format!("Versi {}", update::RUNNING);
-    let (about, button) = match state {
-        UpdateState::Unknown if checked == 0 => ("Versi baru belum pernah dicek.".to_owned(), "Cek versi baru"),
-        UpdateState::Unknown => {
-            let when = time::relative(checked, time::now()).to_lowercase();
-            (format!("Versi baru terakhir dicek {when}."), "Cek versi baru")
-        }
-        UpdateState::Checking => ("Mencari versi baru di GitHub.".to_owned(), "Cek versi baru"),
-        UpdateState::Latest => ("Ini versi terbaru.".to_owned(), "Cek lagi"),
-        UpdateState::Failed => ("Versi baru tidak bisa dicek. Periksa sambungan internet.".to_owned(), "Cek lagi"),
-        UpdateState::Newer(version) => {
-            let about = format!("Versi {version} sudah bisa diunduh.");
-            if button_row(ui, &title, &about, "Buka halaman unduhan", PillLook::Primary) {
-                cx.actions.push(Action::OpenOutside(update::WEBSITE.to_owned()));
-            }
-            return;
-        }
-    };
-    if button_row(ui, &title, &about, button, PillLook::Quiet) && *state != UpdateState::Checking {
-        cx.actions.push(Action::CheckUpdate);
-    }
-}
-
-fn keys_table(ui: &mut Ui) {
-    let columns = if ui.available_width() > 560.0 { 2 } else { 1 };
-    let width = (ui.available_width() - 20.0 * (columns as f32 - 1.0)) / columns as f32;
-    let rows = KEYS.len().div_ceil(columns);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for column in KEYS.chunks(rows) {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (key, what) in column {
-                    let (rect, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
-                    let half = rect.left() + width * 0.44;
-                    let left = Rect::from_min_max(rect.min, pos2(half - 6.0, rect.bottom()));
-                    let right = Rect::from_min_max(pos2(half, rect.top()), rect.max);
-                    parts::text_in(
-                        ui,
-                        left,
-                        Align::Min,
-                        RichText::new(*key).font(theme::semibold(13.0)).color(theme::TEXT),
-                    );
-                    parts::text_in(
-                        ui,
-                        right,
-                        Align::Min,
-                        RichText::new(*what).font(theme::regular(13.0)).color(theme::MUTED),
-                    );
-                }
-            });
-            ui.add_space(20.0);
-        }
-    });
-}
-
-const HOME_PAGE: &str = "https://bftx.site";
-
-fn about_app(ui: &mut Ui, cx: &mut Cx<'_>) {
-    ui.horizontal_top(|ui| {
-        let (logo, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
-        paint::logo(ui.painter(), logo);
-        ui.add_space(6.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
-            let version = format!("BFTX Video {}", env!("CARGO_PKG_VERSION"));
-            ui.label(RichText::new(version).font(theme::semibold(16.0)).color(theme::TEXT));
-            let texts = [
-                "Program ini membaca YouTube seperti peramban, dengan atau tanpa akun. Program ini bukan buatan YouTube atau Google, dan tidak didukung oleh keduanya.",
-                "Riwayat, koleksi, dan sesi akunnya hanya disimpan di folder data di atas. Sesinya terenkripsi untuk pengguna Windows ini. Tidak ada yang dikirim ke BFTX.",
-                "Kode programnya berlisensi GPL-3.0-or-later.",
-            ];
-            for text in texts {
-                ui.label(RichText::new(text).font(theme::regular(13.5)).color(theme::MUTED));
-            }
-            if parts::text_button(ui, "bftx.site", theme::ACCENT).clicked() {
-                cx.actions.push(Action::OpenOutside(HOME_PAGE.to_owned()));
-            }
-        });
-    });
 }
 
 #[cfg(test)]

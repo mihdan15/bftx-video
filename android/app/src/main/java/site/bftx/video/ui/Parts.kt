@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -63,6 +64,9 @@ val TEPI = 16.dp
 
 /** Ruang di ujung bawah halaman. Lebih tinggi selama ada video kecil, supaya tidak ada isi yang tertutup terus. */
 val LocalUjung = compositionLocalOf { PaddingValues(bottom = 24.dp) }
+
+/** Latar tombol dan pilihan yang tidak menyala. Lebih terang di atas kartu, supaya tetap terlihat. */
+val LocalAlas = compositionLocalOf { Warna.Permukaan }
 
 /** Waktu seperti 3:07 atau 1:02:03. */
 fun clock(seconds: Long): String {
@@ -239,7 +243,7 @@ fun Pill(
     val back by animateColorAsState(
         when (look) {
             PillLook.FULL -> Warna.Aksen
-            PillLook.QUIET -> Warna.Permukaan
+            PillLook.QUIET -> LocalAlas.current
             PillLook.ON -> Warna.Aksen.copy(alpha = 0.18f)
         },
         tween(Gerak.WARNA),
@@ -272,7 +276,7 @@ fun Pill(
 /** Salah satu dari beberapa pilihan, berbentuk lonjong. */
 @Composable
 fun Chip(label: String, on: Boolean, modifier: Modifier = Modifier, icon: ImageVector? = null, onClick: () -> Unit) {
-    val back by animateColorAsState(if (on) Warna.Aksen else Warna.Permukaan, tween(Gerak.WARNA), label = "latar pilihan")
+    val back by animateColorAsState(if (on) Warna.Aksen else LocalAlas.current, tween(Gerak.WARNA), label = "latar pilihan")
     val ink = if (on) Color.White else Warna.Teks
     Row(
         modifier
@@ -337,7 +341,7 @@ fun RootBar(vm: AppVm, title: String, modifier: Modifier = Modifier, logo: Boole
 @Composable
 private fun AccountButton(vm: AppVm) {
     val personal = vm.akun.personal
-    IconButton(onClick = { vm.go(Screen.Settings) }) {
+    IconButton(onClick = { vm.openSettings() }) {
         when {
             vm.akun.state == AccountState.Checking -> Spinner(22.dp)
             personal != null -> Avatar(
@@ -394,6 +398,20 @@ fun MenuItem(text: String, icon: ImageVector? = null, on: Boolean = false, onCli
         leadingIcon = icon?.let { { Icon(it, contentDescription = null, tint = if (on) Warna.AksenTeks else Warna.Redup, modifier = Modifier.size(20.dp)) } },
         trailingIcon = if (on && icon == null) ({ Icon(Ikon.Centang, contentDescription = "Dipilih", tint = Warna.AksenTeks, modifier = Modifier.size(18.dp)) }) else null,
         onClick = onClick,
+    )
+}
+
+/** Pertanyaan sebelum sesuatu yang tidak bisa dibatalkan. */
+@Composable
+fun Confirm(title: String, text: String, yes: String, onNo: () -> Unit, onYes: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onNo,
+        confirmButton = { TextButton(yes, color = Warna.Peringatan, onClick = onYes) },
+        dismissButton = { TextButton("Batal", color = Warna.Teks, onClick = onNo) },
+        title = { Text(title, style = Gaya.JudulBagian) },
+        text = { Text(text, style = Gaya.Biasa) },
+        containerColor = Warna.Permukaan,
+        shape = RoundedCornerShape(20.dp),
     )
 }
 

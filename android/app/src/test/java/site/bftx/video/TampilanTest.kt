@@ -21,6 +21,7 @@ import site.bftx.video.data.Video
 import site.bftx.video.play.PlayState
 import site.bftx.video.play.Queued
 import site.bftx.video.ui.Arah
+import site.bftx.video.ui.Bagian
 import site.bftx.video.ui.Bentuk
 import site.bftx.video.ui.Cubit
 import site.bftx.video.ui.HomeParts
@@ -32,6 +33,7 @@ import site.bftx.video.ui.Stream
 import site.bftx.video.ui.Stretch
 import site.bftx.video.ui.Tulisan
 import site.bftx.video.ui.chapterAt
+import site.bftx.video.ui.findSettings
 import site.bftx.video.ui.miniSize
 import site.bftx.video.ui.rateLabel
 import site.bftx.video.ui.repliesLabel
@@ -314,6 +316,24 @@ class TampilanTest {
         assertEquals("HP-nya belum ikut dimiringkan", listOf(false, false), turns(side, up, up))
         assertEquals("sudah dimiringkan, lalu ditegakkan", listOf(false, false, false, true), turns(side, up, side, null, up))
         assertEquals("sensor yang ikut arah layar tidak melepas kuncinya", listOf(false, false, false), turns(up, side, up, up))
+    }
+
+    @Test
+    fun `pengaturan urut dari akun sampai tentang`() {
+        val listed = Bagian.GROUPS.flatMap { it.second }
+        assertEquals(Bagian.ACCOUNT to Bagian.ABOUT, listed.first() to listed.last())
+        assertEquals("tiap bagian tampil sekali", Bagian.entries.toList(), listed)
+        for (section in Bagian.entries) assertTrue("${section.title} bisa dicari", findSettings(section.title).any { it.section == section })
+    }
+
+    @Test
+    fun `pengaturan dicari lewat judul atau kata lain`() {
+        fun found(query: String) = findSettings(query).map { "${it.section.title}: ${it.title}" }
+        assertEquals(listOf("Pemutaran: Bahasa audio"), found("dub"))
+        assertEquals(listOf("Subtitle: Tampilan subtitle"), found("  Font  SUBTITLE "))
+        assertEquals(listOf("Tentang: Versi", "Tentang: Beri tahu kalau ada versi baru"), found("versi"))
+        assertEquals(listOf("Data: Riwayat tontonan", "Data: Riwayat pencarian"), found("riwayat hapus"))
+        assertTrue(found("kulkas").isEmpty() && found("   ").isEmpty())
     }
 
     @Test

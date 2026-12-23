@@ -26,6 +26,7 @@ mod parts;
 pub mod player;
 pub mod queue;
 pub mod reel;
+pub mod settings;
 mod shorts;
 pub mod sleep;
 pub mod store;
@@ -1039,6 +1040,11 @@ impl App {
     /// Yang diketahui tentang unggahan kanal langganan.
     pub fn news(&self) -> &News {
         &self.news
+    }
+
+    /// Bagian Pengaturan yang sedang terbuka.
+    pub fn settings_section(&self) -> Option<settings::Section> {
+        self.view.settings_section()
     }
 
     /// Notifikasi yang belum diteruskan ke Windows. Untuk pengujian.
@@ -2171,6 +2177,7 @@ impl App {
                 self.settings.keep_history = on;
                 self.save_settings();
             }
+            Action::OpenSettings(section) => self.view.open_settings(&self.ctx, section),
             Action::SetStartMenu(on) => self.set_start_menu(on),
             Action::OpenDataFolder => {
                 if let Some(folder) = self.store.folder() {
@@ -2235,12 +2242,9 @@ impl App {
             Route::Search => {
                 self.view.query = self.search.as_ref().map(|search| search.query.clone()).unwrap_or_default();
             }
-            Route::Home
-            | Route::Topic(_)
-            | Route::Shorts(_)
-            | Route::Subscriptions
-            | Route::Library
-            | Route::Settings => self.view.query.clear(),
+            Route::Home | Route::Topic(_) | Route::Shorts(_) | Route::Subscriptions | Route::Library => {
+                self.view.query.clear()
+            }
             Route::Channel(_) | Route::Playlist(_) | Route::Watch(_) => {}
         }
         if self.route == Route::Home {
@@ -2294,7 +2298,7 @@ impl App {
                 }
             }
             Route::Shorts(number) => self.enter_reel(number),
-            Route::Search | Route::Library | Route::Settings => {}
+            Route::Search | Route::Library => {}
         }
     }
 
@@ -2454,7 +2458,12 @@ impl App {
     fn sign_in_failed(&mut self, detail: String) {
         self.engine.youtube.set_session(None);
         self.account = AccountState::Failed(detail);
-        self.view.show_account(&self.ctx);
+        // Pengaturan yang sedang terbuka menampilkan sebabnya sendiri.
+        if self.view.settings_section().is_some() {
+            self.view.open_settings(&self.ctx, Some(settings::Section::Account));
+        } else {
+            self.view.show_account(&self.ctx);
+        }
     }
 
     /// Mencoba sesi yang baru ke YouTube.
@@ -2750,7 +2759,7 @@ impl App {
                 stream.loading_more = true;
                 (List::Account { turn: self.turn, section }, token)
             }
-            Route::Topic(_) | Route::Settings | Route::Watch(_) | Route::Shorts(_) => return,
+            Route::Topic(_) | Route::Watch(_) | Route::Shorts(_) => return,
         };
         self.send(Request::More { list, token });
     }
@@ -2778,7 +2787,7 @@ impl App {
                 }
                 self.extend_reel(number);
             }
-            Route::Watch(_) | Route::Settings => {}
+            Route::Watch(_) => {}
         }
     }
 
@@ -2944,11 +2953,13 @@ impl App {
     }
 
     /// Membuka video yang notifikasinya diklik, di jendela yang dibawa ke
-    /// depan. Notifikasi tentang beberapa video membuka halaman Langganan.
+    /// depan, dan menutup Pengaturan yang menghalanginya. Notifikasi tentang
+    /// beberapa video membuka halaman Langganan.
     #[doc(hidden)]
     pub fn open_notice(&mut self, notice: Notice) {
         self.window(egui::ViewportCommand::Minimized(false));
         self.window(egui::ViewportCommand::Focus);
+        self.view.close_settings();
         self.apply(match notice {
             Notice::Video(video) => Action::Watch { video, from: None },
             Notice::Several(_) => Action::Go(Route::Subscriptions),
