@@ -9,7 +9,7 @@
 //!
 //! Dengan nama berkas PNG dan sisinya, yang dibuat satu gambar, misalnya untuk
 //! situs di `web/`. Angka ketiga adalah jarak ikonnya dari tepi gambar, dipakai
-//! di sudut penginstal:
+//! di sudut installer:
 //!
 //! ```text
 //! cargo run -p bftx-video-app --example ikon -- web/ikon-32.png 32
@@ -17,7 +17,7 @@
 //! ```
 //!
 //! Kalau ukurannya ditulis lebar kali tinggi, ikonnya mengisi lebar bidang
-//! dengan warna yang sama, untuk halaman terakhir penginstal di `windows/`:
+//! dengan warna yang sama, untuk halaman terakhir installer di `windows/`:
 //!
 //! ```text
 //! cargo run -p bftx-video-app --example ikon -- windows/samping.png 403x772

@@ -1,4 +1,4 @@
-; Teks penginstal BFTX Video dalam bahasa Indonesia. Dibaca setelah Default.isl
+; Teks installer BFTX Video dalam bahasa Indonesia. Dibaca setelah Default.isl
 ; bawaan Inno Setup, jadi yang tidak ada di sini tetap berbahasa Inggris: kata
 ; sandi, lisensi, komponen, unduhan, dan halaman lain yang tidak dipakai.
 
@@ -22,11 +22,11 @@ LdrCannotCreateTemp=Berkas sementara tidak bisa dibuat. Pemasangan dihentikan
 LdrCannotExecTemp=Berkas di folder sementara tidak bisa dijalankan. Pemasangan dihentikan
 
 LastErrorMessage=%1.%n%nKesalahan %2: %3
-SetupFileMissing=Berkas %1 tidak ada di folder penginstal. Unduh penginstalnya sekali lagi.
-SetupFileCorrupt=Berkas penginstalnya rusak. Unduh sekali lagi.
-SetupFileCorruptOrWrongVer=Berkas penginstalnya rusak atau berasal dari versi lain. Unduh sekali lagi.
+SetupFileMissing=Berkas %1 tidak ada di folder installer. Unduh installer ini sekali lagi.
+SetupFileCorrupt=Berkas installer ini rusak. Unduh sekali lagi.
+SetupFileCorruptOrWrongVer=Berkas installer ini rusak atau berasal dari versi lain. Unduh sekali lagi.
 InvalidParameter=Parameter di baris perintah tidak dikenal:%n%n%1
-SetupAlreadyRunning=Penginstal BFTX Video sudah terbuka.
+SetupAlreadyRunning=Installer BFTX Video sudah terbuka.
 WindowsVersionNotSupported=Versi Windows di komputer ini tidak didukung.
 WindowsServicePackRequired=Program ini butuh %1 Service Pack %2 atau yang lebih baru.
 NotOnThisPlatform=Program ini tidak bisa dijalankan di %1.
@@ -42,8 +42,8 @@ ErrorTooManyFilesInDir=Berkas baru tidak bisa dibuat di folder "%1" karena isiny
 
 ExitSetupTitle=Keluar
 ExitSetupMessage=Pemasangannya belum selesai. Kalau keluar sekarang, programnya tidak terpasang.%n%nKeluar?
-AboutSetupMenuItem=Tentang &penginstal ini...
-AboutSetupTitle=Tentang penginstal ini
+AboutSetupMenuItem=Tentang &installer ini...
+AboutSetupTitle=Tentang installer ini
 AboutSetupMessage=%1 %2%n%3%n%nHalaman %1:%n%4
 
 ButtonBack=< &Kembali
@@ -66,14 +66,14 @@ NewFolderName=Folder baru
 
 WizardPreparing=Bersiap memasang
 PreparingDesc=[name] akan dipasang di komputer ini.
-PreviousInstallNotCompleted=Pemasangan atau penghapusan program sebelumnya belum selesai, jadi komputernya perlu dimulai ulang.%n%nSetelah itu, buka lagi penginstal ini untuk memasang [name].
+PreviousInstallNotCompleted=Pemasangan atau penghapusan program sebelumnya belum selesai, jadi komputernya perlu dimulai ulang.%n%nSetelah itu, buka lagi installer ini untuk memasang [name].
 CannotContinue=Pemasangannya tidak bisa dilanjutkan. Pilih Batal untuk keluar.
 ApplicationsFound=Aplikasi ini memakai berkas yang akan diganti, jadi perlu ditutup dulu.
 ApplicationsFound2=Aplikasi ini memakai berkas yang akan diganti, jadi perlu ditutup dulu. Setelah pemasangannya selesai, aplikasinya dibuka lagi.
 CloseApplications=&Tutup aplikasinya sekarang
 DontCloseApplications=&Jangan ditutup
 ErrorCloseApplications=Aplikasinya tidak bisa ditutup dari sini. Tutup dulu sebelum melanjutkan.
-PrepareToInstallNeedsRestart=Komputernya perlu dimulai ulang. Setelah itu, buka lagi penginstal ini untuk memasang [name].%n%nMulai ulang sekarang?
+PrepareToInstallNeedsRestart=Komputernya perlu dimulai ulang. Setelah itu, buka lagi installer ini untuk memasang [name].%n%nMulai ulang sekarang?
 
 WizardInstalling=Memasang
 InstallingLabel=[name] sedang dipasang di komputer ini.
@@ -88,7 +88,7 @@ NoRadio=&Tidak, nanti saja
 RunEntryExec=Buka %1
 RunEntryShellExec=Lihat %1
 
-SetupAborted=Pemasangannya tidak selesai.%n%nPerbaiki dulu masalahnya, lalu buka lagi penginstal ini.
+SetupAborted=Pemasangannya tidak selesai.%n%nPerbaiki dulu masalahnya, lalu buka lagi installer ini.
 AbortRetryIgnoreSelectAction=Pilih tindakan
 AbortRetryIgnoreRetry=&Coba lagi
 AbortRetryIgnoreIgnore=&Abaikan dan lanjutkan
@@ -120,15 +120,15 @@ ErrorRegWriteKey=Kunci registri ini tidak bisa ditulis:%n%1\%2
 
 FileAbortRetryIgnoreSkipNotRecommended=&Lewati berkas ini (tidak disarankan)
 FileAbortRetryIgnoreIgnoreNotRecommended=&Abaikan dan lanjutkan (tidak disarankan)
-SourceIsCorrupted=Berkas di dalam penginstalnya rusak
-SourceDoesntExist=Berkas "%1" tidak ada di dalam penginstal
+SourceIsCorrupted=Berkas di dalam installer rusak
+SourceDoesntExist=Berkas "%1" tidak ada di dalam installer
 ExistingFileReadOnly2=Berkas yang lama tidak bisa diganti karena hanya bisa dibaca.
 ExistingFileReadOnlyRetry=&Hapus tanda hanya baca, lalu coba lagi
 ExistingFileReadOnlyKeepExisting=&Biarkan berkas yang lama
 ErrorReadingExistingDest=Berkas yang lama tidak bisa dibaca:
 ErrorChangingAttr=Atribut berkas yang lama tidak bisa diubah:
 ErrorCreatingTemp=Berkas baru tidak bisa dibuat di folder tujuan:
-ErrorReadingSource=Berkas di dalam penginstal tidak bisa dibaca:
+ErrorReadingSource=Berkas di dalam installer tidak bisa dibaca:
 ErrorCopying=Berkas ini tidak bisa disalin:
 ErrorReplacingExistingFile=Berkas yang lama tidak bisa diganti:
 ErrorRestartReplace=RestartReplace gagal:

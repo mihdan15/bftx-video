@@ -10,8 +10,8 @@ Unduh di [video.bftx.site](https://video.bftx.site) atau di halaman [Releases](h
 
 Untuk Windows 10 dan 11:
 
-- `bftx-video-0.5.1-windows-x64-setup.exe`: penginstal. Aplikasinya dipasang untuk akun Windows yang sedang dipakai, tanpa izin administrator. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
-- `bftx-video-0.5.1-windows-x64-portabel.zip`: tidak perlu dipasang. Ekstrak lalu jalankan `bftx-video.exe`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-video-0.5.1-windows-x64-setup.exe`: installer. Aplikasinya dipasang untuk akun Windows yang sedang dipakai, tanpa izin administrator. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
+- `bftx-video-0.5.1-windows-x64-portabel.zip`: versi portabel, tidak perlu dipasang. Ekstrak lalu jalankan `bftx-video.exe`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Untuk Android 8.0 ke atas:
 
@@ -19,7 +19,7 @@ Untuk Android 8.0 ke atas:
 - `bftx-video-0.5.1-android-armv7.apk`: untuk HP lama atau HP 32 bit.
 - `bftx-video-0.5.1-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
 
-Exe dan penginstalnya belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya dan notifikasinya bisa tampil. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
+Installer dan exe-nya belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya dan notifikasinya bisa tampil. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
 
 ## Fitur
 
@@ -47,7 +47,7 @@ Versi Windows butuh Rust stable untuk `x86_64-pc-windows-msvc` dan Microsoft C++
 cargo build --release -p bftx-video-app
 ```
 
-Penginstalnya dibuat dari exe itu dengan [Inno Setup](https://jrsoftware.org/isinfo.php) 7, juga ke `target\release`:
+Installer dibuat dari exe itu dengan [Inno Setup](https://jrsoftware.org/isinfo.php) 7, juga ke `target\release`:
 
 ```powershell
 ISCC.exe windows\pasang.iss
@@ -81,7 +81,7 @@ cargo run -p bftx-video-core --example intip -- topik
 - `crates/app` adalah jendela Windows, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
 - `android/` adalah aplikasi Android dengan Jetpack Compose dan Media3. Ia memakai mesin yang sama lewat `crates/android`.
 - Masuknya di halaman Google sendiri, lewat WebView2 di Windows dan WebView di Android. Yang disimpan hanya kuki sesi YouTube, dan dihapus saat keluar. Di Windows kukinya dienkripsi untuk akun yang sedang dipakai, di Android dengan kunci dari Android Keystore. Pencarian dan pemutaran video selalu tanpa akun.
-- `windows` berisi skrip penginstal dan gambarnya.
+- `windows` berisi skrip installer dan gambarnya.
 - `web` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret_situs`, dan yang di HP oleh adegan `situs` di `PotretTest`.
 
 ## Lisensi

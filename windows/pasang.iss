@@ -1,4 +1,4 @@
-; Penginstal BFTX Video untuk Windows, dibuat dengan Inno Setup 7:
+; Installer BFTX Video untuk Windows, dibuat dengan Inno Setup 7:
 ;
 ;   ISCC.exe /DExe=..\target\release\bftx-video.exe windows\pasang.iss
 ;
@@ -10,7 +10,7 @@
 #ifndef Exe
   #define Exe "..\target\release\bftx-video.exe"
 #endif
-; Nama dan Id lain dipakai untuk mencoba penginstalnya tanpa menyentuh yang asli.
+; Nama dan Id lain dipakai untuk mencoba installer ini tanpa menyentuh yang asli.
 #ifndef Nama
   #define Nama "BFTX Video"
 #endif
@@ -32,7 +32,7 @@ AppPublisherURL=https://video.bftx.site
 AppSupportURL=https://github.com/mihdan15/bftx-video
 AppUpdatesURL=https://video.bftx.site
 VersionInfoVersion={#Versi}
-VersionInfoDescription=Penginstal BFTX Video
+VersionInfoDescription=Installer BFTX Video
 PrivilegesRequired=lowest
 MinVersion=10.0
 ArchitecturesAllowed=x64compatible

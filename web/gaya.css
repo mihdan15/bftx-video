@@ -433,7 +433,7 @@ h2 + .baris {
     width: 100%;
   }
 
-  /* "Penginstal" tidak muat di samping tulisan tombolnya. */
+  /* "Installer" tidak muat di samping tulisan tombolnya. */
   .tombol .jenis {
     display: none;
   }
