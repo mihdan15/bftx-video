@@ -65,6 +65,8 @@ pub enum Icon {
     Clock,
     /// Jam dengan panah mundur, untuk riwayat tontonan.
     History,
+    /// Bulan sabit, untuk timer tidur.
+    Moon,
     Captions,
     /// Balon percakapan, untuk komentar.
     Comments,
@@ -341,6 +343,17 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
         Icon::Clock => {
             painter.circle_stroke(at(0.5, 0.5), 0.37 * area.width(), stroke);
             painter.add(Shape::line(vec![at(0.5, 0.27), at(0.5, 0.52), at(0.67, 0.60)], stroke));
+        }
+        Icon::Moon => {
+            // Lingkaran besar tanpa pojok kanan atasnya, lalu lengkung yang
+            // lebih kecil kembali ke ujungnya.
+            let on = |center: Pos2, radius: f32, degrees: f32| {
+                let angle = degrees.to_radians();
+                at(center.x + radius * angle.cos(), center.y + radius * angle.sin())
+            };
+            let outer = (0..=20).map(|step| on(pos2(0.5, 0.5), 0.375, 5.0 + 13.0 * step as f32));
+            let inner = (1..16).map(|step| on(pos2(0.702, 0.298), 0.292, 216.5 - 163.0 * step as f32 / 16.0));
+            painter.add(Shape::closed_line(outer.chain(inner).collect(), stroke));
         }
         Icon::Sound => {
             for (x, half) in [(0.12, 0.10), (0.31, 0.27), (0.50, 0.38), (0.69, 0.20), (0.88, 0.08)] {

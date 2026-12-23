@@ -29,11 +29,13 @@ import site.bftx.video.play.PlaybackService
 import site.bftx.video.play.Quality
 import site.bftx.video.play.ShortsApi
 import site.bftx.video.play.Simpanan
+import site.bftx.video.play.Sleep
 import site.bftx.video.play.Suara
 import site.bftx.video.play.UnreadyException
 import site.bftx.video.play.failure
 import site.bftx.video.play.refusal
 import site.bftx.video.ui.Subtitel
+import site.bftx.video.ui.minutesName
 
 /** Aturan antrean, kualitas, subtitle, dan keterangan video yang gagal. */
 class PutarTest {
@@ -215,6 +217,17 @@ class PutarTest {
     }
 
     private fun error(kind: String, message: String = "", status: String? = null) = EngineError(kind, message, status)
+
+    @Test
+    fun `sisa timer tidur dibulatkan ke atas dan suaranya memelan di akhir`() {
+        val timer = Sleep.After(30, 1_800_000)
+        assertEquals(listOf(1800L, 1800L, 1799L, 1L, 0L, 0L), listOf(0L, 500L, 1_000L, 1_799_200L, 1_800_000L, 9_000_000L).map(timer::seconds))
+        assertEquals(1f, Sleep.loudness(3_600_000), 0f)
+        assertEquals(1f, Sleep.loudness(Sleep.FADE_MS), 0f)
+        assertEquals(0.25f, Sleep.loudness(Sleep.FADE_MS / 2), 0.0001f)
+        assertEquals(0f, Sleep.loudness(-5), 0f)
+        assertEquals(listOf("15 menit", "30 menit", "45 menit", "1 jam", "2 jam"), Sleep.MINUTES.map(::minutesName))
+    }
 
     @Test
     fun `alasan video yang gagal ditulis untuk pengguna`() {

@@ -246,13 +246,16 @@ fun ShortsWaiting(vm: AppVm, shape: Bentuk) {
     }
 }
 
-/** Tombol tutup dan setelan di atas halaman Shorts. */
+/** Tombol tutup, setelan, dan timer tidur di atas halaman Shorts. */
 @Composable
 private fun TopTaps(vm: AppVm, ready: Boolean, modifier: Modifier) {
     val round = Modifier.size(42.dp).clip(CircleShape).background(Gelap)
-    Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         IconTap(Ikon.Kembali, "Tutup Shorts", round, Color.White, 23.dp) { vm.watch.close() }
-        if (ready) IconTap(Ikon.Pengaturan, "Setelan video", round, Color.White, 23.dp) { vm.watch.panel = Panel.MAIN }
+        Spacer(Modifier.weight(1f))
+        if (!ready) return@Row
+        SleepTap(vm, Modifier.height(42.dp).clip(CircleShape).background(Gelap))
+        IconTap(Ikon.Pengaturan, "Setelan video", round, Color.White, 23.dp) { vm.watch.panel = Panel.MAIN }
     }
 }
 

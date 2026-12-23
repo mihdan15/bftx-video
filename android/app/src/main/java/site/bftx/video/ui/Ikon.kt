@@ -202,6 +202,13 @@ object Ikon {
     val Daftar by lazy { ikon("daftar", "M4,10h12v2H4zM4,6h12v2H4zM4,14h8v2H4zM14,14v6l5,-3z") }
     val Bab by lazy { ikon("bab", "M4,6h2v2H4zM4,11h2v2H4zM4,16h2v2H4zM8,6h12v2H8zM8,11h12v2H8zM8,16h12v2H8z") }
 
+    val Tidur by lazy {
+        ikon(
+            "tidur",
+            "M12.34,2.02C6.59,1.82 2,6.42 2,12c0,5.52 4.48,10 10,10c3.71,0 6.93,-2.02 8.66,-5.02C13.15,16.73 8.57,8.55 12.34,2.02z",
+        )
+    }
+
     /** Semua ikon, untuk memeriksa jalurnya terbaca. */
     val all: List<ImageVector>
         get() = listOf(
@@ -209,6 +216,6 @@ object Ikon {
             Pengaturan, Kembali, Turun, Naik, Kanan, Tutup, Suka, SukaKosong, Nanti, Bagikan, Komentar, Simpan,
             Tersimpan, Antrean, TambahAntrean, Tambah, Lainnya, Orang, Salin, Buka, Riwayat, Hapus, Segarkan,
             LayarPenuh, LayarBiasa, Subtitel, SubtitelMati, Kecepatan, Suara, Kualitas, Sematan, Isikan, Akun, Centang,
-            Info, Daftar, Bab,
+            Info, Daftar, Bab, Tidur,
         )
 }

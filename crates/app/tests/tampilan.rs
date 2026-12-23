@@ -23,6 +23,7 @@ use bftx_video_app::images::{Fetcher, Images};
 use bftx_video_app::player::{Picture, Snapshot, State};
 use bftx_video_app::queue::Queue;
 use bftx_video_app::reel::Reel;
+use bftx_video_app::sleep::{self, Choice};
 use bftx_video_app::store::{Library, Settings};
 use bftx_video_app::theme;
 use bftx_video_app::view::{
@@ -37,7 +38,7 @@ use bftx_video_core::model::{
 use bftx_video_core::youtube::Cue;
 use eframe::egui::{
     self, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, TextureHandle,
-    TextureOptions, Vec2, pos2, vec2,
+    TextureOptions, Vec2, accesskit::Toggled, pos2, vec2,
 };
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, HarnessBuilder};
@@ -73,6 +74,7 @@ struct Setup {
     queue: Queue,
     reel: Option<Reel>,
     countdown: Option<(Video, f64)>,
+    sleep: Option<sleep::Shown>,
     player: Snapshot,
     /// Gambar videonya. Kosong selama belum ada gambar yang datang.
     picture: Option<ColorImage>,
@@ -105,6 +107,7 @@ impl Default for Setup {
             queue: Queue::default(),
             reel: None,
             countdown: None,
+            sleep: None,
             player: Snapshot { rate: 1.0, ..Snapshot::default() },
             picture: None,
             left: None,
@@ -153,6 +156,7 @@ impl eframe::App for Scene {
             queue: &setup.queue,
             reel: setup.reel.as_ref(),
             countdown: setup.countdown.as_ref().map(|(video, left)| (video, *left)),
+            sleep: setup.sleep,
             player: &setup.player,
             picture: self.texture.as_ref().map(picture),
             left: setup.left.as_ref().zip(self.left.as_ref()).map(|((id, _), left)| (id.as_str(), picture(left))),
@@ -1391,6 +1395,83 @@ fn gear_menu_switches_between_the_original_and_its_dubs() {
     assert!(has_button(&harness, "Kualitas") && !has_button(&harness, "Audio"));
 }
 
+/// Nama satu-satunya pilihan yang bertanda centang di menu yang terbuka.
+fn chosen_option(harness: &Harness<'_, Scene>) -> String {
+    let options = harness.get_all_by_role(Role::RadioButton).map(|option| option.accesskit_node());
+    let chosen: Vec<String> =
+        options.filter(|node| node.toggled() == Some(Toggled::True)).filter_map(|node| node.label()).collect();
+    let [chosen] = chosen.as_slice() else { panic!("{chosen:?}") };
+    chosen.clone()
+}
+
+/// Timer setengah jam yang sudah berjalan sebentar.
+const RUNNING: sleep::Shown = sleep::Shown { choice: Choice::After(30), left: Some(1772) };
+
+#[test]
+fn gear_menu_sets_the_sleep_timer() {
+    let mut harness = harness(on_watch_page());
+    wake_controls(&mut harness);
+    assert!(!has_button(&harness, "Timer tidur"), "tanpa timer tidak ada tandanya di kendali");
+    press(&mut harness, "Setelan video");
+    press(&mut harness, "Timer tidur");
+    assert_eq!(chosen_option(&harness), "Mati");
+    press_role(&mut harness, Role::RadioButton, "30 menit");
+    // Menunya kembali ke daftar utama.
+    press(&mut harness, "Timer tidur");
+    press_role(&mut harness, Role::RadioButton, "2 jam");
+    press(&mut harness, "Timer tidur");
+    press_role(&mut harness, Role::RadioButton, "Akhir video ini");
+    press(&mut harness, "Timer tidur");
+    press_role(&mut harness, Role::RadioButton, "Mati");
+    let chosen = [Some(Choice::After(30)), Some(Choice::After(120)), Some(Choice::EndOfVideo), None];
+    assert_eq!(taken(&mut harness), chosen.map(Action::SetSleep));
+}
+
+#[test]
+fn the_moon_shows_the_time_left_and_opens_the_choices() {
+    let mut harness = harness(Setup { sleep: Some(RUNNING), ..on_watch_page() });
+    wake_controls(&mut harness);
+    let moon = "Timer tidur: video berhenti dalam 29:32";
+    press(&mut harness, moon);
+    assert_eq!(chosen_option(&harness), "30 menit");
+    // Mengekliknya sekali lagi menutup menunya.
+    press(&mut harness, moon);
+    assert!(harness.query_by_role_and_label(Role::RadioButton, "30 menit").is_none());
+    // Dari halaman lain di menu itu, pilihannya langsung terbuka.
+    press(&mut harness, "Setelan video");
+    press(&mut harness, "Kecepatan");
+    press(&mut harness, moon);
+    press_role(&mut harness, Role::RadioButton, "45 menit");
+    assert_eq!(taken(&mut harness), [Action::SetSleep(Some(Choice::After(45)))]);
+
+    let last = sleep::Shown { choice: Choice::EndOfVideo, left: None };
+    harness.state_mut().setup.sleep = Some(last);
+    wake_controls(&mut harness);
+    assert!(has_button(&harness, "Timer tidur: berhenti di akhir video ini"));
+}
+
+#[test]
+fn only_videos_that_end_can_stop_at_their_end() {
+    let live = Snapshot { live: true, ..playing() };
+    let mut harness = harness(Setup { player: live, sleep: Some(RUNNING), ..on_watch_page() });
+    wake_controls(&mut harness);
+    press(&mut harness, "Timer tidur: video berhenti dalam 29:32");
+    let offers =
+        |harness: &Harness<'_, Scene>, name: &str| harness.query_by_role_and_label(Role::RadioButton, name).is_some();
+    assert!(offers(&harness, "2 jam") && !offers(&harness, "Akhir video ini"), "siaran langsung");
+
+    // Shorts diulang sampai digeser.
+    let mut harness = crate::harness(Setup { sleep: Some(RUNNING), ..on_shorts() });
+    harness.run_ok();
+    let center = WINDOW.to_pos2() * 0.5 + vec2(112.0, 0.0);
+    harness.hover_at(center);
+    harness.step();
+    harness.hover_at(center + vec2(3.0, 2.0));
+    harness.run_steps(4);
+    press(&mut harness, "Timer tidur: video berhenti dalam 29:32");
+    assert!(offers(&harness, "2 jam") && !offers(&harness, "Akhir video ini"), "Shorts");
+}
+
 #[test]
 fn gear_menu_changes_how_captions_look() {
     let mut harness = harness(on_watch_page());
@@ -2183,6 +2264,12 @@ fn smallest_window_keeps_every_control() {
         let rect = harness.get_by_role_and_label(Role::Button, name).rect();
         assert!(inside.contains_rect(rect), "{name} di {rect:?}");
     }
+    // Timer tidurnya tidak menutupi waktu video.
+    harness.state_mut().setup.sleep = Some(sleep::Shown { choice: Choice::After(120), left: Some(7199) });
+    wake_controls(&mut harness);
+    let moon = harness.get_by_role_and_label(Role::Button, "Timer tidur: video berhenti dalam 1:59:59").rect();
+    let volume = harness.get_by_role_and_label(Role::Slider, "Volume").rect();
+    assert!(moon.width() > 60.0 && moon.left() > volume.right() + 100.0, "{moon:?} {volume:?}");
     let mut harness = harness_sized(Setup { library: used_library(), ..at_home() }, SMALLEST);
     harness.run_ok();
     let hero = format!("Tonton {}", bahan::home().hero[0].title);
@@ -2422,6 +2509,29 @@ fn potret() {
         ("69-shorts-persegi", WINDOW, Setup { picture: Some(frame([480, 480])), ..on_shorts() }),
         ("70-shorts-besar", vec2(1900.0, 1000.0), on_shorts()),
         ("71-shorts-kanal", WINDOW, shorts_tab()),
+        ("74-tonton-timer", WINDOW, Setup { sleep: Some(RUNNING), ..on_watch_page() }),
+        ("75-tonton-timer-menu", WINDOW, Setup { sleep: Some(RUNNING), ..on_watch_page() }),
+        (
+            "76-layar-penuh-timer",
+            vec2(1536.0, 864.0),
+            Setup {
+                fullscreen: true,
+                sleep: Some(sleep::Shown { choice: Choice::After(120), left: Some(7012) }),
+                ..on_watch_page()
+            },
+        ),
+        (
+            "77-terkecil-timer",
+            SMALLEST,
+            Setup { sleep: Some(sleep::Shown { choice: Choice::After(120), left: Some(7012) }), ..on_watch_page() },
+        ),
+        ("78-shorts-timer", WINDOW, Setup { sleep: Some(RUNNING), ..on_shorts() }),
+        ("79-shorts-terkecil-timer", SMALLEST, Setup { sleep: Some(RUNNING), ..on_shorts() }),
+        (
+            "80-tonton-timer-akhir",
+            WINDOW,
+            Setup { sleep: Some(sleep::Shown { choice: Choice::EndOfVideo, left: None }), ..on_watch_page() },
+        ),
     ];
     // Misalnya "16,17" untuk menggambar dua saja.
     let only = std::env::var("BFTX_VIDEO_POTRET_HANYA").unwrap_or_default();
@@ -2436,7 +2546,15 @@ fn potret() {
         settle(&mut harness);
         match name {
             "01-beranda" | "16-tonton" | "24-layar-penuh" | "26-terkecil-tonton" => wake_controls(&mut harness),
-            "58-layar-penuh-atas" => wake_controls(&mut harness),
+            "58-layar-penuh-atas" | "76-layar-penuh-timer" | "77-terkecil-timer" => wake_controls(&mut harness),
+            "74-tonton-timer" | "80-tonton-timer-akhir" => {
+                wake_controls(&mut harness);
+                press(&mut harness, "Setelan video");
+            }
+            "75-tonton-timer-menu" => {
+                wake_controls(&mut harness);
+                press(&mut harness, "Timer tidur: video berhenti dalam 29:32");
+            }
             "55-tonton-audio" => {
                 wake_controls(&mut harness);
                 press(&mut harness, "Setelan video");
@@ -2446,7 +2564,7 @@ fn potret() {
                 wake_controls(&mut harness);
                 open_look_menu(&mut harness);
             }
-            "60-shorts" | "65-shorts-penuh" => {
+            "60-shorts" | "65-shorts-penuh" | "78-shorts-timer" | "79-shorts-terkecil-timer" => {
                 let center = size.to_pos2() * 0.5 + vec2(60.0, 40.0);
                 harness.hover_at(center);
                 harness.step();

@@ -17,6 +17,7 @@ use crate::images::Images;
 use crate::paint::{self, Side};
 use crate::parts::{self, Cx, Lane, Launch, LineLook, Spot};
 use crate::player::{LIVE_EDGE, Picture, State};
+use crate::sleep::{self, Choice};
 use crate::theme;
 use crate::view::{
     Action, Content, Failure, Load, Replies, Route, SHEET_RADIUS, ViewState, Watching, is_active, menu_frame,
@@ -126,6 +127,8 @@ enum Menu {
     Captions,
     /// Tampilan subtitle.
     Look,
+    /// Timer tidur.
+    Sleep,
 }
 
 /// Tanda singkat di tengah video sesudah sebuah tombol ditekan.
@@ -811,9 +814,15 @@ fn controls(
             cx.actions.push(Action::Shrink);
         }
     }
-    gear(ui, next_area(), id.with("setelan"), RectAlign::TOP_END, state, cx, content, watching);
+    let menu = id.with("setelan");
+    let choosing = is_choosing_sleep(ui.ctx(), menu, &state.deck);
+    gear(ui, next_area(), menu, RectAlign::TOP_END, state, cx, content, watching);
     if !watching.tracks.is_empty() {
         captions_button(ui, next_area(), id.with("subtitle"), cx, content, watching);
+    }
+    if let Some(timer) = content.sleep {
+        let room = Rect::from_min_max(pos2(left, center - button / 2.0), pos2(right, center + button / 2.0));
+        right = sleep_button(ui, room, menu, choosing, state, timer);
     }
 
     // Nama bab yang sedang diputar, di sela kedua sisinya.
@@ -1063,8 +1072,58 @@ pub(crate) fn is_gear_open(ctx: &Context, id: Id) -> bool {
     Popup::is_id_open(ctx, id.with("menu"))
 }
 
-/// Tombol roda gigi dengan menunya: kualitas, kecepatan, suara, dan subtitle.
-/// `align` letak menunya terhadap tombolnya.
+/// Pilihan timer tidurnya sedang terbuka di menu tombol roda gigi ber-ID `gear`.
+pub(crate) fn is_choosing_sleep(ctx: &Context, gear: Id, deck: &Deck) -> bool {
+    is_gear_open(ctx, gear) && deck.menu == Menu::Sleep
+}
+
+/// Bulan yang tampil selama timer tidur berjalan, di ujung kanan `room`. Sisa
+/// waktunya ditulis di sebelahnya kalau muat. Mengekliknya membuka pilihannya
+/// di menu tombol roda gigi ber-ID `gear`, atau menutupnya kalau `choosing`.
+/// Digambar sesudah roda giginya, karena klik di luar menu menutup menu itu.
+/// Mengembalikan tepi kirinya.
+pub(crate) fn sleep_button(
+    ui: &mut Ui,
+    room: Rect,
+    gear: Id,
+    choosing: bool,
+    state: &mut ViewState,
+    timer: sleep::Shown,
+) -> f32 {
+    let button = room.height();
+    let left = timer.left.map(clock);
+    let label = match &left {
+        Some(left) => format!("Timer tidur: video berhenti dalam {left}"),
+        None => "Timer tidur: berhenti di akhir video ini".to_owned(),
+    };
+    let painter = ui.painter().clone();
+    let font = theme::semibold(13.5);
+    // Selebar angka yang paling lebar, supaya bulannya diam di tempat.
+    let time = left.and_then(|left| {
+        let widest = left.replace(|digit: char| digit.is_ascii_digit(), "0");
+        let width = painter.layout_no_wrap(widest, font.clone(), theme::ACCENT).size().x + 10.0;
+        (button + width + 8.0 <= room.width()).then_some((left, width))
+    });
+    let width = button + time.as_ref().map_or(0.0, |(_, width)| *width);
+    let area = Rect::from_min_max(pos2(room.right() - width, room.top()), room.max);
+    let response = ui.interact(area, gear.with("tidur"), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    let halo = Color32::from_white_alpha((18.0 * widgets::lit(ui, &response)) as u8);
+    painter.rect_filled(area, button / 2.0, halo);
+    let moon = Rect::from_center_size(pos2(area.left() + button / 2.0, area.center().y), Vec2::splat(button * 0.5));
+    widgets::paint_icon(&painter, moon, Icon::Moon, theme::PINK);
+    if let Some((left, _)) = &time {
+        paint::time(&painter, pos2(area.left() + button - 3.0, area.center().y), left, &font, theme::ACCENT);
+    }
+    if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label).clicked() && !choosing {
+        state.deck.menu = Menu::Sleep;
+        Popup::open_id(ui.ctx(), gear.with("menu"));
+    }
+    area.left()
+}
+
+/// Tombol roda gigi dengan menunya: kualitas, kecepatan, suara, subtitle, dan
+/// timer tidur. `align` letak menunya terhadap tombolnya.
 #[expect(clippy::too_many_arguments, reason = "semuanya milik satu gambar yang sama")]
 pub(crate) fn gear(
     ui: &mut Ui,
@@ -1135,6 +1194,13 @@ pub(crate) fn gear(
                     if widgets::menu_row(ui, Some(Icon::Captions), "Subtitle", Some(name), false).clicked() {
                         state.deck.menu = Menu::Captions;
                     }
+                }
+                let timer = match content.sleep {
+                    None => "Mati".to_owned(),
+                    Some(timer) => timer.left.map_or_else(|| "Akhir video".to_owned(), clock),
+                };
+                if widgets::menu_row(ui, Some(Icon::Moon), "Timer tidur", Some(&timer), false).clicked() {
+                    state.deck.menu = Menu::Sleep;
                 }
             }
             Menu::Quality => {
@@ -1208,6 +1274,27 @@ pub(crate) fn gear(
                         cx.actions.push(Action::SetCaptionLook(look));
                     }
                 });
+            }
+            Menu::Sleep => {
+                title(ui, "Timer tidur", &mut state.deck.menu, Menu::Main);
+                let chosen = content.sleep.map(|timer| timer.choice);
+                let mut option = |ui: &mut Ui, label: &str, choice: Option<Choice>| {
+                    let on = chosen == choice;
+                    let left = content.sleep.and_then(|timer| timer.left).filter(|_| on).map(clock);
+                    if widgets::option_row(ui, label, left.as_deref(), on).clicked() {
+                        cx.actions.push(Action::SetSleep(choice));
+                        state.deck.menu = Menu::Main;
+                    }
+                };
+                option(ui, "Mati", None);
+                for minutes in sleep::MINUTES {
+                    option(ui, &sleep::minutes_name(minutes), Some(Choice::After(minutes)));
+                }
+                // Siaran langsung tidak punya akhir yang ditunggu, dan Shorts
+                // diulang terus.
+                if !content.player.live && content.reel.is_none() {
+                    option(ui, "Akhir video ini", Some(Choice::EndOfVideo));
+                }
             }
         }
     });

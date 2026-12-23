@@ -26,6 +26,7 @@ pub mod player;
 pub mod queue;
 pub mod reel;
 mod shorts;
+pub mod sleep;
 pub mod store;
 mod system;
 pub mod theme;
@@ -59,6 +60,7 @@ use crate::media::{Command, MediaControls, Now};
 use crate::player::{Pace, Player, Screen, Snapshot, Source, Stash, State};
 use crate::queue::Queue;
 use crate::reel::{Answer, Question, Reel};
+use crate::sleep::{Choice, Timer};
 use crate::store::{Library, Lists, SavedAccount, Settings, Store};
 use crate::view::{
     Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState,
@@ -138,6 +140,11 @@ const HISTORY_KEPT: usize = 60;
 const REELS_KEPT: usize = 12;
 /// Shorts yang ditinggalkan sebelum selama ini tidak ditanyakan keterangannya.
 const SKIM: Duration = Duration::from_millis(300);
+/// Pemberitahuan saat timer tidur menghentikan videonya.
+const SLEPT: &str = "Timer tidur selesai";
+/// Suaranya senyap selama ini setelah timer tidur menjeda videonya, karena
+/// Windows baru berhenti berbunyi sesaat sesudahnya.
+const HUSH: Duration = Duration::from_millis(500);
 /// Shorts yang baru ditinggalkan dilepas setelah selama ini, begitu halamannya
 /// selesai bergeser.
 const SLID: Duration = Duration::from_millis(400);
@@ -743,6 +750,10 @@ pub struct App {
     start_from: f64,
     queue: Queue,
     countdown: Option<Countdown>,
+    /// Timer tidur yang sedang berjalan.
+    sleep: Option<Timer>,
+    /// Sampai kapan suaranya tetap senyap setelah timer itu menjeda videonya.
+    hushed: Option<Instant>,
     /// Akhir video ini sudah ditangani.
     ended: bool,
     retries: u32,
@@ -844,6 +855,8 @@ impl App {
             start_from: 0.0,
             queue: Queue::default(),
             countdown: None,
+            sleep: None,
+            hushed: None,
             ended: false,
             retries: 0,
             last_position: 0.0,
@@ -939,6 +952,16 @@ impl App {
         self.player.as_ref().map(|player| player.snapshot()).unwrap_or_default()
     }
 
+    /// Timer tidur yang sedang berjalan.
+    pub fn sleep(&self) -> Option<sleep::Shown> {
+        self.sleep.map(|timer| timer.shown(Instant::now()))
+    }
+
+    /// Volume yang sedang dipakai pemutarnya. Untuk program pemeriksa.
+    pub fn volume_in_use(&self) -> Option<f64> {
+        self.player.as_ref().map(|player| player.volume())
+    }
+
     /// Letak gambar video di jendela, di halamannya atau di video kecil.
     pub fn picture_rect(&self) -> Option<egui::Rect> {
         self.view.deck.picture_rect()
@@ -965,6 +988,7 @@ impl App {
         let snapshot = self.snapshot();
         self.follow_player(ctx, &snapshot);
         self.follow_reel(ctx, &snapshot);
+        self.follow_sleep(ctx, &snapshot);
         self.count_down(ctx);
 
         let title = window_title(self.watching.as_ref().map(|watching| &watching.video));
@@ -1062,6 +1086,7 @@ impl App {
                 _ => None,
             },
             countdown,
+            sleep: self.sleep(),
             player: &snapshot,
             picture,
             left,
@@ -1178,6 +1203,10 @@ impl App {
         if self.reeling.is_some() {
             return self.seek(0.0);
         }
+        if self.stops_at_the_end() {
+            self.sleep = None;
+            return self.view.say(&self.ctx, SLEPT);
+        }
         if let Some(next) = self.queue.next().cloned() {
             let index = self.queue.index + 1;
             self.queue.go(index);
@@ -1207,6 +1236,48 @@ impl App {
         } else {
             ctx.request_repaint_after(left.min(Duration::from_millis(200)));
         }
+    }
+
+    /// Timer tidurnya menunggu video ini selesai.
+    fn stops_at_the_end(&self) -> bool {
+        self.sleep.is_some_and(|timer| timer.choice == Choice::EndOfVideo)
+    }
+
+    /// Mengikuti timer tidur: suaranya memelan di detik-detik terakhir, lalu
+    /// videonya dijeda. Yang masih dimuat dijeda begitu mulai jalan.
+    fn follow_sleep(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+        let now = Instant::now();
+        if let Some(until) = self.hushed {
+            if until > now {
+                ctx.request_repaint_after(until - now);
+            } else {
+                self.hushed = None;
+                self.apply_volume();
+            }
+        }
+        let Some(left) = self.sleep.and_then(|timer| timer.left(now)) else { return };
+        if left < sleep::FADE {
+            self.apply_volume();
+        }
+        if !left.is_zero() {
+            // Sampai angka detiknya di layar berganti.
+            return ctx.request_repaint_after(Duration::from_nanos(u64::from(left.subsec_nanos()) + 1_000_000));
+        }
+        let opening = self.watching.as_ref().is_some_and(|watching| watching.opening && watching.failure.is_none());
+        if opening || snapshot.state == State::Waiting {
+            return;
+        }
+        let playing = snapshot.state == State::Playing;
+        if playing || self.countdown.is_some() {
+            self.view.say(ctx, SLEPT);
+        }
+        if playing {
+            self.toggle_pause();
+        }
+        self.countdown = None;
+        self.sleep = None;
+        self.hushed = Some(now + HUSH);
+        ctx.request_repaint_after(HUSH);
     }
 
     /// Video berikutnya: yang sedang dihitung mundur, antrean, lalu video
@@ -1370,7 +1441,7 @@ impl App {
 
     /// Memasang pengaturan pengguna ke pemutar yang baru dibuka.
     fn set_up(&self, player: &mut Player) {
-        player.set_volume(self.settings.volume, self.settings.muted);
+        player.set_volume(self.volume(), self.settings.muted);
         player.set_rate(self.settings.rate);
         player.set_repeat(self.reeling.is_some());
     }
@@ -1831,6 +1902,11 @@ impl App {
                 }
             }
             Action::StopCountdown => self.countdown = None,
+            Action::SetSleep(choice) => {
+                self.sleep = choice.map(|choice| Timer::start(choice, Instant::now()));
+                self.hushed = None;
+                self.apply_volume();
+            }
             Action::SetWide(wide) => {
                 self.settings.wide = wide;
                 self.settings_changed = Some(Instant::now());
@@ -2565,8 +2641,22 @@ impl App {
 
     fn volume_changed(&mut self) {
         self.settings_changed = Some(Instant::now());
-        let (volume, muted) = (self.settings.volume, self.settings.muted);
+        self.apply_volume();
+    }
+
+    fn apply_volume(&mut self) {
+        let (volume, muted) = (self.volume(), self.settings.muted);
         self.players().for_each(|player| player.set_volume(volume, muted));
+    }
+
+    /// Volume untuk pemutar: pilihan pengguna, dipelankan menjelang akhir timer
+    /// tidur.
+    fn volume(&self) -> f32 {
+        if self.hushed.is_some() {
+            return 0.0;
+        }
+        let left = self.sleep.and_then(|timer| timer.left(Instant::now()));
+        self.settings.volume * left.map_or(1.0, sleep::loudness)
     }
 
     fn set_fullscreen(&mut self, on: bool) {
@@ -2611,6 +2701,9 @@ impl App {
     fn stop_video(&mut self) {
         let snapshot = self.snapshot();
         self.record(&snapshot);
+        if self.stops_at_the_end() {
+            self.sleep = None;
+        }
         self.ticket = self.new_ticket();
         self.watching = None;
         self.playable = None;

@@ -40,6 +40,7 @@ enum class Panel {
 
     /** Tampilan subtitle. */
     LOOK,
+    SLEEP,
     ;
 
     /** Bagian yang dibuka tombol kembali. Null untuk menutup lembarnya. */

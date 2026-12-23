@@ -48,20 +48,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.bftx.video.data.CaptionLook
 import site.bftx.video.data.Opened
 import site.bftx.video.data.Sound
 import site.bftx.video.data.SoundChoice
 import site.bftx.video.data.SoundKind
+import site.bftx.video.play.PlayNotes
 import site.bftx.video.play.PlayState
+import site.bftx.video.play.Sleep
 import site.bftx.video.play.Suara
 
 private val RATES = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
 /**
- * Lembar setelan video di bawah layar: kualitas, kecepatan, suara, subtitle, dan lanjut otomatis.
- * Digambar di jendela yang sama, karena jendela terpisah memunculkan lagi bilah sistem saat layar
- * penuh.
+ * Lembar setelan video di bawah layar: kualitas, kecepatan, suara, subtitle, lanjut otomatis, dan
+ * timer tidur. Digambar di jendela yang sama, karena jendela terpisah memunculkan lagi bilah sistem
+ * saat layar penuh.
  */
 @Composable
 fun PlayerSheet(vm: AppVm, play: PlayState, opened: Opened?) {
@@ -107,6 +110,7 @@ fun PlayerSheet(vm: AppVm, play: PlayState, opened: Opened?) {
                     Panel.SOUND -> if (opened != null) SoundPanel(vm, opened, ::close)
                     Panel.CAPTIONS -> if (opened != null) CaptionPanel(vm, opened, ::close)
                     Panel.LOOK -> LookPanel(vm, preview)
+                    Panel.SLEEP -> SleepPanel(vm, play, ::close)
                 }
             }
         }
@@ -141,10 +145,17 @@ private fun MainPanel(vm: AppVm, play: PlayState, opened: Opened?) {
         Entry("Subtitle", track?.name ?: "Mati", Ikon.Subtitel) { vm.watch.panel = Panel.CAPTIONS }
     }
     // Shorts diulang sampai digeser.
-    if (play.deck) return
-    Entry("Lanjut otomatis", if (settings.autoplay) "Menyala" else "Mati", Ikon.Daftar, opens = false) {
-        vm.store.update { it.copy(autoplay = !it.autoplay) }
+    if (!play.deck) {
+        Entry("Lanjut otomatis", if (settings.autoplay) "Menyala" else "Mati", Ikon.Daftar, opens = false) {
+            vm.store.update { it.copy(autoplay = !it.autoplay) }
+        }
     }
+    val sleep = when (val timer = PlayNotes.sleep.collectAsStateWithLifecycle().value) {
+        null -> "Mati"
+        is Sleep.After -> sleepLeft(timer)
+        Sleep.EndOfVideo -> "Akhir video"
+    }
+    Entry("Timer tidur", sleep, Ikon.Tidur) { vm.watch.panel = Panel.SLEEP }
 }
 
 @Composable
@@ -216,6 +227,23 @@ private fun ColumnScope.LookPanel(vm: AppVm, preview: Dp) {
     }
     LookPreview(look, Modifier.padding(horizontal = 20.dp, vertical = 6.dp).height(preview))
     LookOptions(look, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), ::change)
+}
+
+@Composable
+private fun SleepPanel(vm: AppVm, play: PlayState, onDone: () -> Unit) {
+    val timer = PlayNotes.sleep.collectAsStateWithLifecycle().value
+    fun set(minutes: Int) {
+        vm.hub.sleep(minutes)
+        onDone()
+    }
+    Head(vm, "Timer tidur")
+    Option("Mati", on = timer == null) { set(Sleep.OFF) }
+    for (minutes in Sleep.MINUTES) {
+        val chosen = (timer as? Sleep.After)?.takeIf { it.minutes == minutes }
+        Option(minutesName(minutes), on = chosen != null, detail = chosen?.let { sleepLeft(it) }) { set(minutes) }
+    }
+    // Siaran langsung dan Shorts tidak punya akhir yang bisa ditunggu.
+    if (!play.live && !play.deck) Option("Akhir video ini", on = timer == Sleep.EndOfVideo) { set(Sleep.AT_END) }
 }
 
 /** Judul bagian lembarnya, dengan tombol kembali ke bagian sebelumnya. */

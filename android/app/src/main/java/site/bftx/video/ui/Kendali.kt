@@ -353,7 +353,7 @@ private fun BoxScope.SkipMark(state: Kendali) {
     }
 }
 
-/** Baris atas. Tombol subtitle dan setelan hanya ada kalau [full]. */
+/** Baris atas. Tombol subtitle, setelan, dan timer tidur hanya ada kalau [full]. */
 @Composable
 private fun TopRow(vm: AppVm, video: Video, opened: Opened?, state: Kendali, modifier: Modifier, full: Boolean = false) {
     val fullscreen = vm.watch.fullscreen
@@ -367,6 +367,7 @@ private fun TopRow(vm: AppVm, video: Video, opened: Opened?, state: Kendali, mod
             IconTap(Ikon.Turun, "Kecilkan video", tint = Color.White, size = 30.dp) { vm.watch.shrink() }
             Spacer(Modifier.weight(1f))
         }
+        if (full) SleepTap(vm, Modifier.height(48.dp).clip(CircleShape))
         if (opened != null && opened.tracks.isNotEmpty()) {
             val on = vm.settings.captions
             IconTap(if (on) Ikon.Subtitel else Ikon.SubtitelMati, if (on) "Matikan subtitle" else "Nyalakan subtitle", tint = Color.White) {

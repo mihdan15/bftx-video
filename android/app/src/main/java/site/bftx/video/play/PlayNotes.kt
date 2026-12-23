@@ -1,5 +1,6 @@
 package site.bftx.video.play
 
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import site.bftx.video.data.Video
 
@@ -14,6 +15,12 @@ object PlayNotes {
 
     /** Video yang sudah selesai dan tidak dilanjutkan, sampai diputar lagi. */
     val finished = MutableStateFlow<String?>(null)
+
+    /** Null kalau timer tidurnya tidak dipasang. */
+    val sleep = MutableStateFlow<Sleep?>(null)
+
+    /** Timer tidurnya baru saja menghentikan video. */
+    val slept = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 }
 
 /** Keadaan aplikasi di layar, diisi MainActivity dan dibaca layanan pemutar. */
@@ -52,7 +59,10 @@ object Commands {
     /** Videonya ditutup dan antreannya dikosongkan. */
     const val CLOSE = "site.bftx.video.TUTUP"
 
-    val all = listOf(OPEN, PLAYLIST, SHORTS, PLAY_NEXT, ENQUEUE, REMOVE, CLEAR_UPCOMING, STAY, CLOSE)
+    /** Memasang timer tidur [MINUTES] menit, atau menurut [Sleep.OFF] dan [Sleep.AT_END]. */
+    const val SLEEP = "site.bftx.video.TIMER_TIDUR"
+
+    val all = listOf(OPEN, PLAYLIST, SHORTS, PLAY_NEXT, ENQUEUE, REMOVE, CLEAR_UPCOMING, STAY, CLOSE, SLEEP)
 
     const val VIDEO = "video"
     const val VIDEOS = "daftar"
@@ -61,4 +71,5 @@ object Commands {
     const val TITLE = "judul"
     const val SOURCE = "asal"
     const val TOKEN = "lanjutan"
+    const val MINUTES = "menit"
 }

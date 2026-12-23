@@ -529,8 +529,8 @@ impl Screen {
             cx.actions.push(Action::TogglePause);
         }
         // Batang suaranya hanya kalau tidak berdesakan dengan tombol di kanan.
-        let slider = at.width() >= 320.0;
-        watch::volume(ui, pos2(left + BUTTON + 2.0, middle), BUTTON, slider, cx, content, id);
+        let slider = at.width() >= if content.sleep.is_some() { 340.0 } else { 320.0 };
+        let left = watch::volume(ui, pos2(left + BUTTON + 2.0, middle), BUTTON, slider, cx, content, id);
 
         let mut right = at.right() - 8.0;
         let mut next = || {
@@ -543,9 +543,14 @@ impl Screen {
             cx.actions.push(Action::SetFullscreen(!full));
         }
         // Menunya di samping video, supaya subtitlenya terlihat selama diatur.
+        let choosing = watch::is_choosing_sleep(ui.ctx(), self.gear, &state.deck);
         watch::gear(ui, next(), self.gear, RectAlign::RIGHT_START, state, cx, content, watching);
         if !watching.tracks.is_empty() {
             watch::captions_button(ui, next(), id.with("subtitle"), cx, content, watching);
+        }
+        if let Some(timer) = content.sleep {
+            let room = Rect::from_min_max(pos2(left, middle - BUTTON / 2.0), pos2(right, middle + BUTTON / 2.0));
+            watch::sleep_button(ui, room, self.gear, choosing, state, timer);
         }
     }
 }

@@ -86,6 +86,14 @@ class PlaybackService : MediaSessionService() {
     private var counting: Job? = null
     private var leaving: Job? = null
 
+    /** Peredam video yang lebih nyaring dari acuan, dan bagian suara yang disisakan timer tidur. */
+    private var loudness = 1f
+    private var fade = 1f
+    private var sleeping: Job? = null
+
+    /** Video yang dihentikan timer tidur, jadi tidak disambung saran yang datang terlambat. */
+    private var rested: String? = null
+
     /** Lanjutan Shorts yang sedang diputar. Null kalau antreannya bukan deretan Shorts. */
     private var deck: Deretan? = null
     private var extending: Job? = null
@@ -206,6 +214,7 @@ class PlaybackService : MediaSessionService() {
         main.removeCallbacksAndMessages(null)
         scope.cancel()
         clearNotes()
+        PlayNotes.sleep.value = null
         session?.run {
             player.release()
             release()
@@ -258,6 +267,7 @@ class PlaybackService : MediaSessionService() {
                 Commands.CLEAR_UPCOMING -> clearUpcoming()
                 Commands.STAY -> stay()
                 Commands.CLOSE -> close()
+                Commands.SLEEP -> setSleep(args.getInt(Commands.MINUTES, Sleep.OFF))
                 else -> false
             }
             return Futures.immediateFuture(
@@ -285,7 +295,8 @@ class PlaybackService : MediaSessionService() {
             reopened = 0
             val id = mediaItem?.mediaId ?: return
             applySpeed()
-            Openings.known(id)?.let(::arrived) ?: run { player.volume = 1f }
+            loudness = 1f
+            Openings.known(id)?.let(::arrived) ?: applyVolume()
             val moved = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
             if (moved && deck == null) resumeAt(id)?.let { if (player.currentPosition < 1000) player.seekTo(it) }
             // Pemutar yang berhenti karena gagal tidak jalan sendiri setelah pindah dari layar kunci.
@@ -314,6 +325,7 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) finished() else clearCountdown()
+            if (playWhenReady) recountSleep(idle = true)
         }
 
         override fun onPlayerError(error: PlaybackException) = failed(error)
@@ -370,6 +382,8 @@ class PlaybackService : MediaSessionService() {
     private fun openShorts(videos: List<Video>, index: Int, rest: Onward?): Boolean {
         if (videos.isEmpty()) return false
         leaveDeck()
+        // Shorts diulang, jadi tidak ada akhir yang bisa ditunggu.
+        if (PlayNotes.sleep.value == Sleep.EndOfVideo) clearSleep()
         deck = Deretan(Repo, rest)
         player.playlistMetadata = Items.DECK
         player.preloadConfiguration = ExoPlayer.PreloadConfiguration(AHEAD_US)
@@ -468,6 +482,7 @@ class PlaybackService : MediaSessionService() {
         seen = null
         asked = null
         clearNotes()
+        if (PlayNotes.sleep.value == Sleep.EndOfVideo) clearSleep()
         leaveDeck()
         player.stop()
         player.clearMediaItems()
@@ -526,18 +541,27 @@ class PlaybackService : MediaSessionService() {
     /**
      * Sebelum pindah ke video saran, pemutar berhenti sebentar supaya hitungan mundurnya bisa
      * dibatalkan. Pilihan pengguna sendiri langsung dilanjutkan, begitu juga saat aplikasinya tidak
-     * terlihat. Shorts selalu berhenti di akhirnya, karena diulang.
+     * terlihat. Shorts selalu berhenti di akhirnya, karena diulang, dan begitu juga video yang
+     * akhirnya ditunggu timer tidur.
      */
     private fun pauseAtEnd() {
         val next = player.nextMediaItemIndex
         val suggestion = next != C.INDEX_UNSET && next < player.mediaItemCount && Items.isAuto(player.getMediaItemAt(next))
-        player.pauseAtEndOfMediaItems = deck != null || (suggestion && Presence.current.value == Presence.VISIBLE)
+        player.pauseAtEndOfMediaItems = deck != null || PlayNotes.sleep.value == Sleep.EndOfVideo ||
+            (suggestion && Presence.current.value == Presence.VISIBLE)
     }
 
     /** Videonya selesai dan tidak langsung dilanjutkan. */
     private fun finished() {
         if (deck != null) return replay()
-        PlayNotes.finished.value = player.currentMediaItem?.mediaId
+        val id = player.currentMediaItem?.mediaId ?: return
+        PlayNotes.finished.value = id
+        if (PlayNotes.sleep.value == Sleep.EndOfVideo) {
+            rested = id
+            clearSleep()
+            PlayNotes.slept.tryEmit(Unit)
+        }
+        if (rested == id) return
         val next = player.nextMediaItemIndex
         val video = if (next == C.INDEX_UNSET) null else Items.video(player.getMediaItemAt(next))
         if (video == null) return
@@ -571,6 +595,71 @@ class PlaybackService : MediaSessionService() {
         clearCountdown()
         PlayNotes.failure.value = null
         PlayNotes.finished.value = null
+        rested = null
+    }
+
+    // Timer tidur.
+
+    /** Memasang timer tidur [minutes] menit lagi, atau menurut [Sleep.OFF] dan [Sleep.AT_END]. */
+    private fun setSleep(minutes: Int): Boolean {
+        clearSleep()
+        if (minutes > 0) {
+            val timer = Sleep.After(minutes, SystemClock.elapsedRealtime() + minutes * 60_000L)
+            PlayNotes.sleep.value = timer
+            follow(timer)
+        } else if (minutes == Sleep.AT_END && deck == null) {
+            PlayNotes.sleep.value = Sleep.EndOfVideo
+            pauseAtEnd()
+        }
+        return true
+    }
+
+    private fun clearSleep() {
+        sleeping?.cancel()
+        sleeping = null
+        PlayNotes.sleep.value = null
+        fade = 1f
+        applyVolume()
+        pauseAtEnd()
+    }
+
+    /** Menunggu waktunya. Suaranya memelan di detik-detik terakhir, lalu videonya dijeda. */
+    private fun follow(timer: Sleep.After) {
+        sleeping?.cancel()
+        sleeping = scope.launch {
+            while (true) {
+                val left = timer.until - SystemClock.elapsedRealtime()
+                if (left <= 0) break
+                fade = Sleep.loudness(left)
+                applyVolume()
+                delay(if (left > Sleep.FADE_MS) left - Sleep.FADE_MS else FADE_STEP_MS)
+            }
+            fallAsleep()
+        }
+    }
+
+    private suspend fun fallAsleep() {
+        PlayNotes.sleep.value = null
+        val state = player.playbackState
+        val running = player.playWhenReady && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
+        if (running || PlayNotes.countdown.value != null) PlayNotes.slept.tryEmit(Unit)
+        player.pause()
+        clearCountdown()
+        rested = player.currentMediaItem?.mediaId
+        // Suaranya baru dikembalikan setelah pemutarnya benar-benar diam.
+        delay(HUSH_MS)
+        fade = 1f
+        applyVolume()
+    }
+
+    /**
+     * Menghitung ulang timernya begitu videonya jalan lagi atau aplikasinya dibuka, karena jam yang
+     * dipakai [delay] ikut berhenti selama HP tidur. Kalau waktunya lewat selama videonya diam
+     * ([idle]), timernya tinggal dibuang.
+     */
+    private fun recountSleep(idle: Boolean) {
+        val timer = PlayNotes.sleep.value as? Sleep.After ?: return
+        if (idle && timer.until <= SystemClock.elapsedRealtime()) clearSleep() else follow(timer)
     }
 
     // Keterangan video.
@@ -614,7 +703,12 @@ class PlaybackService : MediaSessionService() {
     private fun applyLoudness(opened: Opened) {
         val sound = opened.sounds.getOrNull(Suara.choose(opened.sounds, store.settings.value.sound?.id))
         val excess = ((sound?.loudness ?: opened.loudness ?: REFERENCE_LUFS) - REFERENCE_LUFS).coerceIn(0.0, MOST_DAMPING_DB)
-        player.volume = 10.0.pow(-excess / 20).toFloat()
+        loudness = 10.0.pow(-excess / 20).toFloat()
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        player.volume = loudness * fade
     }
 
     private fun isLive(): Boolean {
@@ -700,6 +794,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun presenceChanged(now: Presence) {
         leaving?.cancel()
+        if (now == Presence.VISIBLE) recountSleep(idle = !player.playWhenReady)
         if (now == Presence.AWAY) {
             if (store.settings.value.leaving == Leaving.PAUSE) player.pause()
             leaving = scope.launch {
@@ -765,7 +860,8 @@ class PlaybackService : MediaSessionService() {
             else -> {
                 val failure = failure(id, error)
                 val away = Presence.current.value != Presence.VISIBLE && deck == null
-                if (away && !failure.offline && player.hasNextMediaItem()) return goOn()
+                // Yang sedang dijeda tidak disambung, supaya HP-nya tidak bersuara sendiri.
+                if (away && player.playWhenReady && !failure.offline && player.hasNextMediaItem()) return goOn()
                 PlayNotes.failure.value = failure
             }
         }
@@ -790,6 +886,10 @@ class PlaybackService : MediaSessionService() {
         private const val SKIM_MS = 400L
 
         private const val COUNTDOWN_MS = 6_000L
+
+        /** Jarak antara dua pemelanan suara menjelang akhir timer tidur, dan diamnya sesudah dijeda. */
+        private const val FADE_STEP_MS = 100L
+        private const val HUSH_MS = 500L
         private const val LOOK_EVERY_MS = 1_000L
         private const val RECORD_EVERY_MS = 15_000L
 

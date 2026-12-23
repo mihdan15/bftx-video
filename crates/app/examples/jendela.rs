@@ -20,6 +20,7 @@
 //!   mengukur berapa lama sampai videonya jalan
 //! - `gulir:<titik>`, `tunjuk:<x>,<y>`, `klik:<x>,<y>`, `kanan:<x>,<y>`,
 //!   `tombol:<nama>`, `ketik:<tulisan>`
+//! - `tidur:<menit>`, `tidur:akhir`, dan `tidur:mati` untuk timer tidurnya
 //! - `layarpenuh` dan `layarpenuh:mati`, yang hanya mengubah isi jendela
 //! - `kecilkan` dan `kecilkan:mati`, seperti tombol kecilkan jendela
 //! - `kecil` untuk mengecilkan video ke pojok, lalu `geser:<x>,<y>` untuk
@@ -38,6 +39,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use bftx_video_app::player::State;
+use bftx_video_app::sleep::Choice;
 use bftx_video_app::store::Store;
 use bftx_video_app::view::{Action, Load, Route};
 use bftx_video_app::{App, NAME};
@@ -131,6 +133,11 @@ fn parse(word: &str) -> Result<Step, String> {
         "kualitas" => Step::Do(Box::new(Action::SetQuality(value.parse().ok()))),
         "subtitle" => Step::Do(Box::new(Action::ToggleCaptions)),
         "loncat" => Step::Do(Box::new(Action::Seek(f64::from(number()?)))),
+        "tidur" => Step::Do(Box::new(Action::SetSleep(match value {
+            "mati" => None,
+            "akhir" => Some(Choice::EndOfVideo),
+            _ => Some(Choice::After(number()? as u32)),
+        }))),
         "gulir" => Step::Scroll(number()?),
         "tunjuk" => Step::Point(place()?),
         "klik" => Step::Click(place()?, PointerButton::Primary),
@@ -398,6 +405,7 @@ impl Probe {
     fn report(&self) {
         let (snapshot, queue) = (self.app.snapshot(), self.app.queue());
         println!("  {:?} di detik {:.1} dari {:.1}", snapshot.state, snapshot.position, snapshot.length);
+        println!("  timer tidur: {:?}, volume {:.2?}", self.app.sleep(), self.app.volume_in_use());
         println!("  antrean: {} video, sekarang nomor {}", queue.videos.len(), queue.index + 1);
         println!("  gambar di {:?}, video kecil di {:?}", self.app.picture_rect(), self.app.settings().mini);
         if let Some(reel) = self.app.reel() {

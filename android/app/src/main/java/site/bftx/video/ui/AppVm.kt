@@ -40,6 +40,7 @@ import site.bftx.video.data.Topic
 import site.bftx.video.data.Video
 import site.bftx.video.data.videos
 import site.bftx.video.play.Hub
+import site.bftx.video.play.PlayNotes
 
 enum class Tab(val label: String) {
     HOME("Beranda"),
@@ -695,6 +696,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { store.library.collect { library = it } }
         viewModelScope.launch { store.settings.collect { settings = it } }
         viewModelScope.launch { hub.state.collect(watch::follow) }
+        viewModelScope.launch { PlayNotes.slept.collect { say("Timer tidur selesai") } }
         akun.reopen { load(screen) }
     }
 

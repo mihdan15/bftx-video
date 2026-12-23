@@ -97,6 +97,7 @@ import site.bftx.video.play.PlayNotes
 import site.bftx.video.play.PlayState
 import site.bftx.video.play.PlayTime
 import site.bftx.video.play.Queued
+import site.bftx.video.play.Sleep
 import site.bftx.video.play.refusal
 import site.bftx.video.ui.AccountState
 import site.bftx.video.ui.Akun
@@ -184,6 +185,7 @@ class PotretTest {
             PlayNotes.failure.value = null
             PlayNotes.countdown.value = null
             PlayNotes.finished.value = null
+            PlayNotes.sleep.value = null
             activity.setContent {
                 CompositionLocalProvider(LocalPengisiLayar provides { id -> Film(id) }) { TemaVideo { AppRoot(vm, inPicture) } }
             }
@@ -442,6 +444,11 @@ class PotretTest {
         }
     }
 
+    /** Timer tidur [minutes] menit yang sisanya tinggal [seconds] detik. */
+    private fun sleep(minutes: Int, seconds: Int) {
+        PlayNotes.sleep.value = Sleep.After(minutes, SystemClock.elapsedRealtime() + seconds * 1000L)
+    }
+
     private fun setelan() {
         open(state = playing().copy(playing = false, wanted = false))
         press("Setelan video")
@@ -469,6 +476,24 @@ class PotretTest {
         check(vm.settings.captionLook == CaptionLook())
         press("Kembali ke subtitle")
         check(vm.watch.panel == Panel.CAPTIONS)
+        press("Kembali ke setelan video")
+        press("Timer tidur")
+        shot("timer tidur mati")
+        press("30 menit")
+        check(vm.watch.panel == null)
+        sleep(30, 1_772)
+        shot("timer tidur")
+        press("Setelan video")
+        shot("setelan, timer tidur")
+        press("Timer tidur")
+        shot("30 menit dipilih")
+        press("Akhir video ini")
+        PlayNotes.sleep.value = Sleep.EndOfVideo
+        shot("sampai akhir video")
+        press("Timer tidur: berhenti di akhir video ini")
+        shot("akhir video dipilih")
+        press("Kembali ke setelan video")
+        check(nodes().any { "Akhir video" in names(it) })
     }
 
     private fun cues(video: Video) {
@@ -529,6 +554,9 @@ class PotretTest {
         await("Tampilkan kendali")
         shot("kendali hilang")
         press("Tampilkan kendali")
+        sleep(120, 7_172)
+        shot("timer tidur")
+        PlayNotes.sleep.value = null
         vm.watch.panel = Panel.QUALITY
         shot("kualitas")
         vm.watch.panel = Panel.LOOK
@@ -579,6 +607,15 @@ class PotretTest {
         shot("baru diketuk")
         openReel()
         shot("Shorts")
+        sleep(30, 1_772)
+        shot("timer tidur")
+        press("Setelan video")
+        shot("setelan")
+        press("Timer tidur")
+        check(nodes().none { "Akhir video ini" in names(it) })
+        vm.watch.panel = null
+        PlayNotes.sleep.value = null
+        settle()
         hold(200 to 620, 200 to 330) { shot("digeser", 200) }
         openReel(reel(2).copy(drawn = false))
         shot("berikutnya dimuat", 1_200)
@@ -698,6 +735,9 @@ class PotretTest {
         shot("beranda")
         open()
         shot("tonton")
+        sleep(120, 7_172)
+        shot("timer tidur")
+        PlayNotes.sleep.value = null
         vm.watch.shrink()
         shot("video kecil")
         vm.watch.expand()

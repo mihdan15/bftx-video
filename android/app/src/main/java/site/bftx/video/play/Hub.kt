@@ -198,6 +198,9 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
     /** Menghentikan videonya dan mengosongkan antrean. */
     fun close() = send(Commands.CLOSE) {}
 
+    /** Memasang timer tidur [minutes] menit lagi, atau menurut [Sleep.OFF] dan [Sleep.AT_END]. */
+    fun sleep(minutes: Int) = send(Commands.SLEEP) { putInt(Commands.MINUTES, minutes) }
+
     private fun send(action: String, fill: Bundle.() -> Unit) {
         val args = Bundle().apply(fill)
         withController { it.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args) }

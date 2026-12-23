@@ -248,6 +248,11 @@ impl Player {
         let _ = self.media.SetIsMuted(muted);
     }
 
+    /// Kekerasan suara yang sedang dipakai. Untuk program pemeriksa.
+    pub fn volume(&self) -> f64 {
+        self.media.Volume().unwrap_or_default()
+    }
+
     /// Mengatur kecepatan putar, 1 berarti biasa.
     pub fn set_rate(&mut self, rate: f64) {
         self.rate = rate;

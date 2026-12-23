@@ -30,6 +30,7 @@ use crate::parts::{self, Cx};
 use crate::player::{Picture, Snapshot, State};
 use crate::queue::Queue;
 use crate::reel::{Onward, Reel};
+use crate::sleep;
 use crate::store::{Library, Lists, Settings};
 use crate::widgets::{self, ButtonLook, Icon};
 use crate::{gerak, pages, paint, shorts, theme, watch};
@@ -244,6 +245,8 @@ pub struct Content<'a> {
     /// Video yang akan diputar sesudah ini, dan sisa hitungan mundurnya dalam
     /// detik.
     pub countdown: Option<(&'a Video, f64)>,
+    /// Timer tidur yang sedang berjalan.
+    pub sleep: Option<sleep::Shown>,
     pub player: &'a Snapshot,
     /// Gambar video yang terakhir datang.
     pub picture: Option<Picture>,
@@ -325,6 +328,8 @@ pub enum Action {
     Previous,
     /// Batalkan hitungan mundur ke video berikutnya.
     StopCountdown,
+    /// Pasang timer tidur, atau matikan kalau kosong.
+    SetSleep(Option<sleep::Choice>),
     SetWide(bool),
     SetFullscreen(bool),
     /// Tinggalkan halaman tonton, videonya mengecil ke pojok.
