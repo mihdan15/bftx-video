@@ -36,6 +36,9 @@ class MainActivity : ComponentActivity() {
     /** Videonya di gambar kecil di atas aplikasi lain. */
     private var inPicture by mutableStateOf(false)
 
+    /** Tautan atau notifikasi sudah memilih halamannya selagi videonya masih di gambar kecil. */
+    private var sent = false
+
     private val canShrink by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,19 +70,21 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        follow(intent)
+        sent = follow(intent) && inPicture
     }
 
-    /** Tautan YouTube atau tulisan dari aplikasi lain, dan ketukan di notifikasi. */
-    private fun follow(intent: Intent) {
+    /** Tautan YouTube atau tulisan dari aplikasi lain, dan ketukan di notifikasi. Salah kalau tidak ada yang dibuka. */
+    private fun follow(intent: Intent): Boolean {
         // Dibuka lagi dari daftar aplikasi terbaru: tautan lamanya sudah pernah dijalankan.
-        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
         when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString?.let(vm::follow)
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf(String::isNotBlank)?.let(vm::follow)
+            Intent.ACTION_VIEW -> vm.follow(intent.dataString ?: return false)
+            Intent.ACTION_SEND -> vm.follow(intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf(String::isNotBlank) ?: return false)
             SHOW_VIDEO -> vm.watch.expand()
             SHOW_UPLOADS -> vm.showUploads()
+            else -> return false
         }
+        return true
     }
 
     override fun onStart() {
@@ -152,9 +157,10 @@ class MainActivity : ComponentActivity() {
             !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> vm.hub.pause()
             else -> {
                 Presence.current.value = Presence.VISIBLE
-                vm.watch.expand()
+                if (!sent) vm.watch.expand()
             }
         }
+        sent = false
     }
 
     companion object {

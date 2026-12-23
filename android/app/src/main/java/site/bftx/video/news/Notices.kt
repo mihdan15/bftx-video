@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
+import android.service.notification.StatusBarNotification
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -34,7 +35,7 @@ object Notices {
     private const val EACH = 1
     private const val SUMMARY = 2
 
-    /** Sebanyak ini yang punya notifikasinya sendiri. Sisanya terhitung di ringkasan. */
+    /** Sebanyak ini yang punya notifikasinya sendiri, dari yang terbaru. Sisanya terhitung di ringkasan. */
     private const val MOST = 8
 
     /** Ukuran gambarnya, dalam piksel, dan berapa lama ditunggu. */
@@ -57,24 +58,40 @@ object Notices {
         manager.createNotificationChannel(channel.setName("Video baru").setDescription("Unggahan dari kanal langganan").build())
         if (!areAllowed(context)) return
         val shown = coroutineScope { fresh.take(MOST).map { video -> async { video to dressed(context, video) } }.awaitAll() }
+        // Yang lama memberi tempat. Android tidak lagi menampilkan yang baru kalau jumlahnya puluhan.
+        val ids = shown.mapTo(HashSet()) { (video) -> video.id }
+        val older = manager.singles().filter { it.tag !in ids }.sortedByDescending { it.notification.`when` }
+        for (extra in older.drop(MOST - shown.size)) manager.cancel(extra.tag, EACH)
         // Yang terbaru dikirim terakhir, supaya tampil paling atas.
         for ((video, notification) in shown.asReversed()) manager.notify(video.id, EACH, notification)
-        manager.notify(SUMMARY, summary(context, unseen))
+        // Lagu atau video yang sedang diputar tidak disela.
+        manager.notify(SUMMARY, summary(context, unseen, silent = context.getSystemService(AudioManager::class.java).isMusicActive))
     }
 
-    /** Videonya sudah dibuka. */
-    fun clear(context: Context, id: String) {
+    /** Video [id] sudah dibuka. [unseen] yang masih belum dilihat. */
+    @SuppressLint("MissingPermission")
+    fun clear(context: Context, id: String, unseen: List<Video>) {
         val manager = NotificationManagerCompat.from(context)
         manager.cancel(id, EACH)
-        // Ringkasan tanpa isi tidak ditutup Android sendiri.
-        if (manager.activeNotifications.none { it.notification.channelId == CHANNEL && it.id == EACH && it.tag != id }) manager.cancel(SUMMARY)
+        val left = manager.posted().filter { it.tag != id }
+        when {
+            // Ringkasan tanpa isi tidak ditutup Android sendiri.
+            unseen.isEmpty() || left.none { it.id == EACH } -> clear(context)
+            left.any { it.id == SUMMARY } -> manager.notify(SUMMARY, summary(context, unseen, silent = true))
+        }
     }
 
     /** Daftarnya sudah dilihat. */
     fun clear(context: Context) {
         val manager = NotificationManagerCompat.from(context)
-        for (shown in manager.activeNotifications) if (shown.notification.channelId == CHANNEL) manager.cancel(shown.tag, shown.id)
+        for (one in manager.posted()) manager.cancel(one.tag, one.id)
     }
+
+    /** Yang sedang tampil, dengan ringkasannya. */
+    private fun NotificationManagerCompat.posted(): List<StatusBarNotification> = activeNotifications.filter { it.notification.channelId == CHANNEL }
+
+    /** Yang sedang tampil, tanpa ringkasannya. */
+    private fun NotificationManagerCompat.singles(): List<StatusBarNotification> = posted().filter { it.id == EACH }
 
     private fun builder(context: Context, tap: Intent): NotificationCompat.Builder =
         NotificationCompat.Builder(context, CHANNEL)
@@ -106,7 +123,7 @@ object Notices {
             .build()
     }
 
-    private fun summary(context: Context, unseen: List<Video>): Notification {
+    private fun summary(context: Context, unseen: List<Video>, silent: Boolean): Notification {
         val title = "${unseen.size} video baru"
         val lines = NotificationCompat.InboxStyle().setSummaryText(title)
         for (video in unseen.take(MOST)) lines.addLine("${video.owner.name}: ${video.title}")
@@ -115,8 +132,7 @@ object Notices {
             .setContentText(owners(unseen))
             .setStyle(lines)
             .setGroupSummary(true)
-            // Lagu atau video yang sedang diputar tidak disela.
-            .setSilent(context.getSystemService(AudioManager::class.java).isMusicActive)
+            .setSilent(silent)
             .build()
     }
 

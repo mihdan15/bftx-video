@@ -581,7 +581,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     private fun opened(id: String) {
         store.note { it.opened(id) }
-        Notices.clear(video, id)
+        Notices.clear(video, id, store.news.value.unseen)
     }
 
     // Tombol suka, Tonton nanti, langganan, dan simpan.

@@ -1,5 +1,6 @@
-//! Permintaan alamat video, diperiksa dengan server tiruan di komputer ini:
-//! klien mana yang ditanya, dan apa yang disampaikan kalau YouTube menolak.
+//! Permintaan alamat video dan kanal, diperiksa dengan server tiruan di
+//! komputer ini: klien mana yang ditanya, dan apa yang disampaikan kalau
+//! YouTube menolak.
 
 mod server;
 
@@ -167,4 +168,27 @@ fn the_visitor_is_asked_for_once() {
     assert_eq!(server.take().len(), 1);
     assert_eq!(youtube.stream("bbbbbbbbbbb").unwrap().manifest, "https://manifest.contoh.test/IOS_PRODUCER");
     assert_eq!(server.take().len(), 3, "klien kedua memakai pengenal yang sama");
+}
+
+#[test]
+fn a_channel_name_can_lead_to_an_older_address() {
+    let server = Server::start(|asked| {
+        let endpoint = match asked.text("/url") {
+            "https://www.youtube.com/@baru" => json!({ "browseEndpoint": { "browseId": "UCbaru" } }),
+            "https://www.youtube.com/@lama" => json!({ "urlEndpoint": { "url": "https://www.youtube.com/c/lama" } }),
+            "https://www.youtube.com/c/lama" => json!({ "browseEndpoint": { "browseId": "UClama" } }),
+            "https://www.youtube.com/@berputar" => {
+                json!({ "urlEndpoint": { "url": "https://www.youtube.com/@berputar" } })
+            }
+            _ => json!({}),
+        };
+        json!({ "endpoint": endpoint }).into()
+    });
+    let youtube = Engine::for_server(server.address()).youtube;
+    for (name, id, requests) in
+        [("@baru", Some("UCbaru"), 1), ("@lama", Some("UClama"), 2), ("@berputar", None, 2), ("@kosong", None, 1)]
+    {
+        assert_eq!(youtube.resolve(name).ok().as_deref(), id, "{name}");
+        assert_eq!(server.take().len(), requests, "{name}");
+    }
 }

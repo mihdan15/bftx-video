@@ -419,12 +419,19 @@ impl Client {
 
     /// ID kanal dari nama pengenalnya, misalnya `@BlenderOfficial`.
     pub fn resolve(&self, handle: &str) -> Result<String> {
-        let answer =
-            self.web("navigation/resolve_url", json!({ "url": format!("{ORIGIN}/{handle}") }), "alamat kanal")?;
-        let id = answer.pointer("/endpoint/browseEndpoint/browseId").and_then(Value::as_str);
-        id.filter(|id| id.starts_with("UC"))
-            .map(str::to_owned)
-            .ok_or_else(|| Error::Parse("kanal tidak ditemukan".to_owned()))
+        let mut url = format!("{ORIGIN}/{handle}");
+        // Nama sebagian kanal lama dijawab dengan alamat lamanya, yang perlu
+        // ditanyakan sekali lagi.
+        for _ in 0..2 {
+            let answer = self.web("navigation/resolve_url", json!({ "url": url }), "alamat kanal")?;
+            let part = |pointer: &str| answer.pointer(pointer).and_then(Value::as_str).map(str::to_owned);
+            if let Some(id) = part("/endpoint/browseEndpoint/browseId").filter(|id| id.starts_with("UC")) {
+                return Ok(id);
+            }
+            let Some(next) = part("/endpoint/urlEndpoint/url") else { break };
+            url = next;
+        }
+        Err(Error::Parse("kanal tidak ditemukan".to_owned()))
     }
 
     pub fn playlist(&self, id: &str) -> Result<PlaylistPage> {

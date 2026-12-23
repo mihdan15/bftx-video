@@ -8,6 +8,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.media.AudioManager
 import android.os.Looper
+import androidx.lifecycle.ViewModelProvider
+import androidx.media3.session.MediaSessionService
 import coil.Coil
 import coil.ImageLoader
 import java.util.concurrent.TimeUnit
@@ -40,6 +42,10 @@ import site.bftx.video.news.Checker
 import site.bftx.video.news.NewsJob
 import site.bftx.video.news.Notices
 import site.bftx.video.play.Presence
+import site.bftx.video.ui.AppVm
+import site.bftx.video.ui.Screen
+import site.bftx.video.ui.Stage
+import site.bftx.video.ui.Tab
 
 /** Pemeriksaan di belakang layar dan notifikasinya, dengan Android buatan Robolectric dan mesin tiruan. */
 @RunWith(RobolectricTestRunner::class)
@@ -130,11 +136,54 @@ class PekerjaanTest {
         assertEquals(MainActivity.SHOW_UPLOADS, shadowOf(summary.contentIntent).savedIntent.action)
         assertEquals("bunyinya sekali untuk semuanya", first.group to Notification.GROUP_ALERT_SUMMARY, summary.group to first.groupAlertBehavior)
 
-        // Yang dibuka hilang dari daftarnya. Ringkasannya ikut hilang bersama yang terakhir.
-        Notices.clear(app, fresh[0].id)
+        // Yang dibuka hilang dari daftarnya, dan ringkasannya dihitung ulang tanpa berbunyi.
+        Notices.clear(app, fresh[0].id, fresh.drop(1))
         assertEquals(fresh.drop(1).map { it.id }.toSet() + null, shown.keys)
-        for (video in fresh.drop(1)) Notices.clear(app, video.id)
+        val after = shown.getValue(null)
+        assertEquals("2 video baru" to Notification.GROUP_ALERT_CHILDREN, text(after, Notification.EXTRA_TITLE) to after.groupAlertBehavior)
+        // Ringkasannya ikut hilang bersama yang terakhir.
+        Notices.clear(app, fresh[1].id, fresh.drop(2))
+        Notices.clear(app, fresh[2].id, emptyList())
         assertTrue(shown.isEmpty())
+    }
+
+    @Test
+    fun `yang lama memberi tempat`() {
+        val owner = Contoh.channels[0].let { Contoh.videos[0].owner.copy(id = it.id, name = it.name) }
+        fun uploaded(from: Int, count: Int) = List(count) { Contoh.videos[0].copy(id = "baru${from + it}", owner = owner, published = "@${1_766_380_000 - (from + it) * 600}") }
+        fresh = uploaded(from = 5, count = 6)
+        work()
+        assertEquals(6 + 1, shown.size)
+        fresh = uploaded(from = 0, count = 5)
+        later(7)
+        work()
+        assertEquals("lima yang baru dan tiga terbaru dari yang lama", (0..7).map { "baru$it" }.toSet() + null, shown.keys)
+        assertEquals("11 video baru", text(shown.getValue(null), Notification.EXTRA_TITLE))
+        Notices.clear(app)
+    }
+
+    @Test
+    fun `ketukannya tidak ditutup video yang tadinya di gambar kecil`() {
+        // Layanan pemutarnya tidak dijalankan di sini.
+        shadowOf(app).declareActionUnbindable(MediaSessionService.SERVICE_INTERFACE)
+        app.store.update { it.copy(checkUpdates = false) }
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start()
+        val activity = controller.get()
+        val vm = ViewModelProvider(activity)[AppVm::class.java]
+        fun stage() = vm.watch.stage(vm.hub.state.value)
+        fun shrunk(now: Boolean) = activity.onPictureInPictureModeChanged(now, activity.resources.configuration)
+
+        vm.open(Contoh.videos[0])
+        shrunk(true)
+        controller.newIntent(Intent(MainActivity.SHOW_UPLOADS))
+        shrunk(false)
+        assertEquals(Stage.MINI to Screen.Root(Tab.FOLLOWING), stage() to vm.screen)
+
+        // Dibesarkan dengan tangan, videonya kembali memenuhi halamannya.
+        shrunk(true)
+        shrunk(false)
+        assertEquals(Stage.FULL, stage())
+        controller.stop().destroy()
     }
 
     @Test
