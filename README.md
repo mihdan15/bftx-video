@@ -2,7 +2,7 @@
 
 Aplikasi menonton YouTube untuk Windows dan Android. Mesinnya ditulis dengan Rust. Bisa dipakai tanpa akun, atau masuk dengan akun Google.
 
-Versi 0.5.0, 23 Desember 2026.
+Versi 0.5.1, 23 Desember 2026.
 
 ## Unduh
 
@@ -10,16 +10,17 @@ Unduh di [video.bftx.site](https://video.bftx.site) atau di halaman [Releases](h
 
 Untuk Windows 10 dan 11:
 
-- `bftx-video-0.5.0-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
-- `bftx-video-0.5.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-video-0.5.1-windows-x64-setup.exe`: penginstal. Aplikasinya dipasang untuk akun Windows yang sedang dipakai, tanpa izin administrator. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
+- `bftx-video-0.5.1-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturannya di folder yang sama dengan versi yang dipasang.
+- `bftx-video-0.5.1-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Untuk Android 8.0 ke atas:
 
-- `bftx-video-0.5.0-android-arm64.apk`: untuk hampir semua HP.
-- `bftx-video-0.5.0-android-armv7.apk`: untuk HP lama atau HP 32 bit.
-- `bftx-video-0.5.0-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
+- `bftx-video-0.5.1-android-arm64.apk`: untuk hampir semua HP.
+- `bftx-video-0.5.1-android-armv7.apk`: untuk HP lama atau HP 32 bit.
+- `bftx-video-0.5.1-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
 
-Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya dan notifikasinya bisa tampil. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
+Exe dan penginstalnya belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya dan notifikasinya bisa tampil. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
 
 ## Fitur
 
