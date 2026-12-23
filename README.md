@@ -2,7 +2,7 @@
 
 Aplikasi menonton YouTube untuk Windows dan Android. Mesinnya ditulis dengan Rust. Bisa dipakai tanpa akun, atau masuk dengan akun Google.
 
-Versi 0.4.0, 23 Desember 2026.
+Versi 0.5.0, 23 Desember 2026.
 
 ## Unduh
 
@@ -10,16 +10,16 @@ Unduh di [video.bftx.site](https://video.bftx.site) atau di halaman [Releases](h
 
 Untuk Windows 10 dan 11:
 
-- `bftx-video-0.4.0-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
-- `bftx-video-0.4.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-video-0.5.0-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
+- `bftx-video-0.5.0-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Untuk Android 8.0 ke atas:
 
-- `bftx-video-0.4.0-android-arm64.apk`: untuk hampir semua HP.
-- `bftx-video-0.4.0-android-armv7.apk`: untuk HP lama atau HP 32 bit.
-- `bftx-video-0.4.0-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
+- `bftx-video-0.5.0-android-arm64.apk`: untuk hampir semua HP.
+- `bftx-video-0.5.0-android-armv7.apk`: untuk HP lama atau HP 32 bit.
+- `bftx-video-0.5.0-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
 
-Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
+Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya dan notifikasinya bisa tampil. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
 
 ## Fitur
 
@@ -31,9 +31,11 @@ Exe belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memp
 - Shorts diputar satu per satu di halamannya sendiri. Geser ke atas di HP, atau putar roda tetikus di Windows, untuk pindah ke Shorts berikutnya.
 - Video yang punya dub diputar dengan suara aslinya. Bahasa lain dipilih di menu setelan video atau di Pengaturan.
 - Subtitle dengan ukuran, warna, latar, tepi huruf, dan letak yang bisa diatur.
-- Antrean, playlist yang bisa diputar berurutan atau diacak, dan video berikutnya yang terputar sendiri.
+- Antrean, playlist yang bisa diputar berurutan atau diacak, video berikutnya yang terputar sendiri, dan satu video yang diulang terus.
+- Timer tidur 15 menit sampai 2 jam, atau sampai videonya selesai.
+- Video baru dari kanal langganan bisa diberitahukan, untuk semua kanal atau yang loncengnya dinyalakan. Di Windows kanalnya diperiksa selama aplikasinya terbuka, di Android juga saat aplikasinya ditutup.
 - Video mengecil ke pojok saat halaman lain dibuka, bisa digeser ke mana saja di dalam jendela, dan tetap jalan saat jendela dikecilkan ke bilah tugas.
-- Di Android, video kecilnya pindah ke atas aplikasi lain saat aplikasinya ditinggalkan, dan suaranya tetap jalan saat layar dimatikan. Di Pengaturan bisa dipilih suaranya saja, atau dijeda.
+- Di Android, video kecilnya pindah ke atas aplikasi lain saat aplikasinya ditinggalkan, dan suaranya tetap jalan saat layar dimatikan. Di Pengaturan bisa dipilih suaranya saja, atau dijeda. Layar penuhnya juga bisa dibuka dengan merenggangkan dua jari di video.
 - Tanpa akun, langganan, Tonton nanti, video disukai, dan playlist tersimpan disimpan di komputer atau HP. Video dilanjutkan dari posisi terakhirnya.
 - Tombol media di papan ketik, kontrol media Windows, kontrol di notifikasi Android, dan pintasan papan ketik seperti di situs YouTube. Daftar pintasannya ada di Pengaturan.
 
