@@ -11,8 +11,7 @@ Unduh di [video.bftx.site](https://video.bftx.site) atau di halaman [Releases](h
 Untuk Windows 10 dan 11:
 
 - `bftx-video-0.5.1-windows-x64-setup.exe`: penginstal. Aplikasinya dipasang untuk akun Windows yang sedang dipakai, tanpa izin administrator. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
-- `bftx-video-0.5.1-windows-x64.zip`: berisi `bftx-video.exe`. Ekstrak lalu jalankan. Koleksi dan pengaturannya di folder yang sama dengan versi yang dipasang.
-- `bftx-video-0.5.1-windows-x64-portabel.zip`: exe yang sama dengan `portabel.txt`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-video-0.5.1-windows-x64-portabel.zip`: tidak perlu dipasang. Ekstrak lalu jalankan `bftx-video.exe`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Untuk Android 8.0 ke atas:
 
