@@ -47,6 +47,12 @@ Versi Windows butuh Rust stable untuk `x86_64-pc-windows-msvc` dan Microsoft C++
 cargo build --release -p bftx-video-app
 ```
 
+Penginstalnya dibuat dari exe itu dengan [Inno Setup](https://jrsoftware.org/isinfo.php) 7, juga ke `target\release`:
+
+```powershell
+ISCC.exe windows\pasang.iss
+```
+
 Versi Android (8.0 ke atas) butuh JDK 17, Android SDK 36 dengan NDK r29, Gradle 8.14, dan Rust dengan target Android serta cargo-ndk. Skrip `android\bangun.ps1` mencari alat itu di folder `.tools` di sebelah folder repo, lalu membangun satu APK rilis per jenis prosesor ke `android\app\build\outputs\apk\release`. APK ditandatangani dengan kunci yang disebut di `android\keystore.properties`, yang tidak masuk git. Tanpa berkas itu dipakai kunci debug.
 
 ```powershell
@@ -75,6 +81,7 @@ cargo run -p bftx-video-core --example intip -- topik
 - `crates/app` adalah jendela Windows, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
 - `android/` adalah aplikasi Android dengan Jetpack Compose dan Media3. Ia memakai mesin yang sama lewat `crates/android`.
 - Masuknya di halaman Google sendiri, lewat WebView2 di Windows dan WebView di Android. Yang disimpan hanya kuki sesi YouTube, dan dihapus saat keluar. Di Windows kukinya dienkripsi untuk akun yang sedang dipakai, di Android dengan kunci dari Android Keystore. Pencarian dan pemutaran video selalu tanpa akun.
+- `windows` berisi skrip penginstal dan gambarnya.
 - `web` adalah situs unduhannya, berkas statis tanpa langkah pembangunan. Gambar layarnya dibuat uji `potret_situs`, dan yang di HP oleh adegan `situs` di `PotretTest`.
 
 ## Lisensi
