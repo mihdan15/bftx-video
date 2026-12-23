@@ -25,6 +25,8 @@ pub enum Icon {
     Previous,
     /// Putar lagi dari awal.
     Replay,
+    /// Dua panah yang saling menyusul, untuk mengulang terus.
+    Repeat,
     /// Lingkaran berputar selagi video dimuat.
     Loading,
     Home,
@@ -90,6 +92,8 @@ pub enum Icon {
     Trash,
     /// Panah keluar pintu, untuk keluar dari akun.
     Leave,
+    /// Panah turun ke wadah, untuk versi baru aplikasi.
+    Download,
     /// Tombol jendela.
     Minimize,
     Maximize,
@@ -277,6 +281,15 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.add(arc(at(0.5, 0.52), 0.34 * area.width(), -0.42, 0.42, stroke));
             painter.add(filled(vec![at(0.12, 0.10), at(0.16, 0.44), at(0.44, 0.30)]));
         }
+        Icon::Repeat => {
+            let upper = [(0.14, 0.50), (0.14, 0.40), (0.20, 0.31), (0.30, 0.28), (0.86, 0.28)];
+            let head = [(0.70, 0.12), (0.87, 0.28), (0.70, 0.44)];
+            for turned in [false, true] {
+                let spot = |(x, y): (f32, f32)| if turned { at(1.0 - x, 1.0 - y) } else { at(x, y) };
+                painter.add(Shape::line(upper.map(spot).to_vec(), stroke));
+                painter.add(Shape::line(head.map(spot).to_vec(), stroke));
+            }
+        }
         Icon::Shorts => {
             frame(0.22, 0.10, 0.78, 0.90);
             painter.add(filled(vec![at(0.42, 0.36), at(0.64, 0.50), at(0.42, 0.64)]));
@@ -457,6 +470,11 @@ pub fn paint_icon(painter: &Painter, area: Rect, icon: Icon, color: Color32) {
             painter.line_segment([at(0.40, 0.50), at(0.84, 0.50)], stroke);
             painter.add(Shape::line(vec![at(0.66, 0.32), at(0.84, 0.50), at(0.66, 0.68)], stroke));
         }
+        Icon::Download => {
+            painter.line_segment([at(0.50, 0.12), at(0.50, 0.60)], stroke);
+            painter.add(Shape::line(vec![at(0.30, 0.42), at(0.50, 0.62), at(0.70, 0.42)], stroke));
+            painter.add(Shape::line(vec![at(0.15, 0.66), at(0.15, 0.85), at(0.85, 0.85), at(0.85, 0.66)], stroke));
+        }
         Icon::Settings => {
             // Lingkaran dengan delapan gigi.
             let center = at(0.5, 0.5);
@@ -622,9 +640,9 @@ pub fn small_pill(ui: &mut Ui, icon: Option<Icon>, label: &str, name: &str, look
     pill(ui, icon, label, name, look, SMALL_PILL)
 }
 
-/// Lebar [`small_pill`] berikon dengan tulisan itu.
-pub fn small_pill_width(ui: &Ui, label: &str) -> f32 {
-    pill_text(ui, true, label, SMALL_PILL).1
+/// Lebar [`small_pill`] dengan tulisan itu, dengan atau tanpa ikon.
+pub fn small_pill_width(ui: &Ui, icon: bool, label: &str) -> f32 {
+    pill_text(ui, icon, label, SMALL_PILL).1
 }
 
 /// Tinggi [`small_pill`].

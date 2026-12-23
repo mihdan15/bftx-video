@@ -20,6 +20,7 @@
 //!   mengukur berapa lama sampai videonya jalan
 //! - `gulir:<titik>`, `tunjuk:<x>,<y>`, `klik:<x>,<y>`, `kanan:<x>,<y>`,
 //!   `tombol:<nama>`, `ketik:<tulisan>`
+//! - `ulangi` dan `ulangi:mati` untuk mengulang videonya begitu selesai
 //! - `tidur:<menit>`, `tidur:akhir`, dan `tidur:mati` untuk timer tidurnya
 //! - `layarpenuh` dan `layarpenuh:mati`, yang hanya mengubah isi jendela
 //! - `kecilkan` dan `kecilkan:mati`, seperti tombol kecilkan jendela
@@ -133,6 +134,7 @@ fn parse(word: &str) -> Result<Step, String> {
         "kualitas" => Step::Do(Box::new(Action::SetQuality(value.parse().ok()))),
         "subtitle" => Step::Do(Box::new(Action::ToggleCaptions)),
         "loncat" => Step::Do(Box::new(Action::Seek(f64::from(number()?)))),
+        "ulangi" => Step::Do(Box::new(Action::SetRepeat(value != "mati"))),
         "tidur" => Step::Do(Box::new(Action::SetSleep(match value {
             "mati" => None,
             "akhir" => Some(Choice::EndOfVideo),
@@ -406,6 +408,7 @@ impl Probe {
         let (snapshot, queue) = (self.app.snapshot(), self.app.queue());
         println!("  {:?} di detik {:.1} dari {:.1}", snapshot.state, snapshot.position, snapshot.length);
         println!("  timer tidur: {:?}, volume {:.2?}", self.app.sleep(), self.app.volume_in_use());
+        println!("  diulang: {}", self.app.repeat());
         println!("  antrean: {} video, sekarang nomor {}", queue.videos.len(), queue.index + 1);
         println!("  gambar di {:?}, video kecil di {:?}", self.app.picture_rect(), self.app.settings().mini);
         if let Some(reel) = self.app.reel() {

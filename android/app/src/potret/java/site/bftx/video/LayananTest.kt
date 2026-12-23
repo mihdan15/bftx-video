@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSessionService
@@ -50,8 +51,8 @@ import site.bftx.video.play.Presence
 import site.bftx.video.play.Sleep
 
 /**
- * Layanan pemutar yang sungguhan dengan timer tidurnya, dan jam yang dimajukan sendiri. Daftar segmen
- * videonya dari server kecil di komputer ini. Uji ini tidak punya dekodernya, jadi videonya berjalan
+ * Layanan pemutar yang sungguhan: timer tidur, pengulangan, dan sambungan ke video berikutnya, dengan
+ * jam yang dimajukan sendiri. Daftar segmen videonya dari server kecil di komputer ini. Uji ini tidak punya dekodernya, jadi videonya berjalan
  * tanpa gambar dan suara. Dijalankan bersama [PotretTest].
  */
 @OptIn(UnstableApi::class)
@@ -360,6 +361,83 @@ class LayananTest {
     }
 
     @Test
+    fun `video diulang tanpa menunggu saran`() {
+        play()
+        player.addMediaItem(Items.of(second, auto = true))
+        hub.repeat(true)
+        pass(100)
+        assertTrue(hub.state.value.repeat)
+        for (presence in listOf(Presence.VISIBLE, Presence.AWAY, Presence.VISIBLE)) {
+            Presence.current.value = presence
+            hub.seekTo(LENGTH - 3_000L)
+            pass(6_000)
+            assertTrue("$presence: tidak diulang", player.isPlaying && player.currentPosition < 5_000)
+            assertEquals(first.id, player.currentMediaItem?.mediaId)
+            assertNull(PlayNotes.countdown.value)
+            assertNull(PlayNotes.finished.value)
+            assertEquals(LOUD, player.volume, 0.005f)
+        }
+        // Setelah dimatikan, sarannya disambung seperti biasa.
+        hub.repeat(false)
+        hub.seekTo(LENGTH - 3_000L)
+        await("tidak ada hitungan mundur") { PlayNotes.countdown.value != null }
+        // Dinyalakan selama hitungannya berjalan: video ini diputar lagi.
+        hub.repeat(true)
+        pass(8_000)
+        assertNull(PlayNotes.countdown.value)
+        assertTrue(player.isPlaying && player.currentPosition < 10_000)
+        assertEquals(first.id, player.currentMediaItem?.mediaId)
+    }
+
+    @Test
+    fun `timer di akhir video juga menghentikan pengulangan`() {
+        play()
+        hub.repeat(true)
+        sleep(Sleep.AT_END)
+        hub.seekTo(LENGTH - 3_000L)
+        pass(6_000)
+        assertEquals(first.id, PlayNotes.finished.value)
+        assertStopped(first)
+        assertEquals(1, slept)
+        assertFalse(hub.state.value.repeat)
+        // Yang dinyalakan setelah videonya selesai langsung memutarnya lagi.
+        hub.repeat(true)
+        pass(1_000)
+        assertTrue(player.isPlaying && player.currentPosition < 5_000)
+        assertNull(PlayNotes.finished.value)
+    }
+
+    @Test
+    fun `yang diulang hanya video yang sedang dibuka`() {
+        val leaving = listOf<Pair<String, () -> Unit>>(
+            "video lain" to { hub.open(second) },
+            "playlist" to { hub.playlist(listOf(second, first), 0, "Kereta") },
+            "Shorts" to { hub.shorts(Contoh.shorts.take(2), 0, null) },
+            "video berikutnya" to {
+                hub.playNext(second)
+                pass(200)
+                hub.next()
+            },
+            "ditutup" to { hub.close() },
+        )
+        for ((name, leave) in leaving) {
+            play()
+            hub.repeat(true)
+            pass(200)
+            assertEquals(name, Player.REPEAT_MODE_ONE, player.repeatMode)
+            // Membukanya sekali lagi dan melengkapi judulnya bukan pergantian video.
+            hub.open(first, 30)
+            player.replaceMediaItem(player.currentMediaItemIndex, Items.of(first.copy(title = "Judul lain")))
+            pass(200)
+            assertEquals(name, Player.REPEAT_MODE_ONE, player.repeatMode)
+            leave()
+            pass(500)
+            assertEquals(name, Player.REPEAT_MODE_OFF, player.repeatMode)
+            assertFalse(name, hub.state.value.repeat)
+        }
+    }
+
+    @Test
     fun `video yang dijeda tidak disambung sendiri kalau gagal dimuat`() {
         fun fail() {
             val failed = PlaybackService::class.java.getDeclaredMethod("failed", PlaybackException::class.java)
@@ -376,9 +454,18 @@ class LayananTest {
         assertEquals(first.id, player.currentMediaItem?.mediaId)
         assertFalse(player.playWhenReady)
         assertEquals(first.id, PlayNotes.failure.value?.id)
-        // Yang sedang diputar tetap disambung seperti biasa.
+        // Begitu juga video yang diulang.
         hub.togglePause()
         await("tidak jalan lagi") { player.isPlaying }
+        hub.repeat(true)
+        pass(100)
+        fail()
+        pass(1_000)
+        assertEquals(first.id, player.currentMediaItem?.mediaId)
+        assertEquals(first.id, PlayNotes.failure.value?.id)
+        // Yang sedang diputar tetap disambung seperti biasa.
+        hub.repeat(false)
+        pass(100)
         fail()
         await("tidak pindah ke video berikutnya") { player.currentMediaItem?.mediaId == second.id && player.isPlaying }
     }

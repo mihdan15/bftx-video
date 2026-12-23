@@ -216,7 +216,7 @@ fun Controls(vm: AppVm, play: PlayState, video: Video, opened: Opened?, state: K
                     return@Box
                 }
                 if (state.scrub == null) {
-                    TopRow(vm, video, opened, state, above, full = true)
+                    TopRow(vm, video, opened, state, above, full = true, repeat = play.repeat)
                     val written = !fullscreen && !ended && opened != null && vm.watch.track(opened, vm.settings) != null
                     val away = if (vm.settings.captionLook.spot == CaptionSpot.TOP) GESER else -GESER
                     CentreRow(vm, play, pending, ended, state, Modifier.align(Alignment.Center).offset(y = if (written) away else 0.dp))
@@ -355,7 +355,15 @@ private fun BoxScope.SkipMark(state: Kendali) {
 
 /** Baris atas. Tombol subtitle, setelan, dan timer tidur hanya ada kalau [full]. */
 @Composable
-private fun TopRow(vm: AppVm, video: Video, opened: Opened?, state: Kendali, modifier: Modifier, full: Boolean = false) {
+private fun TopRow(
+    vm: AppVm,
+    video: Video,
+    opened: Opened?,
+    state: Kendali,
+    modifier: Modifier,
+    full: Boolean = false,
+    repeat: Boolean = false,
+) {
     val fullscreen = vm.watch.fullscreen
     Row(modifier.fillMaxWidth().padding(top = if (fullscreen) 8.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
         if (fullscreen) {
@@ -368,6 +376,13 @@ private fun TopRow(vm: AppVm, video: Video, opened: Opened?, state: Kendali, mod
             Spacer(Modifier.weight(1f))
         }
         if (full) SleepTap(vm, Modifier.height(48.dp).clip(CircleShape))
+        if (repeat) {
+            IconTap(Ikon.Berulang, "Berhenti mengulang", tint = Warna.AksenTeks) {
+                state.touched++
+                vm.hub.repeat(false)
+                vm.say("Video tidak diulang lagi")
+            }
+        }
         if (opened != null && opened.tracks.isNotEmpty()) {
             val on = vm.settings.captions
             IconTap(if (on) Ikon.Subtitel else Ikon.SubtitelMati, if (on) "Matikan subtitle" else "Nyalakan subtitle", tint = Color.White) {

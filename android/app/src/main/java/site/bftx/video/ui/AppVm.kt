@@ -106,6 +106,21 @@ data class ChannelView(
 
 data class PlaylistView(val page: Load<PlaylistPage> = Load.Loading, val list: Stretch = Stretch())
 
+/** Hasil pencarian versi baru aplikasi. */
+sealed interface UpdateState {
+    /** Belum dicari sejak aplikasi dibuka. */
+    data object Unknown : UpdateState
+
+    data object Checking : UpdateState
+
+    /** Yang sedang berjalan sudah yang terbaru. */
+    data object Latest : UpdateState
+
+    data class Newer(val version: String) : UpdateState
+
+    data object Failed : UpdateState
+}
+
 @Stable
 class AppVm(app: Application) : AndroidViewModel(app) {
     private val video = app as VideoApp
@@ -664,6 +679,42 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         runCatching { context.startActivity(intent) }.onFailure { say("Tidak ada peramban di HP ini") }
     }
 
+    // Versi baru aplikasi.
+
+    var update by mutableStateOf<UpdateState>(UpdateState.Unknown)
+        private set
+
+    /** Versi baru yang ditawarkan di beranda. */
+    val offered: String? get() = (update as? UpdateState.Newer)?.version?.takeIf { settings.checkUpdates }
+
+    /** Mencari versi baru, kalau yang terakhir sudah lewat sehari. Jam HP yang pernah salah tidak menahannya. */
+    fun checkUpdateIfDue() {
+        if (settings.checkUpdates && now() - settings.updateChecked !in 0 until UPDATE_EVERY) checkUpdate()
+    }
+
+    /** Versi baru yang sudah diketahui tetap tampil selama dicari lagi. */
+    fun checkUpdate() {
+        if (update == UpdateState.Checking) return
+        if (update !is UpdateState.Newer) update = UpdateState.Checking
+        viewModelScope.launch {
+            when (val answer = Load.of { Repo.newestVersion() }) {
+                is Load.Ready -> {
+                    val (version, newer) = answer.value
+                    update = if (newer) UpdateState.Newer(version) else UpdateState.Latest
+                    store.update { it.copy(updateChecked = now(), updateFound = version) }
+                }
+                else -> if (update == UpdateState.Checking) update = UpdateState.Failed
+            }
+        }
+    }
+
+    /** Versi baru yang ditemukan sebelum aplikasi ditutup. */
+    private suspend fun recallUpdate() {
+        val found = store.settings.value.updateFound ?: return
+        val newer = Load.of { Repo.isNewer(found) }.value == true
+        if (newer && update == UpdateState.Unknown) update = UpdateState.Newer(found)
+    }
+
     // Keterangan singkat di bawah layar.
 
     var notice by mutableStateOf<String?>(null)
@@ -697,6 +748,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { store.settings.collect { settings = it } }
         viewModelScope.launch { hub.state.collect(watch::follow) }
         viewModelScope.launch { PlayNotes.slept.collect { say("Timer tidur selesai") } }
+        viewModelScope.launch { recallUpdate() }
         akun.reopen { load(screen) }
     }
 
@@ -709,6 +761,9 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         private const val SUGGEST_MS = 150L
         private const val NOTICE_MS = 2_600L
         private const val MAX_QUERY = 120
+
+        /** Jarak antara dua pencarian versi baru, dalam detik. */
+        private const val UPDATE_EVERY = 24 * 60 * 60L
         private val BLANK = Regex("""\s+""")
 
         fun now(): Long = System.currentTimeMillis() / 1000

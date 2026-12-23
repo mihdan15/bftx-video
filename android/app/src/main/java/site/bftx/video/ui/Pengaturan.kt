@@ -40,9 +40,11 @@ import site.bftx.video.data.Bahasa
 import site.bftx.video.data.CaptionLook
 import site.bftx.video.data.Leaving
 import site.bftx.video.data.SoundChoice
+import site.bftx.video.data.relative
 import site.bftx.video.play.Quality
 
-private const val SITUS = "https://video.bftx.site"
+/** Situs aplikasi, tempat versi barunya diunduh. */
+const val SITUS = "https://video.bftx.site"
 private const val KODE = "https://github.com/mihdan15/bftx-video"
 
 @Composable
@@ -122,9 +124,17 @@ fun SettingsScreen(vm: AppVm) {
                 if (count > 0) Pill("Hapus $count video dari riwayat", look = PillLook.QUIET) { asking = true }
             }
 
+            Group("Aplikasi")
+            VersionRow(vm)
+            Toggle(
+                "Beri tahu kalau ada versi baru",
+                "Sekali sehari aplikasi melihat nomor versi terbaru di GitHub.",
+                settings.checkUpdates,
+            ) { on -> vm.store.update { it.copy(checkUpdates = on) } }
+
             Group("Tentang")
             Text(
-                "BFTX Video ${VideoApp.version(context)}. Aplikasi ini membaca YouTube seperti peramban, dengan atau tanpa akun. " +
+                "Aplikasi ini membaca YouTube seperti peramban, dengan atau tanpa akun. " +
                     "Aplikasi ini bukan buatan YouTube atau Google, dan tidak didukung oleh keduanya.",
                 style = Gaya.Biasa,
             )
@@ -136,6 +146,31 @@ fun SettingsScreen(vm: AppVm) {
         }
     }
     if (asking) ClearHistory(vm) { asking = false }
+}
+
+/** Versi yang terpasang, dan apakah ada yang lebih baru. */
+@Composable
+private fun VersionRow(vm: AppVm) {
+    val context = LocalContext.current
+    val (text, button) = when (val update = vm.update) {
+        UpdateState.Unknown -> {
+            val checked = vm.settings.updateChecked
+            val ago = relative(checked, System.currentTimeMillis() / 1000).lowercase()
+            (if (checked == 0L) "Versi baru belum pernah dicek." else "Versi baru terakhir dicek $ago.") to "Cek versi baru"
+        }
+        UpdateState.Checking -> "Mencari versi baru di GitHub." to "Cek versi baru"
+        UpdateState.Latest -> "Ini versi terbaru." to "Cek lagi"
+        UpdateState.Failed -> "Versi baru tidak bisa dicek. Periksa sambungan internet." to "Cek lagi"
+        is UpdateState.Newer -> "Versi ${update.version} sudah bisa diunduh." to "Buka halaman unduhan"
+    }
+    val newer = vm.update is UpdateState.Newer
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Text("Versi ${VideoApp.version(context)}", style = Gaya.Utama)
+        Text(text, style = Gaya.Kecil, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
+        Pill(button, look = if (newer) PillLook.FULL else PillLook.QUIET) {
+            if (newer) vm.openOutside(context, SITUS) else vm.checkUpdate()
+        }
+    }
 }
 
 @Composable

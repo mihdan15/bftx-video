@@ -161,7 +161,7 @@ fn shorts(engine: &Arc<Engine>, first: Option<&String>) -> Result<(), String> {
     pace.set_height(1000);
     let stash = Arc::new(Stash::default());
     let open = || -> Result<Player, String> {
-        let player = Player::new(None, Arc::clone(&pace), || {})?;
+        let mut player = Player::new(None, Arc::clone(&pace), || {})?;
         player.set_volume(0.0, true);
         player.set_repeat(true);
         Ok(player)

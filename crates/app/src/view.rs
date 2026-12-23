@@ -15,12 +15,13 @@ use bftx_video_core::model::{
     Channel, ChannelFeed, ChannelPage, ChannelTab, Comments, Details, Filter, Playlist, PlaylistPage, SearchPage,
     Shelf, Topic, Video,
 };
+use bftx_video_core::update;
 use bftx_video_core::youtube::{CaptionTrack, Cue, Storyboard};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Area, Color32, CursorIcon, Event, Frame, Id, Key, Label, Layout, Margin, Modifiers, Order,
-    PointerButton, Popup, Rect, ResizeDirection, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder,
-    Vec2, layers::ShapeIdx, pos2, vec2,
+    PointerButton, Popup, Rect, ResizeDirection, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextEdit,
+    Ui, UiBuilder, Vec2, WidgetInfo, layers::ShapeIdx, pos2, vec2,
 };
 
 use crate::account::{self, AccountState};
@@ -213,6 +214,20 @@ impl Watching {
     }
 }
 
+/// Hasil pencarian versi baru aplikasi.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UpdateState {
+    /// Belum dicari sejak aplikasi dibuka.
+    #[default]
+    Unknown,
+    Checking,
+    /// Yang sedang berjalan sudah yang terbaru.
+    Latest,
+    /// Nomor versi yang lebih baru.
+    Newer(String),
+    Failed,
+}
+
 /// Semua yang dibaca tampilan pada satu bingkai.
 pub struct Content<'a> {
     pub route: &'a Route,
@@ -238,6 +253,7 @@ pub struct Content<'a> {
     pub start_menu: bool,
     /// Folder tempat pengaturan dan koleksi disimpan, kalau ada.
     pub data_folder: Option<&'a Path>,
+    pub update: &'a UpdateState,
     pub watching: Option<&'a Watching>,
     pub queue: &'a Queue,
     /// Deretan Shorts di halaman ini.
@@ -245,6 +261,8 @@ pub struct Content<'a> {
     /// Video yang akan diputar sesudah ini, dan sisa hitungan mundurnya dalam
     /// detik.
     pub countdown: Option<(&'a Video, f64)>,
+    /// Video yang sedang ditonton diulang terus.
+    pub repeat: bool,
     /// Timer tidur yang sedang berjalan.
     pub sleep: Option<sleep::Shown>,
     pub player: &'a Snapshot,
@@ -328,6 +346,9 @@ pub enum Action {
     Previous,
     /// Batalkan hitungan mundur ke video berikutnya.
     StopCountdown,
+    /// Ulangi video yang sedang ditonton begitu selesai, sampai video lain
+    /// dibuka.
+    SetRepeat(bool),
     /// Pasang timer tidur, atau matikan kalau kosong.
     SetSleep(Option<sleep::Choice>),
     SetWide(bool),
@@ -359,6 +380,9 @@ pub enum Action {
     SetKeepHistory(bool),
     SetStartMenu(bool),
     OpenDataFolder,
+    /// Cari versi baru aplikasi sekarang.
+    CheckUpdate,
+    SetCheckUpdates(bool),
     /// Buka halaman masuk Google.
     SignIn,
     CancelSignIn,
@@ -933,10 +957,19 @@ fn sidebar(
         item(ui, topic_icon(topic), topic.name(), Action::Go(Route::Topic(topic)));
     }
 
-    // Pengaturan menempati dasar sisi kiri.
-    let bottom = Rect::from_min_max(pos2(whole.left(), whole.bottom() - ROW), whole.max);
+    // Pengaturan menempati dasar sisi kiri, dengan versi baru di atasnya.
+    let newer = match content.update {
+        UpdateState::Newer(version) if content.settings.check_updates => Some(version),
+        _ => None,
+    };
+    let height = if newer.is_some() { 2.0 * ROW + 4.0 } else { ROW };
+    let bottom = Rect::from_min_max(pos2(whole.left(), whole.bottom() - height), whole.max);
     let mut foot = ui.new_child(UiBuilder::new().max_rect(bottom).layout(Layout::top_down(Align::Min)));
+    let download = newer.is_some_and(|version| update_item(&mut foot, version, rail).clicked());
     item(&mut foot, Icon::Settings, "Pengaturan", Action::Go(Route::Settings));
+    if download {
+        actions.push(Action::OpenOutside(update::WEBSITE.to_owned()));
+    }
 
     // Kanal langganan mengisi sisanya, sebanyak yang muat.
     const CHANNEL: f32 = 40.0;
@@ -981,6 +1014,27 @@ fn sidebar(
         }
     }
     highlight.show(ui, slot, whole, active);
+}
+
+/// Baris versi baru di sisi kiri. `rail` hanya menampilkan ikonnya.
+fn update_item(ui: &mut Ui, version: &str, rail: bool) -> Response {
+    const ROW: f32 = 42.0;
+    const ICON: f32 = 18.0;
+    let label = format!("Versi {version} tersedia");
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 12, theme::PINK.gamma_multiply(0.18 + 0.14 * widgets::lit(ui, &response)));
+    let left = if rail { rect.center().x - ICON / 2.0 } else { rect.left() + 16.0 };
+    let icon = Rect::from_min_size(pos2(left, rect.center().y - ICON / 2.0), Vec2::splat(ICON));
+    widgets::paint_icon(painter, icon, Icon::Download, theme::ACCENT);
+    widgets::focus_ring(ui, &response, rect, 12.0);
+    let hint = if rail { label.as_str() } else { "Buka halaman unduhan" };
+    if !rail {
+        let name = Rect::from_min_max(pos2(icon.right() + 14.0, rect.top()), rect.max - vec2(8.0, 0.0));
+        parts::text_in(ui, name, Align::Min, RichText::new(&label).font(theme::semibold(14.0)).color(theme::TEXT));
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint)
 }
 
 /// Pemberitahuan singkat di bawah jendela, misalnya "Tautan disalin".

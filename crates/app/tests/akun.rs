@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use bftx_video_app::App;
 use bftx_video_app::account::{AccountState, Personal, Section};
-use bftx_video_app::store::{Library, Store};
+use bftx_video_app::store::{Library, Settings, Store};
 use bftx_video_app::view::{Action, Load, Route};
 use bftx_video_core::Engine;
 use bftx_video_core::account::Session;
@@ -220,7 +220,10 @@ impl Scene {
         library.lists.set_later(&some_video("lokal---001"), true);
         let channel = Channel { id: "UClokal".to_owned(), name: "Kanal Lokal".to_owned(), ..Channel::default() };
         library.lists.set_following(&channel, true);
-        Store::at(folder.clone()).save_library(&library).unwrap();
+        let store = Store::at(folder.clone());
+        store.save_library(&library).unwrap();
+        // Yang diperiksa di sini hanya permintaan ke YouTube.
+        store.save_settings(&Settings { check_updates: false, ..Settings::default() }).unwrap();
 
         let site = Arc::new(Site::default());
         let for_server = Arc::clone(&site);

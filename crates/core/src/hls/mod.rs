@@ -79,6 +79,12 @@ struct Picture {
     url: String,
 }
 
+/// Kekerasan suara yang dianggap wajar oleh YouTube, dalam LUFS. Yang lebih
+/// keras dari ini dipelankan, supaya volumenya tidak melompat antarvideo.
+const REFERENCE_LUFS: f32 = -14.0;
+/// Paling banyak suaranya dipelankan sekian desibel.
+const MOST_DAMPING_DB: f32 = 12.0;
+
 /// Daftar utama yang sudah siap diberikan ke pemutar.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Master {
@@ -103,6 +109,14 @@ impl Master {
     /// Suara ke-`index`, atau yang asli kalau tidak ada.
     pub fn sound(&self, index: usize) -> Option<&Sound> {
         self.sounds.get(index).or(self.sounds.first())
+    }
+
+    /// Pengali volume untuk suara ke-`sound`, dari 0 sampai 1. Yang lebih keras
+    /// dari biasanya dipelankan, yang pelan dibiarkan.
+    pub fn gain(&self, sound: usize) -> f32 {
+        let loudness = self.sound(sound).and_then(|sound| sound.loudness).or(self.loudness);
+        let excess = loudness.filter(|loudness| loudness.is_finite()).unwrap_or(REFERENCE_LUFS) - REFERENCE_LUFS;
+        10.0_f32.powf(-excess.clamp(0.0, MOST_DAMPING_DB) / 20.0)
     }
 
     /// Alamat daftar segmen varian dengan bandwidth itu.
@@ -479,6 +493,25 @@ https://m.contoh.test/itag/628.m3u8
         ("xx", "Klingon - dubbed", 3),
         ("en-US", "American English - original", 4),
     ];
+
+    #[test]
+    fn loud_videos_are_turned_down() {
+        let of = |loudness: Option<f32>, own: &[Option<f32>]| Master {
+            loudness,
+            sounds: own.iter().map(|&loudness| Sound { loudness, ..sound("", String::new()) }).collect(),
+            ..Master::default()
+        };
+        let gain = |loudness: f32| of(Some(loudness), &[]).gain(0);
+        assert_eq!((gain(-14.0), gain(-23.5), of(None, &[]).gain(0)), (1.0, 1.0, 1.0), "yang pelan dibiarkan");
+        assert!((gain(-8.0) - 0.501).abs() < 0.001, "6 dB lebih keras: setengahnya");
+        assert_eq!(gain(0.0), gain(-2.0), "paling banyak 12 dB");
+        assert_eq!(gain(f32::NAN), 1.0);
+
+        // Tiap dub punya angkanya sendiri. Yang tidak punya memakai angka
+        // videonya.
+        let dubbed = of(Some(-8.0), &[Some(-14.0), None, Some(-2.0)]);
+        assert_eq!([0, 1, 2, 9].map(|index| dubbed.gain(index)), [1.0, gain(-8.0), gain(-2.0), 1.0]);
+    }
 
     #[test]
     fn the_original_sound_comes_first() {

@@ -27,8 +27,8 @@ use bftx_video_app::sleep::{self, Choice};
 use bftx_video_app::store::{Library, Settings};
 use bftx_video_app::theme;
 use bftx_video_app::view::{
-    self, Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState,
-    Watching, WindowAction,
+    self, Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView,
+    UpdateState, ViewState, Watching, WindowAction,
 };
 use bftx_video_core::Engine;
 use bftx_video_core::model::{
@@ -70,10 +70,12 @@ struct Setup {
     settings: Settings,
     start_menu: bool,
     data_folder: Option<PathBuf>,
+    update: UpdateState,
     watching: Option<Watching>,
     queue: Queue,
     reel: Option<Reel>,
     countdown: Option<(Video, f64)>,
+    repeat: bool,
     sleep: Option<sleep::Shown>,
     player: Snapshot,
     /// Gambar videonya. Kosong selama belum ada gambar yang datang.
@@ -103,10 +105,12 @@ impl Default for Setup {
             settings: Settings::default(),
             start_menu: true,
             data_folder: None,
+            update: UpdateState::Unknown,
             watching: None,
             queue: Queue::default(),
             reel: None,
             countdown: None,
+            repeat: false,
             sleep: None,
             player: Snapshot { rate: 1.0, ..Snapshot::default() },
             picture: None,
@@ -152,10 +156,12 @@ impl eframe::App for Scene {
             settings: &setup.settings,
             start_menu: setup.start_menu,
             data_folder: setup.data_folder.as_deref(),
+            update: &setup.update,
             watching: setup.watching.as_ref(),
             queue: &setup.queue,
             reel: setup.reel.as_ref(),
             countdown: setup.countdown.as_ref().map(|(video, left)| (video, *left)),
+            repeat: setup.repeat,
             sleep: setup.sleep,
             player: &setup.player,
             picture: self.texture.as_ref().map(picture),
@@ -620,6 +626,27 @@ fn sidebar_and_history_buttons_navigate() {
     harness.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
     harness.run_ok();
     assert_eq!(taken(&mut harness), [Action::Forward, Action::Back]);
+}
+
+#[test]
+fn a_new_version_is_offered_in_the_sidebar() {
+    const OFFER: &str = "Versi 9.9.9 tersedia";
+    let setup = Setup { update: UpdateState::Newer("9.9.9".to_owned()), library: used_library(), ..Setup::default() };
+    for size in [WINDOW, SMALLEST] {
+        let mut harness = harness_sized(Setup { update: setup.update.clone(), ..Setup::default() }, size);
+        harness.run_ok();
+        press(&mut harness, OFFER);
+        press(&mut harness, "Pengaturan");
+        let site = Action::OpenOutside("https://video.bftx.site".to_owned());
+        assert_eq!(taken(&mut harness), [site, Action::Go(Route::Settings)]);
+    }
+    // Kanal langganan tetap tampil di atasnya.
+    let mut offered = harness(setup);
+    offered.run_ok();
+    assert!(has_button(&offered, "Senja Kala") && has_button(&offered, OFFER));
+    offered.state_mut().setup.settings.check_updates = false;
+    offered.run_ok();
+    assert!(!has_button(&offered, OFFER), "pemberitahuannya dimatikan");
 }
 
 #[test]
@@ -1154,6 +1181,36 @@ fn settings_send_their_choices() {
     );
 }
 
+#[test]
+fn settings_tell_whether_there_is_a_new_version() {
+    let mut harness = harness_sized(Setup { route: Route::Settings, ..Setup::default() }, TALL);
+    let states = [
+        (UpdateState::Unknown, "Versi baru belum pernah dicek.", "Cek versi baru"),
+        (UpdateState::Latest, "Ini versi terbaru.", "Cek lagi"),
+        (UpdateState::Failed, "Versi baru tidak bisa dicek. Periksa sambungan internet.", "Cek lagi"),
+    ];
+    for (state, about, button) in states {
+        harness.state_mut().setup.update = state;
+        harness.run_ok();
+        assert!(says(&harness, about), "{about}");
+        press(&mut harness, button);
+        assert_eq!(taken(&mut harness), [Action::CheckUpdate]);
+    }
+    harness.state_mut().setup.update = UpdateState::Checking;
+    harness.run_ok();
+    assert!(says(&harness, "Mencari versi baru di GitHub."));
+    press(&mut harness, "Cek versi baru");
+    assert_eq!(taken(&mut harness), [], "sudah sedang dicari");
+
+    harness.state_mut().setup.update = UpdateState::Newer("9.9.9".to_owned());
+    harness.run_ok();
+    assert!(says(&harness, "Versi 9.9.9 sudah bisa diunduh."));
+    press(&mut harness, "Buka halaman unduhan");
+    press_role(&mut harness, Role::Switch, "Beri tahu kalau ada versi baru");
+    let site = Action::OpenOutside("https://video.bftx.site".to_owned());
+    assert_eq!(taken(&mut harness), [site, Action::SetCheckUpdates(false)]);
+}
+
 /// Suara dan tampilan yang dipilih saat menonton juga terlihat di Pengaturan.
 #[test]
 fn settings_show_what_was_chosen_while_watching() {
@@ -1273,6 +1330,15 @@ fn wake_controls(harness: &mut Harness<'_, Scene>) {
     harness.hover_at(pos2(400.0, 250.0));
     harness.step();
     harness.hover_at(pos2(404.0, 252.0));
+    harness.run_steps(4);
+}
+
+/// Seperti [`wake_controls`], di halaman Shorts.
+fn wake_shorts(harness: &mut Harness<'_, Scene>) {
+    let center = WINDOW.to_pos2() * 0.5 + vec2(112.0, 0.0);
+    harness.hover_at(center);
+    harness.step();
+    harness.hover_at(center + vec2(3.0, 2.0));
     harness.run_steps(4);
 }
 
@@ -1451,6 +1517,34 @@ fn the_moon_shows_the_time_left_and_opens_the_choices() {
 }
 
 #[test]
+fn a_video_can_be_repeated_until_told_otherwise() {
+    let mut harness = harness(on_watch_page());
+    wake_controls(&mut harness);
+    assert!(!has_button(&harness, "Berhenti mengulang"), "tandanya hanya tampil selama diulang");
+    press(&mut harness, "Setelan video");
+    press(&mut harness, "Ulangi video");
+    harness.state_mut().setup.repeat = true;
+    harness.run_steps(2);
+    // Menunya tetap terbuka, jadi bisa langsung dimatikan lagi.
+    press(&mut harness, "Ulangi video");
+    press(&mut harness, "Berhenti mengulang");
+    let expected = [true, false, false].map(Action::SetRepeat);
+    assert_eq!(taken(&mut harness), expected);
+
+    // Siaran langsung tidak punya akhir, dan Shorts selalu diulang.
+    let live = Snapshot { live: true, ..playing() };
+    let mut harness = crate::harness(Setup { player: live, ..on_watch_page() });
+    wake_controls(&mut harness);
+    press(&mut harness, "Setelan video");
+    assert!(has_button(&harness, "Timer tidur") && !has_button(&harness, "Ulangi video"), "siaran langsung");
+    let mut harness = crate::harness(on_shorts());
+    harness.run_ok();
+    wake_shorts(&mut harness);
+    press(&mut harness, "Setelan video");
+    assert!(has_button(&harness, "Timer tidur") && !has_button(&harness, "Ulangi video"), "Shorts");
+}
+
+#[test]
 fn only_videos_that_end_can_stop_at_their_end() {
     let live = Snapshot { live: true, ..playing() };
     let mut harness = harness(Setup { player: live, sleep: Some(RUNNING), ..on_watch_page() });
@@ -1463,11 +1557,7 @@ fn only_videos_that_end_can_stop_at_their_end() {
     // Shorts diulang sampai digeser.
     let mut harness = crate::harness(Setup { sleep: Some(RUNNING), ..on_shorts() });
     harness.run_ok();
-    let center = WINDOW.to_pos2() * 0.5 + vec2(112.0, 0.0);
-    harness.hover_at(center);
-    harness.step();
-    harness.hover_at(center + vec2(3.0, 2.0));
-    harness.run_steps(4);
+    wake_shorts(&mut harness);
     press(&mut harness, "Timer tidur: video berhenti dalam 29:32");
     assert!(offers(&harness, "2 jam") && !offers(&harness, "Akhir video ini"), "Shorts");
 }
@@ -2425,6 +2515,7 @@ fn potret() {
         let checking = personal.is_waiting(Section::Latest);
         Setup { route, checking, library: used_library(), can_go_back: true, ..signed_in(personal) }
     };
+    let offering = |setup: Setup| Setup { update: UpdateState::Newer("0.5.0".to_owned()), ..setup };
     let mut unreachable = arriving();
     unreachable.progress = bahan::SECTIONS.map(|section| (section, failed())).into();
     unreachable.lists.later = bahan::recommended()[2..7].to_vec();
@@ -2532,6 +2623,19 @@ fn potret() {
             WINDOW,
             Setup { sleep: Some(sleep::Shown { choice: Choice::EndOfVideo, left: None }), ..on_watch_page() },
         ),
+        ("81-versi-baru", WINDOW, offering(Setup { library: used_library(), ..at_home() })),
+        ("82-terkecil-versi-baru", SMALLEST, offering(at_home())),
+        ("83-pengaturan-versi-baru", vec2(1240.0, 2300.0), offering(settings())),
+        ("84-tonton-ulangi", WINDOW, Setup { repeat: true, ..on_watch_page() }),
+        (
+            "85-terkecil-ulangi-timer",
+            SMALLEST,
+            Setup {
+                repeat: true,
+                sleep: Some(sleep::Shown { choice: Choice::After(120), left: Some(7012) }),
+                ..on_watch_page()
+            },
+        ),
     ];
     // Misalnya "16,17" untuk menggambar dua saja.
     let only = std::env::var("BFTX_VIDEO_POTRET_HANYA").unwrap_or_default();
@@ -2547,7 +2651,8 @@ fn potret() {
         match name {
             "01-beranda" | "16-tonton" | "24-layar-penuh" | "26-terkecil-tonton" => wake_controls(&mut harness),
             "58-layar-penuh-atas" | "76-layar-penuh-timer" | "77-terkecil-timer" => wake_controls(&mut harness),
-            "74-tonton-timer" | "80-tonton-timer-akhir" => {
+            "85-terkecil-ulangi-timer" => wake_controls(&mut harness),
+            "74-tonton-timer" | "80-tonton-timer-akhir" | "84-tonton-ulangi" => {
                 wake_controls(&mut harness);
                 press(&mut harness, "Setelan video");
             }

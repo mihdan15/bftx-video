@@ -49,7 +49,7 @@ use bftx_video_core::model::{
     PlaylistPage, SearchPage, Shelf, Topic, Video, credit, short_views,
 };
 use bftx_video_core::youtube::{CaptionTrack, Client, Cue, Link, parse_link};
-use bftx_video_core::{Engine, Error, Playable, time};
+use bftx_video_core::{Engine, Error, Playable, time, update};
 use eframe::egui_wgpu::{RenderState, WgpuSetup, WgpuSetupCreateNew};
 use eframe::{egui, wgpu};
 
@@ -63,8 +63,8 @@ use crate::reel::{Answer, Question, Reel};
 use crate::sleep::{Choice, Timer};
 use crate::store::{Library, Lists, SavedAccount, Settings, Store};
 use crate::view::{
-    Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, ViewState,
-    Watching, WindowAction,
+    Action, ChannelView, Content, Failure, Home, Load, PlaylistView, Replies, Route, Search, TabView, UpdateState,
+    ViewState, Watching, WindowAction,
 };
 
 /// Nama aplikasi, dipakai untuk judul jendela.
@@ -157,6 +157,10 @@ const RECORD_EVERY: Duration = Duration::from_secs(5);
 const WRITE_EVERY: Duration = Duration::from_secs(30);
 /// Beranda dan topik dimuat ulang kalau sudah lebih lama dari ini.
 const TOPICS_AGE: Duration = Duration::from_secs(40 * 60);
+/// Versi baru aplikasi dicari tiap sekian lama, dan lebih cepat kalau tadi
+/// gagal.
+const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const UPDATE_RETRY: Duration = Duration::from_secs(60 * 60);
 /// Unggahan langganan diperiksa lagi kalau sudah lebih lama dari ini.
 const LATEST_AGE: Duration = Duration::from_secs(15 * 60);
 /// Bagian Koleksi milik akun dimuat ulang saat halamannya dibuka, kalau sudah
@@ -298,6 +302,8 @@ enum Request {
         mark: Mark,
         on: bool,
     },
+    /// Nomor versi aplikasi yang terakhir dirilis.
+    Update,
 }
 
 /// Video yang siap dipasang ke pemutar.
@@ -383,6 +389,7 @@ enum Arrival {
         on: bool,
         done: bool,
     },
+    Update(Result<String, String>),
     /// Pemutar Windows selesai dibuka.
     Player(Result<Box<Player>, String>),
     /// Pemutar kedua, untuk Shorts berikutnya, selesai dibuka.
@@ -452,6 +459,7 @@ impl Request {
                 let done = mark.send(youtube, on).is_ok();
                 Arrival::Mark { turn, mark, on, done }
             }
+            Request::Update => Arrival::Update(engine.latest_version().map_err(|err| err.to_string())),
         }
     }
 
@@ -479,6 +487,7 @@ impl Request {
             }
             Request::Section { turn, section } => Arrival::Section { turn, section, portion: failed(detail) },
             Request::Mark { turn, mark, on } => Arrival::Mark { turn, mark, on, done: false },
+            Request::Update => Arrival::Update(Err(detail.to_owned())),
         }
     }
 }
@@ -572,6 +581,13 @@ fn following<'a>(related: &'a [Video], seen: &HashSet<&str>) -> Option<&'a Video
     use bftx_video_core::model::Broadcast;
     let fresh = related.iter().find(|video| video.broadcast == Broadcast::No && !seen.contains(video.id.as_str()));
     fresh.or_else(|| related.iter().find(|video| video.broadcast == Broadcast::No))
+}
+
+/// Sisa waktu sampai pekerjaan yang terakhir selesai pada `last`, dalam detik
+/// sejak 1970, dikerjakan lagi. Kalau `last` di masa depan, jam komputernya
+/// pernah salah, jadi langsung dikerjakan.
+fn until_due(last: u64, every: Duration, now: u64) -> Duration {
+    now.checked_sub(last).map_or(Duration::ZERO, |passed| every.saturating_sub(Duration::from_secs(passed)))
 }
 
 /// Bahan beranda yang disusun dari topik.
@@ -750,6 +766,8 @@ pub struct App {
     start_from: f64,
     queue: Queue,
     countdown: Option<Countdown>,
+    /// Ulangi video yang sedang ditonton begitu selesai.
+    repeat: bool,
     /// Timer tidur yang sedang berjalan.
     sleep: Option<Timer>,
     /// Sampai kapan suaranya tetap senyap setelah timer itu menjeda videonya.
@@ -767,6 +785,10 @@ pub struct App {
     /// Kapan kualitasnya disesuaikan setelah gambarnya membesar.
     sharpen_at: Option<Instant>,
     awake: bool,
+
+    update: UpdateState,
+    /// Kapan versi baru dicari lagi.
+    update_due: Instant,
 
     media: Option<MediaControls>,
     media_tried: bool,
@@ -798,6 +820,11 @@ impl App {
         let pace = Arc::new(Pace::new(settings.speed));
         pace.set_wanted(settings.quality);
         let now = Instant::now();
+        let update_due = now + until_due(settings.update_checked, UPDATE_EVERY, time::now());
+        let update = match &settings.update_found {
+            Some(found) if update::is_newer(found, update::RUNNING) => UpdateState::Newer(found.clone()),
+            _ => UpdateState::Unknown,
+        };
         let mut app = App {
             engine,
             pace,
@@ -855,6 +882,7 @@ impl App {
             start_from: 0.0,
             queue: Queue::default(),
             countdown: None,
+            repeat: false,
             sleep: None,
             hushed: None,
             ended: false,
@@ -866,6 +894,8 @@ impl App {
             height: 0,
             sharpen_at: None,
             awake: false,
+            update,
+            update_due,
             media: None,
             media_tried: false,
             title: NAME.to_owned(),
@@ -943,6 +973,10 @@ impl App {
         &self.settings
     }
 
+    pub fn update(&self) -> &UpdateState {
+        &self.update
+    }
+
     pub fn images(&self) -> &Images {
         &self.images
     }
@@ -950,6 +984,11 @@ impl App {
     /// Keadaan pemutar saat ini.
     pub fn snapshot(&self) -> Snapshot {
         self.player.as_ref().map(|player| player.snapshot()).unwrap_or_default()
+    }
+
+    /// Video yang sedang ditonton diulang terus.
+    pub fn repeat(&self) -> bool {
+        self.repeat
     }
 
     /// Timer tidur yang sedang berjalan.
@@ -989,7 +1028,19 @@ impl App {
         self.follow_player(ctx, &snapshot);
         self.follow_reel(ctx, &snapshot);
         self.follow_sleep(ctx, &snapshot);
+        let repeats = self.repeats();
+        if let Some(player) = &mut self.player {
+            player.set_repeat(repeats);
+        }
         self.count_down(ctx);
+        if self.settings.check_updates {
+            let wait = self.update_due.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                self.check_update();
+            } else {
+                ctx.request_repaint_after(wait);
+            }
+        }
 
         let title = window_title(self.watching.as_ref().map(|watching| &watching.video));
         if title != self.title {
@@ -1079,6 +1130,7 @@ impl App {
             settings: &self.settings,
             start_menu: self.store.wants_start_menu(&self.settings),
             data_folder: self.store.folder(),
+            update: &self.update,
             watching: self.watching.as_ref(),
             queue: &self.queue,
             reel: match &self.route {
@@ -1086,6 +1138,7 @@ impl App {
                 _ => None,
             },
             countdown,
+            repeat: self.repeat,
             sleep: self.sleep(),
             player: &snapshot,
             picture,
@@ -1197,14 +1250,21 @@ impl App {
         self.library_changed = true;
     }
 
+    /// Shorts diulang sampai digeser, dan video lain kalau diminta. Timer tidur
+    /// yang menunggu akhir videonya didahulukan.
+    fn repeats(&self) -> bool {
+        self.reeling.is_some() || self.repeat && !self.stops_at_the_end()
+    }
+
     /// Video selesai. Antrean dilanjutkan, atau hitungan mundur ke video
-    /// terkait dimulai. Shorts diulang sampai digeser.
+    /// terkait dimulai.
     fn finished(&mut self) {
-        if self.reeling.is_some() {
+        if self.repeats() {
             return self.seek(0.0);
         }
         if self.stops_at_the_end() {
             self.sleep = None;
+            self.repeat = false;
             return self.view.say(&self.ctx, SLEPT);
         }
         if let Some(next) = self.queue.next().cloned() {
@@ -1340,6 +1400,7 @@ impl App {
             self.record(&last);
         }
         self.countdown = None;
+        self.repeat = false;
         self.waiting_source = None;
         self.playable = None;
         self.sharpen_at = None;
@@ -1443,7 +1504,7 @@ impl App {
     fn set_up(&self, player: &mut Player) {
         player.set_volume(self.volume(), self.settings.muted);
         player.set_rate(self.settings.rate);
-        player.set_repeat(self.reeling.is_some());
+        player.set_repeat(self.repeats());
     }
 
     /// Membuka sebuah deretan Shorts di halamannya.
@@ -1475,9 +1536,6 @@ impl App {
         let Some(video) = self.reels.get(&number).and_then(Reel::current).cloned() else { return };
         self.reeling = Some(number);
         self.stash = Some(Arc::default());
-        if let Some(player) = &self.player {
-            player.set_repeat(true);
-        }
         self.switch_to(video, 0.0);
         self.details_at = Some(Instant::now() + SKIM);
         self.ask_to_open();
@@ -1617,9 +1675,6 @@ impl App {
         self.stop_video();
         self.reeling = None;
         self.stash = None;
-        if let Some(player) = &self.player {
-            player.set_repeat(false);
-        }
         self.retired = Some(std::mem::take(&mut self.behind));
         self.ctx.request_repaint();
     }
@@ -1902,6 +1957,13 @@ impl App {
                 }
             }
             Action::StopCountdown => self.countdown = None,
+            Action::SetRepeat(on) => {
+                self.repeat = on;
+                // Yang sudah selesai langsung diputar lagi.
+                if on && self.ended {
+                    self.seek(0.0);
+                }
+            }
             Action::SetSleep(choice) => {
                 self.sleep = choice.map(|choice| Timer::start(choice, Instant::now()));
                 self.hushed = None;
@@ -2004,6 +2066,11 @@ impl App {
                     let _ = std::fs::create_dir_all(folder);
                     let _ = std::process::Command::new("explorer").arg(folder).spawn();
                 }
+            }
+            Action::CheckUpdate => self.check_update(),
+            Action::SetCheckUpdates(on) => {
+                self.settings.check_updates = on;
+                self.save_settings();
             }
             Action::SignIn => self.start_sign_in(),
             Action::CancelSignIn => self.cancel_sign_in(),
@@ -2607,6 +2674,34 @@ impl App {
         }
     }
 
+    /// Mencari versi baru aplikasi. Versi baru yang sudah diketahui tetap
+    /// tampil selama itu.
+    fn check_update(&mut self) {
+        self.update_due = Instant::now() + UPDATE_EVERY;
+        if self.update == UpdateState::Checking {
+            return;
+        }
+        if !matches!(self.update, UpdateState::Newer(_)) {
+            self.update = UpdateState::Checking;
+        }
+        self.send(Request::Update);
+    }
+
+    fn accept_update(&mut self, found: Result<String, String>) {
+        let Ok(found) = found else {
+            self.update_due = Instant::now() + UPDATE_RETRY;
+            if self.update == UpdateState::Checking {
+                self.update = UpdateState::Failed;
+            }
+            return;
+        };
+        let newer = update::is_newer(&found, update::RUNNING);
+        self.update = if newer { UpdateState::Newer(found.clone()) } else { UpdateState::Latest };
+        self.settings.update_checked = time::now();
+        self.settings.update_found = Some(found);
+        self.save_settings();
+    }
+
     fn toggle_pause(&mut self) {
         let snapshot = self.snapshot();
         let Some(player) = &self.player else { return };
@@ -2951,6 +3046,7 @@ impl App {
                     self.library_changed = true;
                 }
             }
+            Arrival::Update(found) => self.accept_update(found),
             Arrival::SignIn { turn, outcome } if turn == self.turn => self.accept_sign_in(outcome),
             Arrival::Welcome { turn, session, outcome } if turn == self.turn => self.accept_welcome(session, outcome),
             Arrival::Section { turn, section, portion } if turn == self.turn => self.accept_section(section, portion),
@@ -3326,6 +3422,15 @@ mod tests {
         assert_eq!(ids(&home.hero), "s1 m1 g1 n1 m2");
         assert_eq!(ids(&home.news), "n1 n3", "satu video per peristiwa, tanpa pengulangan");
         assert_eq!(arrange(&HashMap::new(), Vec::new()), Home::default());
+    }
+
+    #[test]
+    fn a_daily_task_waits_for_the_next_day() {
+        let (day, hour) = (Duration::from_secs(86_400), 3_600);
+        assert_eq!(until_due(0, day, 1_800_000_000), Duration::ZERO, "belum pernah");
+        assert_eq!(until_due(1_800_000_000, day, 1_800_000_000 + hour), Duration::from_secs(23 * hour));
+        assert_eq!(until_due(1_800_000_000, day, 1_800_000_000 + 25 * hour), Duration::ZERO);
+        assert_eq!(until_due(1_800_000_000, day, 1_700_000_000), Duration::ZERO, "jamnya pernah salah");
     }
 
     #[test]

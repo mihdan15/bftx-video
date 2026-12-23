@@ -27,6 +27,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -39,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -126,6 +129,7 @@ fun HomeScreen(vm: AppVm) {
     Refreshable(vm) {
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = LocalUjung.current) {
             item(key = "bilah", contentType = "bilah") { RootBar(vm, "BFTX Video", logo = true) }
+            vm.offered?.let { version -> item(key = "versi", contentType = "versi") { UpdateRow(vm, version) } }
             item(key = "topik", contentType = "topik") { TopicChips(vm) }
             if (vm.akun.state is AccountState.Expired || vm.akun.state is AccountState.Failed) {
                 item(key = "akun", contentType = "akun") { AccountCard(vm, Modifier.padding(horizontal = TEPI, vertical = 10.dp)) }
@@ -136,6 +140,27 @@ fun HomeScreen(vm: AppVm) {
                 else -> generalHome(vm, kolom)
             }
         }
+    }
+}
+
+/** Versi baru yang bisa diunduh di situs aplikasi. */
+@Composable
+private fun UpdateRow(vm: AppVm, version: String) {
+    val context = LocalContext.current
+    Row(
+        Modifier
+            .padding(horizontal = TEPI, vertical = 8.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Warna.Aksen.copy(alpha = 0.18f))
+            .clickable(role = Role.Button, onClickLabel = "Buka halaman unduhan") { vm.openOutside(context, SITUS) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(Ikon.Unduh, contentDescription = null, tint = Warna.AksenTeks, modifier = Modifier.size(22.dp))
+        Text("Versi $version tersedia", style = Gaya.Utama, modifier = Modifier.weight(1f))
+        Icon(Ikon.Buka, contentDescription = null, tint = Warna.Redup, modifier = Modifier.size(18.dp))
     }
 }
 

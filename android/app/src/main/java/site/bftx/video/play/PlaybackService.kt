@@ -293,6 +293,8 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             clearNotes()
             reopened = 0
+            // Yang diulang hanya video yang sedang dibuka.
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) player.repeatMode = Player.REPEAT_MODE_OFF
             val id = mediaItem?.mediaId ?: return
             applySpeed()
             loudness = 1f
@@ -306,6 +308,12 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) = pauseAtEnd()
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            pauseAtEnd()
+            // Video yang sudah selesai langsung diputar lagi.
+            if (repeating && PlayNotes.finished.value.let { it != null && it == player.currentMediaItem?.mediaId }) again()
+        }
 
         override fun onTracksChanged(tracks: Tracks) = applyTracks()
 
@@ -338,6 +346,9 @@ class PlaybackService : MediaSessionService() {
     private fun indexOf(id: String): Int? = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == id }
 
     private val isPlaylist: Boolean get() = player.playlistMetadata.title != null
+
+    /** Video ini diulang begitu selesai, sampai dimatikan atau berganti video. */
+    private val repeating: Boolean get() = player.repeatMode == Player.REPEAT_MODE_ONE
 
     /** Tempat melanjutkan video yang belum selesai, dalam milidetik. */
     private fun resumeAt(id: String): Long? = store.library.value.resume(id)?.let { it * 1000L }
@@ -441,6 +452,11 @@ class PlaybackService : MediaSessionService() {
         player.play()
     }
 
+    private fun again() {
+        player.seekTo(0)
+        start()
+    }
+
     /**
      * Memasukkan [video] ke antrean: tepat sesudah yang sekarang, atau paling akhir. Yang sudah ada
      * dipindahkan, supaya tidak dobel.
@@ -541,24 +557,28 @@ class PlaybackService : MediaSessionService() {
     /**
      * Sebelum pindah ke video saran, pemutar berhenti sebentar supaya hitungan mundurnya bisa
      * dibatalkan. Pilihan pengguna sendiri langsung dilanjutkan, begitu juga saat aplikasinya tidak
-     * terlihat. Shorts selalu berhenti di akhirnya, karena diulang, dan begitu juga video yang
-     * akhirnya ditunggu timer tidur.
+     * terlihat. Shorts selalu berhenti di akhirnya, karena diulang sendiri di [replay], dan begitu
+     * juga video yang akhirnya ditunggu timer tidur.
      */
     private fun pauseAtEnd() {
         val next = player.nextMediaItemIndex
         val suggestion = next != C.INDEX_UNSET && next < player.mediaItemCount && Items.isAuto(player.getMediaItemAt(next))
         player.pauseAtEndOfMediaItems = deck != null || PlayNotes.sleep.value == Sleep.EndOfVideo ||
-            (suggestion && Presence.current.value == Presence.VISIBLE)
+            (suggestion && !repeating && Presence.current.value == Presence.VISIBLE)
     }
 
     /** Videonya selesai dan tidak langsung dilanjutkan. */
     private fun finished() {
         if (deck != null) return replay()
         val id = player.currentMediaItem?.mediaId ?: return
+        val sleepy = PlayNotes.sleep.value == Sleep.EndOfVideo
+        // Pengulangannya baru dinyalakan tepat saat videonya berhenti.
+        if (repeating && !sleepy) return again()
         PlayNotes.finished.value = id
-        if (PlayNotes.sleep.value == Sleep.EndOfVideo) {
+        if (sleepy) {
             rested = id
             clearSleep()
+            player.repeatMode = Player.REPEAT_MODE_OFF
             PlayNotes.slept.tryEmit(Unit)
         }
         if (rested == id) return
@@ -860,8 +880,9 @@ class PlaybackService : MediaSessionService() {
             else -> {
                 val failure = failure(id, error)
                 val away = Presence.current.value != Presence.VISIBLE && deck == null
-                // Yang sedang dijeda tidak disambung, supaya HP-nya tidak bersuara sendiri.
-                if (away && player.playWhenReady && !failure.offline && player.hasNextMediaItem()) return goOn()
+                // Yang sedang dijeda tidak disambung, supaya HP-nya tidak bersuara sendiri. Yang diulang juga
+                // tidak, karena video lain tidak diminta.
+                if (away && player.playWhenReady && !repeating && !failure.offline && player.hasNextMediaItem()) return goOn()
                 PlayNotes.failure.value = failure
             }
         }

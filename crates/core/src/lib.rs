@@ -9,6 +9,7 @@ pub mod images;
 pub mod language;
 pub mod model;
 pub mod time;
+pub mod update;
 pub mod youtube;
 
 use std::time::Duration;
@@ -34,6 +35,8 @@ const LIST_PAUSE: Duration = Duration::from_millis(100);
 /// Pintu masuk mesin. Satu `Engine` dipakai selama aplikasi berjalan.
 pub struct Engine {
     agent: Agent,
+    /// Alamat GitHub, tempat versi terbaru aplikasi dicari.
+    github: String,
     /// Halaman, pencarian, dan keterangan video.
     pub youtube: youtube::Client,
 }
@@ -48,15 +51,15 @@ pub struct Playable {
 impl Engine {
     pub fn new() -> Engine {
         let agent = http::new_agent();
-        Engine { youtube: youtube::Client::new(agent.clone()), agent }
+        Engine { youtube: youtube::Client::new(agent.clone()), agent, github: update::GITHUB.to_owned() }
     }
 
-    /// Mesin yang bertanya ke `server` sebagai ganti situs YouTube. Hanya
-    /// untuk pengujian.
+    /// Mesin yang bertanya ke `server` sebagai ganti situs YouTube dan GitHub.
+    /// Hanya untuk pengujian.
     #[doc(hidden)]
     pub fn for_server(server: &str) -> Engine {
         let agent = http::agent(false);
-        Engine { youtube: youtube::Client::for_server(agent.clone(), server), agent }
+        Engine { youtube: youtube::Client::for_server(agent.clone(), server), agent, github: server.to_owned() }
     }
 
     /// Mencari alamat sebuah video dan menyiapkan daftar HLS-nya untuk
@@ -66,6 +69,11 @@ impl Engine {
         let text = http::fetch_text(&self.agent, &stream.manifest, stream.user_agent, MAX_PLAYLIST, "daftar HLS")?;
         let master = hls::prepare(&text, &stream.manifest).ok_or(Error::NoFormat)?;
         Ok(Playable { stream, master })
+    }
+
+    /// Nomor versi aplikasi yang terakhir dirilis.
+    pub fn latest_version(&self) -> Result<String> {
+        update::latest(&self.agent, &self.github)
     }
 
     /// Mengambil gambar: sampul video, foto kanal, spanduk, atau lembar

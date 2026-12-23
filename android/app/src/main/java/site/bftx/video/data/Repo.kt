@@ -39,6 +39,9 @@ interface AccountApi {
     suspend fun mark(mark: Mark, on: Boolean)
 }
 
+/** Versi yang dirilis. [newer] kalau lebih baru dari yang sedang berjalan. */
+data class Release(val version: String, val newer: Boolean)
+
 /** Permintaan ke mesin, dijalankan di utas jaringan. */
 object Repo : AccountApi, ShortsApi {
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { readable(block) }
@@ -130,6 +133,15 @@ object Repo : AccountApi, ShortsApi {
     }
 
     suspend fun comments(token: String): Comments = io { Json.comments(obj(engineCall("comments", args("token" to token)))) }
+
+    /** Versi aplikasi yang terakhir dirilis, menurut GitHub. */
+    suspend fun newestVersion(): Release = io {
+        val found = obj(engineCall("update"))
+        Release(found.getString("version"), found.getBoolean("newer"))
+    }
+
+    /** Versi [version] lebih baru dari yang sedang berjalan. */
+    suspend fun isNewer(version: String): Boolean = io { engineCall("is_newer", args("version" to version)) == true }
 
     /** Menyiapkan sebuah video untuk diputar. Menunggu jaringan di utas pemanggil. */
     fun openBlocking(id: String): Opened = readable { Json.opened(obj(engineCall("open", args("id" to id)))) }

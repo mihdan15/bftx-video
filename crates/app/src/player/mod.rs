@@ -117,6 +117,10 @@ pub struct Player {
     source: Option<Source>,
     pace: Arc<Pace>,
     rate: f64,
+    repeat: bool,
+    /// Volume pilihan pengguna, dan pengalinya untuk video yang dipasang.
+    volume: f32,
+    gain: f32,
 }
 
 impl Player {
@@ -183,6 +187,8 @@ impl Player {
         if !source.warm {
             source.steer(&self.pace, 0.0);
         }
+        self.gain = source.gain;
+        self.apply_volume();
         let start = || -> Result<()> {
             self.media.SetSource(&source.item)?;
             let session = self.media.PlaybackSession()?;
@@ -236,19 +242,27 @@ impl Player {
         }
     }
 
-    /// Mengulang videonya dari awal begitu selesai, tanpa berhenti. Untuk
-    /// Shorts.
-    pub fn set_repeat(&self, on: bool) {
-        let _ = self.media.SetIsLoopingEnabled(on);
+    /// Mengulang videonya dari awal begitu selesai, tanpa berhenti. Murah
+    /// dipanggil berulang.
+    pub fn set_repeat(&mut self, on: bool) {
+        if self.repeat != on && self.media.SetIsLoopingEnabled(on).is_ok() {
+            self.repeat = on;
+        }
     }
 
-    /// Mengatur kekerasan suara, 0 sampai 1.
-    pub fn set_volume(&self, volume: f32, muted: bool) {
-        let _ = self.media.SetVolume(f64::from(volume.clamp(0.0, 1.0)));
+    /// Mengatur volume, 0 sampai 1. Video yang lebih keras dari biasanya
+    /// dipelankan lagi dari angka ini.
+    pub fn set_volume(&mut self, volume: f32, muted: bool) {
+        self.volume = volume.clamp(0.0, 1.0);
+        self.apply_volume();
         let _ = self.media.SetIsMuted(muted);
     }
 
-    /// Kekerasan suara yang sedang dipakai. Untuk program pemeriksa.
+    fn apply_volume(&self) {
+        let _ = self.media.SetVolume(f64::from(self.volume * self.gain));
+    }
+
+    /// Volume yang sampai di Windows. Untuk program pemeriksa.
     pub fn volume(&self) -> f64 {
         self.media.Volume().unwrap_or_default()
     }
@@ -458,7 +472,7 @@ fn open(adapter: Option<LUID>, pace: Arc<Pace>, wake: Box<dyn Fn() + Send + Sync
             Ok(())
         })
     })?;
-    Ok(Player { media, surfaces, events, source: None, pace, rate: 1.0 })
+    Ok(Player { media, surfaces, events, source: None, pace, rate: 1.0, repeat: false, volume: 1.0, gain: 1.0 })
 }
 
 /// Dipanggil Windows tiap layar disegarkan, lebih sering daripada gambar

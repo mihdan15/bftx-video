@@ -51,6 +51,11 @@ data class Settings(
     val keepHistory: Boolean = true,
     /** Tempat video kecil terakhir dilepas. */
     val mini: MiniPlace = MiniPlace(),
+    /** Versi baru aplikasi dicari sekali sehari. */
+    val checkUpdates: Boolean = true,
+    /** Kapan versi baru terakhir dicari, dalam detik sejak 1970, dan nomor versi yang ditemukan. */
+    val updateChecked: Long = 0,
+    val updateFound: String? = null,
 )
 
 /** Satu video di riwayat tontonan. */
@@ -341,6 +346,9 @@ class Store(private val folder: File) {
             .put("leaving", s.leaving.key)
             .put("keepHistory", s.keepHistory)
             .put("mini", JSONArray(listOf(s.mini.x.toDouble(), s.mini.y.toDouble())))
+            .put("checkUpdates", s.checkUpdates)
+            .put("updateChecked", s.updateChecked)
+            .put("updateFound", put(s.updateFound))
 
         /** Isian yang tidak ada, misalnya dari versi lama, memakai nilai bawaan. */
         fun settings(o: JSONObject): Settings {
@@ -357,6 +365,9 @@ class Store(private val folder: File) {
                 leaving = Leaving.of(o.optString("leaving")),
                 keepHistory = o.optBoolean("keepHistory", usual.keepHistory),
                 mini = o.optJSONArray("mini")?.let { MiniPlace(share(it.optDouble(0)), share(it.optDouble(1))) } ?: usual.mini,
+                checkUpdates = o.optBoolean("checkUpdates", usual.checkUpdates),
+                updateChecked = o.optLong("updateChecked", usual.updateChecked),
+                updateFound = Json.str(o, "updateFound"),
             )
         }
 

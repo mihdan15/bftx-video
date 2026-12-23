@@ -7,7 +7,7 @@ use bftx_video_core::language;
 use bftx_video_core::model::{
     Channel, ChannelPage, ChannelTab, Feed, Filter, Item, LATER, LIKED, More, Playlist, Shelf, Topic, Video,
 };
-use bftx_video_core::time;
+use bftx_video_core::{time, update};
 use eframe::egui::{
     Align, Color32, CursorIcon, Frame, Id, Layout, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
     Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
@@ -18,7 +18,7 @@ use crate::captions::{self, CaptionLook};
 use crate::gerak;
 use crate::paint::{self, Side};
 use crate::parts::{self, Credit, Cx, INSET, LineLook};
-use crate::view::{Action, ChannelView, Content, Load, Route, Search, TabView, ViewState, topic_icon};
+use crate::view::{Action, ChannelView, Content, Load, Route, Search, TabView, UpdateState, ViewState, topic_icon};
 use crate::widgets::{self, Icon, PillLook};
 use crate::{shorts, theme, watch};
 
@@ -1378,6 +1378,11 @@ fn settings(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
 
                     ui.add_space(SHELF_GAP);
                     group_title(ui, "Aplikasi");
+                    version_row(ui, cx, content.update, settings.update_checked);
+                    let about = "Sekali sehari aplikasi melihat nomor versi terbaru di GitHub.";
+                    if widgets::switch_row(ui, "Beri tahu kalau ada versi baru", about, settings.check_updates).clicked() {
+                        cx.actions.push(Action::SetCheckUpdates(!settings.check_updates));
+                    }
                     let about = "Pintasannya dibuat di menu Start dan mengikuti letak program ini.";
                     if widgets::switch_row(ui, "Tampilkan di menu Start", about, content.start_menu).clicked() {
                         cx.actions.push(Action::SetStartMenu(!content.start_menu));
@@ -1481,25 +1486,61 @@ fn look_card(ui: &mut Ui, cx: &mut Cx<'_>, look: CaptionLook) {
     });
 }
 
-fn folder_row(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
-    let Some(folder) = content.data_folder else { return };
+/// Kotak dengan judul dan satu baris keterangan di kiri, dan sebuah tombol di
+/// kanan. Benar kalau tombolnya diklik.
+fn button_row(ui: &mut Ui, title: &str, about: &str, button: &str, look: PillLook) -> bool {
+    let mut clicked = false;
     card().show(ui, |ui| {
         ui.horizontal(|ui| {
-            let room = (ui.available_width() - 150.0).max(120.0);
+            let room = (ui.available_width() - widgets::small_pill_width(ui, false, button) - 20.0).max(120.0);
             ui.allocate_ui_with_layout(vec2(room, 42.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_width(room);
                 ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(RichText::new("Folder data").font(theme::semibold(15.0)).color(theme::WHITE));
-                let path = folder.display().to_string();
-                ui.add(parts::plain_label(RichText::new(&path).font(theme::regular(13.0)).color(theme::MUTED)))
-                    .on_hover_text(path);
+                ui.label(RichText::new(title).font(theme::semibold(15.0)).color(theme::WHITE));
+                ui.add(parts::plain_label(RichText::new(about).font(theme::regular(13.0)).color(theme::MUTED)))
+                    .on_hover_text(about);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::small_pill(ui, None, "Buka folder", "Buka folder", PillLook::Quiet).clicked() {
-                    cx.actions.push(Action::OpenDataFolder);
-                }
+                clicked = widgets::small_pill(ui, None, button, button, look).clicked();
             });
         });
     });
+    clicked
+}
+
+fn folder_row(ui: &mut Ui, cx: &mut Cx<'_>, content: &Content<'_>) {
+    let Some(folder) = content.data_folder else { return };
+    if button_row(ui, "Folder data", &folder.display().to_string(), "Buka folder", PillLook::Quiet) {
+        cx.actions.push(Action::OpenDataFolder);
+    }
+}
+
+/// Versi yang sedang berjalan, dan apakah ada yang lebih baru. `checked`
+/// seperti di [`Settings::update_checked`].
+///
+/// [`Settings::update_checked`]: crate::store::Settings::update_checked
+fn version_row(ui: &mut Ui, cx: &mut Cx<'_>, state: &UpdateState, checked: u64) {
+    let title = format!("Versi {}", update::RUNNING);
+    let (about, button) = match state {
+        UpdateState::Unknown if checked == 0 => ("Versi baru belum pernah dicek.".to_owned(), "Cek versi baru"),
+        UpdateState::Unknown => {
+            let when = time::relative(checked, time::now()).to_lowercase();
+            (format!("Versi baru terakhir dicek {when}."), "Cek versi baru")
+        }
+        UpdateState::Checking => ("Mencari versi baru di GitHub.".to_owned(), "Cek versi baru"),
+        UpdateState::Latest => ("Ini versi terbaru.".to_owned(), "Cek lagi"),
+        UpdateState::Failed => ("Versi baru tidak bisa dicek. Periksa sambungan internet.".to_owned(), "Cek lagi"),
+        UpdateState::Newer(version) => {
+            let about = format!("Versi {version} sudah bisa diunduh.");
+            if button_row(ui, &title, &about, "Buka halaman unduhan", PillLook::Primary) {
+                cx.actions.push(Action::OpenOutside(update::WEBSITE.to_owned()));
+            }
+            return;
+        }
+    };
+    if button_row(ui, &title, &about, button, PillLook::Quiet) && *state != UpdateState::Checking {
+        cx.actions.push(Action::CheckUpdate);
+    }
 }
 
 fn keys_table(ui: &mut Ui) {

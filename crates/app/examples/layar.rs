@@ -125,7 +125,7 @@ fn main() {
             let render = creation.wgpu_render_state.clone().ok_or("jendelanya tidak digambar dengan wgpu")?;
             let info = render.adapter.get_info();
             let repaint = creation.egui_ctx.clone();
-            let player = Player::new(adapter(&render), Arc::new(Pace::new(0)), move || repaint.request_repaint())?;
+            let mut player = Player::new(adapter(&render), Arc::new(Pace::new(0)), move || repaint.request_repaint())?;
             player.set_volume(0.0, true);
             let engine = Arc::new(Engine::new());
             let (sender, sources) = mpsc::channel();

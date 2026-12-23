@@ -1160,7 +1160,7 @@ fn follow_label(following: bool) -> &'static str {
 
 /// Lebar [`follow_button`] kanal itu.
 pub fn follow_width(ui: &Ui, cx: &Cx<'_>, channel: &str) -> f32 {
-    widgets::small_pill_width(ui, follow_label(cx.lists.is_following(channel)))
+    widgets::small_pill_width(ui, true, follow_label(cx.lists.is_following(channel)))
 }
 
 /// Nama tombol berlangganan untuk pembaca layar.

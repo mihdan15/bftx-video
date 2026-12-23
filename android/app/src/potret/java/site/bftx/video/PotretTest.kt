@@ -121,6 +121,7 @@ import site.bftx.video.ui.Stretch
 import site.bftx.video.ui.Tab
 import site.bftx.video.ui.TemaVideo
 import site.bftx.video.ui.Tontonan
+import site.bftx.video.ui.UpdateState
 import site.bftx.video.ui.WatchView
 import androidx.compose.ui.graphics.Color as ComposeColor
 
@@ -356,6 +357,14 @@ class PotretTest {
 
     private fun beranda() {
         shot("beranda tanpa akun")
+        put(vm, "update", UpdateState.Newer("0.5.0"))
+        shot("versi baru")
+        settings { it.copy(checkUpdates = false) }
+        settle()
+        check(nodes().none { "Versi 0.5.0 tersedia" in names(it) }) { "pemberitahuannya sudah dimatikan" }
+        settings { it.copy(checkUpdates = true) }
+        put(vm, "update", UpdateState.Unknown)
+        settle()
         scroll(620)
         shot("digulung")
         vm.store.change { it.watched(Contoh.videos[6], 700, 2210, 1).watched(Contoh.videos[3], 3000, 3605, 2) }
@@ -376,6 +385,17 @@ class PotretTest {
         shot("subtitle lain")
         press("Kembalikan seperti semula")
         check(vm.settings.captionLook == CaptionLook())
+        scroll(2_000)
+        shot("versi aplikasi")
+        settings { it.copy(updateChecked = AppVm.now() - 3 * 3600) }
+        for (state in listOf(UpdateState.Latest, UpdateState.Failed, UpdateState.Newer("0.5.0"))) {
+            put(vm, "update", state)
+            settle()
+            val button = if (state is UpdateState.Newer) "Buka halaman unduhan" else "Cek lagi"
+            check(nodes().any { button in names(it) }) { "$state: tidak ada tombol \"$button\"" }
+        }
+        shot("versi baru di pengaturan")
+        put(vm, "update", UpdateState.Unknown)
         put(vm.akun, "state", AccountState.SignedOut)
         put(vm, "home", null)
         hidden<MutableMap<Topic, Load<Any>>>(vm, AppVm::class.java, "topics").putAll(Topic.entries.associateWith { Load.Failed(offline = true) })
@@ -482,8 +502,12 @@ class PotretTest {
         press("30 menit")
         check(vm.watch.panel == null)
         sleep(30, 1_772)
-        shot("timer tidur")
+        play(playing().copy(playing = false, wanted = false, repeat = true), time(251))
+        shot("diulang, timer tidur")
+        press("Berhenti mengulang")
+        shot("tidak diulang lagi", 300)
         press("Setelan video")
+        press("Ulangi video")
         shot("setelan, timer tidur")
         press("Timer tidur")
         shot("30 menit dipilih")
@@ -555,8 +579,10 @@ class PotretTest {
         shot("kendali hilang")
         press("Tampilkan kendali")
         sleep(120, 7_172)
-        shot("timer tidur")
+        play(playing().copy(repeat = true), time(251))
+        shot("diulang, timer tidur")
         PlayNotes.sleep.value = null
+        play(playing(), time(251))
         vm.watch.panel = Panel.QUALITY
         shot("kualitas")
         vm.watch.panel = Panel.LOOK
@@ -613,6 +639,9 @@ class PotretTest {
         shot("setelan")
         press("Timer tidur")
         check(nodes().none { "Akhir video ini" in names(it) })
+        vm.watch.panel = Panel.MAIN
+        settle()
+        check(nodes().any { "Timer tidur" in names(it) } && nodes().none { "Ulangi video" in names(it) }) { "Shorts selalu diulang" }
         vm.watch.panel = null
         PlayNotes.sleep.value = null
         settle()
@@ -736,7 +765,8 @@ class PotretTest {
         open()
         shot("tonton")
         sleep(120, 7_172)
-        shot("timer tidur")
+        play(playing().copy(repeat = true), time(251))
+        shot("diulang, timer tidur")
         PlayNotes.sleep.value = null
         vm.watch.shrink()
         shot("video kecil")

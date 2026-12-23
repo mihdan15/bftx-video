@@ -202,6 +202,8 @@ object Ikon {
     val Daftar by lazy { ikon("daftar", "M4,10h12v2H4zM4,6h12v2H4zM4,14h8v2H4zM14,14v6l5,-3z") }
     val Bab by lazy { ikon("bab", "M4,6h2v2H4zM4,11h2v2H4zM4,16h2v2H4zM8,6h12v2H8zM8,11h12v2H8zM8,16h12v2H8z") }
 
+    val Berulang by lazy { ikon("berulang", "M7,7h10v3l4,-4 -4,-4v3H5v6h2V7zM17,17H7v-3l-4,4 4,4v-3h12v-6h-2v4z") }
+    val Unduh by lazy { ikon("unduh", "M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z") }
     val Tidur by lazy {
         ikon(
             "tidur",
@@ -216,6 +218,6 @@ object Ikon {
             Pengaturan, Kembali, Turun, Naik, Kanan, Tutup, Suka, SukaKosong, Nanti, Bagikan, Komentar, Simpan,
             Tersimpan, Antrean, TambahAntrean, Tambah, Lainnya, Orang, Salin, Buka, Riwayat, Hapus, Segarkan,
             LayarPenuh, LayarBiasa, Subtitel, SubtitelMati, Kecepatan, Suara, Kualitas, Sematan, Isikan, Akun, Centang,
-            Info, Daftar, Bab, Tidur,
+            Info, Daftar, Bab, Berulang, Unduh, Tidur,
         )
 }

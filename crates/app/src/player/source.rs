@@ -136,6 +136,8 @@ pub struct Source {
     /// Suara yang dipasang, menunjuk
     /// [`sounds`](bftx_video_core::hls::Master::sounds) videonya.
     pub sound: usize,
+    /// Pengali volume, supaya kerasnya sama dengan video lain.
+    pub(super) gain: f32,
 }
 
 impl Source {
@@ -456,5 +458,6 @@ fn build(loader: &Loader, playable: &Playable, sound: usize, first: u32) -> Resu
         seconds: stream.seconds,
         variants,
         sound,
+        gain: master.gain(sound),
     })
 }

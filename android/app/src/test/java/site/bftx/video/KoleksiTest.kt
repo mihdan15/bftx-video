@@ -144,6 +144,7 @@ class KoleksiTest {
         store.update { it.copy(quality = 720, mobileCap = null, rate = 1.5f, captions = true, captionLanguage = "id", leaving = Leaving.SOUND, mini = MiniPlace(0.25f, 0f)) }
         val look = CaptionLook(CaptionSize.HUGE, CaptionInk.YELLOW, CaptionBacking.NONE, CaptionEdge.OUTLINE, CaptionSpot.TOP)
         store.update { it.copy(sound = SoundChoice("es-419.10", "Spanyol (Amerika Latin)"), captionLook = look) }
+        store.update { it.copy(checkUpdates = false, updateChecked = 1_766_380_000, updateFound = "0.5.0") }
         store.change { it.watched(Contoh.videos[0], 30, 1437, 1).searched("kucing").rememberRelated("x", Contoh.videos.take(3)) }
         store.mark(Mark.Later(Contoh.videos[1]), true)
         store.mark(Mark.Following(Contoh.channel("Jalan Rel")), true)

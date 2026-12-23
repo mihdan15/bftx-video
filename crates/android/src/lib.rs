@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use bftx_video_core::account::Session;
 use bftx_video_core::model::{Filter, More, Topic};
 use bftx_video_core::youtube::parse_link;
-use bftx_video_core::{Engine, Error, Playable};
+use bftx_video_core::{Engine, Error, Playable, update};
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
@@ -102,6 +102,10 @@ fn dispatch(method: &str, args: &str) -> Answer {
         "details" => youtube.details(&text(&args, "id")?).map(|details| dto::details(&details)).map_err(error),
         "comments" => youtube.comments(&text(&args, "token")?).map(|list| dto::comments(&list)).map_err(error),
 
+        "update" => {
+            let found = engine().latest_version().map_err(error)?;
+            Ok(json!({ "newer": update::is_newer(&found, update::RUNNING), "version": found }))
+        }
         "open" => {
             let playable = Arc::new(engine().playable(&text(&args, "id")?).map_err(error)?);
             remember(Arc::clone(&playable));
@@ -151,6 +155,7 @@ fn dispatch(method: &str, args: &str) -> Answer {
         }
 
         // Perintah di bawah ini hanya menghitung, tidak menunggu jaringan.
+        "is_newer" => Ok(json!(update::is_newer(&text(&args, "version")?, update::RUNNING))),
         "link" => Ok(parse_link(&text(&args, "text")?).as_ref().map_or(Value::Null, dto::link)),
         "tile" => {
             let playable = opened(&text(&args, "id")?)?;
@@ -276,9 +281,16 @@ mod tests {
             ("tile", r#"{"id": "aaaaaaaaaaa", "at": 1}"#),
             ("mark", r#"{"kind": "liked", "id": "aaaaaaaaaaa"}"#),
             ("mark", r#"{"kind": "benci", "id": "aaaaaaaaaaa", "on": true}"#),
+            ("is_newer", "{}"),
         ] {
             assert_eq!(kind(method, args), "args", "{method} {args}");
         }
+    }
+
+    #[test]
+    fn versions_are_compared_with_the_running_one() {
+        assert_eq!(answer("is_newer", r#"{"version": "99.0.0"}"#)["ok"], true);
+        assert_eq!(answer("is_newer", r#"{"version": "0.0.1"}"#)["ok"], false);
     }
 
     #[test]

@@ -57,6 +57,8 @@ data class PlayState(
     val quality: Int = 0,
     val choices: List<Choice> = emptyList(),
     val rate: Float = 1f,
+    /** Videonya diulang begitu selesai. */
+    val repeat: Boolean = false,
     /** Gambar video ini sudah tampil, jadi sampulnya bisa dilepas. */
     val drawn: Boolean = false,
     val hasNext: Boolean = false,
@@ -251,6 +253,9 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
         resume(c)
     }
 
+    /** Mengulang video ini begitu selesai, sampai dimatikan atau berganti video. */
+    fun repeat(on: Boolean) = withController { it.repeatMode = if (on) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF }
+
     /** Mempercepat selama ditahan. [on] false mengembalikan kecepatan [usual]. */
     fun hurry(on: Boolean, usual: Float) = withController { it.setPlaybackSpeed(if (on) HURRY else usual) }
 
@@ -264,7 +269,8 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
 
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            drawn = false
+            // Video yang diulang menyambung gambarnya sendiri, jadi sampulnya tidak perlu tampil lagi.
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) drawn = false
         }
 
         override fun onRenderedFirstFrame() {
@@ -313,6 +319,7 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
             quality = if (drawn) Quality.of(size.width, size.height) else 0,
             choices = choices,
             rate = c.playbackParameters.speed,
+            repeat = c.repeatMode == Player.REPEAT_MODE_ONE,
             drawn = drawn,
             hasNext = c.hasNextMediaItem(),
             hasPrevious = c.hasPreviousMediaItem(),

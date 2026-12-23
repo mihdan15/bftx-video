@@ -820,6 +820,12 @@ fn controls(
     if !watching.tracks.is_empty() {
         captions_button(ui, next_area(), id.with("subtitle"), cx, content, watching);
     }
+    if content.repeat {
+        let (id, look) = (id.with("ulangi"), ButtonLook::Switch(true));
+        if widgets::icon_button(ui, next_area(), id, Icon::Repeat, "Berhenti mengulang", look, true).clicked() {
+            cx.actions.push(Action::SetRepeat(false));
+        }
+    }
     if let Some(timer) = content.sleep {
         let room = Rect::from_min_max(pos2(left, center - button / 2.0), pos2(right, center + button / 2.0));
         right = sleep_button(ui, room, menu, choosing, state, timer);
@@ -1195,6 +1201,14 @@ pub(crate) fn gear(
                         state.deck.menu = Menu::Captions;
                     }
                 }
+                // Siaran langsung tidak punya akhir, dan Shorts selalu diulang.
+                if !content.player.live && content.reel.is_none() {
+                    let on = content.repeat;
+                    let state = if on { "Menyala" } else { "Mati" };
+                    if widgets::menu_row(ui, Some(Icon::Repeat), "Ulangi video", Some(state), on).clicked() {
+                        cx.actions.push(Action::SetRepeat(!on));
+                    }
+                }
                 let timer = match content.sleep {
                     None => "Mati".to_owned(),
                     Some(timer) => timer.left.map_or_else(|| "Akhir video".to_owned(), clock),
@@ -1439,8 +1453,8 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx<'_>, watching: &Watching, details: Optio
 
     // Tombol-tombolnya diukur dulu, lalu nama kanal mengambil sisanya. Tombol
     // berlangganan ikut dihitung sebelum tampil.
-    let buttons: f32 =
-        [likes, LATER, COPY].iter().map(|label| widgets::small_pill_width(ui, label)).sum::<f32>() + 2.0 * BETWEEN;
+    let buttons: f32 = [likes, LATER, COPY].iter().map(|label| widgets::small_pill_width(ui, true, label)).sum::<f32>()
+        + 2.0 * BETWEEN;
     let below = ui.available_width() - APART - parts::follow_width(ui, cx, id.unwrap_or_default());
     let beside = below - APART - buttons;
     let one_row = beside >= NAME;

@@ -201,6 +201,25 @@ fn leaving_the_page_stops_and_coming_back_resumes() {
 }
 
 #[test]
+fn only_the_open_video_is_repeated() {
+    let mut scene = Scene::new("berulang");
+    let long = |id: &str| Action::Watch { video: Video { id: id.to_owned(), ..Video::default() }, from: None };
+    scene.press(long("panjang--01"));
+    scene.press(Action::SetRepeat(true));
+    // Mengecilkannya, membuka halamannya lagi, dan mencoba lagi tidak
+    // mengganti videonya.
+    for action in [Action::Shrink, long("panjang--01"), Action::RetryVideo] {
+        scene.press(action);
+        assert!(scene.app.repeat());
+    }
+    scene.press(long("panjang--02"));
+    assert!(!scene.app.repeat(), "video lain diputar sekali");
+    scene.press(Action::SetRepeat(true));
+    scene.press(Action::WatchShorts { videos: vec![short("aaaaaaaaa01")], index: 0, more: None });
+    assert!(!scene.app.repeat());
+}
+
+#[test]
 fn a_channel_list_comes_before_what_youtube_chooses() {
     let mut scene = Scene::new("kanal");
     let more = Some((More::Channel, "KANAL2".to_owned()));

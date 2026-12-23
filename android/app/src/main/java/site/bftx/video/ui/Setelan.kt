@@ -62,9 +62,9 @@ import site.bftx.video.play.Suara
 private val RATES = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
 /**
- * Lembar setelan video di bawah layar: kualitas, kecepatan, suara, subtitle, lanjut otomatis, dan
- * timer tidur. Digambar di jendela yang sama, karena jendela terpisah memunculkan lagi bilah sistem
- * saat layar penuh.
+ * Lembar setelan video di bawah layar: kualitas, kecepatan, suara, subtitle, lanjut otomatis,
+ * pengulangan, dan timer tidur. Digambar di jendela yang sama, karena jendela terpisah memunculkan
+ * lagi bilah sistem saat layar penuh.
  */
 @Composable
 fun PlayerSheet(vm: AppVm, play: PlayState, opened: Opened?) {
@@ -148,6 +148,10 @@ private fun MainPanel(vm: AppVm, play: PlayState, opened: Opened?) {
     if (!play.deck) {
         Entry("Lanjut otomatis", if (settings.autoplay) "Menyala" else "Mati", Ikon.Daftar, opens = false) {
             vm.store.update { it.copy(autoplay = !it.autoplay) }
+        }
+        // Siaran langsung tidak punya akhir.
+        if (!play.live) {
+            Entry("Ulangi video", if (play.repeat) "Menyala" else "Mati", Ikon.Berulang, opens = false) { vm.hub.repeat(!play.repeat) }
         }
     }
     val sleep = when (val timer = PlayNotes.sleep.collectAsStateWithLifecycle().value) {

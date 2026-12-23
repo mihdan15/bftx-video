@@ -81,6 +81,12 @@ pub struct Settings {
     /// Pintasan di menu Start, yang membuat Windows mengenali nama aplikasi
     /// ini. Kosong berarti pilihan bawaan: ada, kecuali dalam mode portabel.
     pub start_menu: Option<bool>,
+    /// Versi baru aplikasi dicari sekali sehari.
+    pub check_updates: bool,
+    /// Kapan versi baru terakhir dicari, dalam detik sejak 1970, dan nomor
+    /// versi yang ditemukan.
+    pub update_checked: u64,
+    pub update_found: Option<String>,
 }
 
 impl Default for Settings {
@@ -102,6 +108,9 @@ impl Default for Settings {
             keep_history: true,
             speed: 0,
             start_menu: None,
+            check_updates: true,
+            update_checked: 0,
+            update_found: None,
         }
     }
 }

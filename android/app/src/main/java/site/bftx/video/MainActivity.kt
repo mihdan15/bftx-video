@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         vm.hub.visible = true
         Presence.current.value = if (isInPictureInPictureMode) Presence.PICTURE else Presence.VISIBLE
+        vm.checkUpdateIfDue()
     }
 
     override fun onStop() {
