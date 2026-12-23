@@ -433,6 +433,11 @@ h2 + .baris {
     width: 100%;
   }
 
+  /* "Penginstal" tidak muat di samping tulisan tombolnya. */
+  .tombol .jenis {
+    display: none;
+  }
+
   .kartu {
     padding: 22px 18px;
   }
