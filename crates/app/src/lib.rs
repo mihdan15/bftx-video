@@ -169,7 +169,7 @@ const STALLED: Duration = Duration::from_secs(25);
 const RETRIES: u32 = 2;
 /// Batas kualitas karena komputernya pernah kewalahan berlaku selama ini,
 /// dalam detik. Sesudah itu dicoba lagi.
-const LIMIT_AGE: u64 = 7 * 24 * 60 * 60;
+const LIMIT_AGE: u64 = 24 * 60 * 60;
 /// Batas pertama untuk komputer yang jendelanya digambar prosesor (480p), dan
 /// untuk yang kartu grafisnya belum mengenal DirectX 11 (720p 30 gambar per
 /// detik).
@@ -543,9 +543,21 @@ fn open(
     Ok(Opened { playable, source })
 }
 
+/// Keterangan untuk sambungan yang gagal karena sertifikatnya. Sebab yang
+/// paling sering di komputer lama: jamnya salah karena baterai papan induknya
+/// habis.
+const CLOCK: &str = "Sambungan amannya ditolak. Periksa apakah jam dan tanggal komputer ini benar.";
+
+fn blames_the_certificate(message: &str) -> bool {
+    message.contains("certificate")
+}
+
 /// Kenapa sebuah video tidak bisa dibuka, untuk pengguna.
 fn failure(err: &Error) -> Failure {
     let reason = match err {
+        Error::Network(message) if blames_the_certificate(message) => {
+            format!("Tidak bisa terhubung ke YouTube. {CLOCK}")
+        }
         Error::Network(_) => "Tidak bisa terhubung ke YouTube. Periksa sambungan internet, lalu coba lagi.".to_owned(),
         Error::Unplayable { status, .. } if status == "LOGIN_REQUIRED" => {
             "YouTube meminta masuk akun untuk video ini. Aplikasi ini selalu memutar video tanpa akun, jadi videonya hanya bisa dibuka di youtube.com.".to_owned()
@@ -563,6 +575,9 @@ fn failure(err: &Error) -> Failure {
 fn loaded<T>(outcome: Result<T, Error>) -> Load<T> {
     match outcome {
         Ok(value) => Load::Ready(value),
+        Err(Error::Network(message)) if blames_the_certificate(&message) => {
+            Load::Failed { offline: true, detail: CLOCK.to_owned() }
+        }
         Err(err) => Load::Failed { offline: matches!(err, Error::Network(_)), detail: err.to_string() },
     }
 }
@@ -3709,6 +3724,15 @@ mod tests {
         assert!(!refused("LOGIN_REQUIRED", "Video ini bersifat pribadi").unexplained);
         assert!(!refused("ERROR", "Video ini tidak tersedia").unexplained, "videonya sudah tidak ada");
         assert!(!failure(&Error::Network("putus".to_owned())).unexplained);
+    }
+
+    #[test]
+    fn a_wrong_clock_is_named_instead_of_the_internet() {
+        let expired = || Error::Network("rustls: invalid peer certificate: certificate expired".to_owned());
+        assert!(failure(&expired()).reason.contains("jam dan tanggal"));
+        assert!(failure(&Error::Network("putus".to_owned())).reason.contains("sambungan internet"));
+        let Load::Failed { offline: true, detail } = loaded::<()>(Err(expired())) else { panic!("seharusnya gagal") };
+        assert_eq!(detail, CLOCK);
     }
 
     #[test]

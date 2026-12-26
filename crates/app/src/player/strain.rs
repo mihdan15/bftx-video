@@ -14,10 +14,13 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// Jeda antarbingkai yang lebih lama dari ini berarti jendelanya tadi tidak
 /// digambar, misalnya karena dikecilkan ke bilah tugas.
 const GAP: Duration = Duration::from_secs(1);
-/// Bagian gambar yang harus sampai di layar. Di bawah batas kedua sudah jelas
-/// tidak kuat, jadi tidak ditunggu sekali lagi.
+/// Bagian gambar yang harus sampai di layar. Di bawah batas kedua hitungannya
+/// dihitung dua kali, karena sudah jelas tidak kuat.
 const ENOUGH: f64 = 0.75;
 const HARDLY: f64 = 0.45;
+/// Hitungan kurang berturut-turut sebelum komputernya dianggap tidak kuat, jadi
+/// program lain yang sibuk sebentar tidak menurunkan kualitasnya.
+const MOST_SHORT: u32 = 3;
 /// Layar kebanyakan komputer tidak menampilkan lebih dari ini per detik.
 const FASTEST: f64 = 60.0;
 
@@ -54,7 +57,7 @@ impl Strain {
         let share = shown.saturating_sub(*counted) as f64 / (fps.min(FASTEST) * time.as_secs_f64());
         self.start = Some((now, shown));
         self.short = if share >= ENOUGH { 0 } else { self.short + 1 + u32::from(share < HARDLY) };
-        let tired = self.short >= 2;
+        let tired = self.short >= MOST_SHORT;
         if tired {
             (self.start, self.short) = (None, 0);
         }
@@ -88,9 +91,23 @@ mod tests {
     fn a_tired_computer_is_noticed_within_seconds() {
         let start = Instant::now();
         let slow = judged(&mut Strain::default(), start, 60.0, 60.0, 38.0, true).unwrap();
-        assert!((7.0..7.5).contains(&slow), "{slow}");
+        assert!((9.0..9.5).contains(&slow), "{slow}");
         let hopeless = judged(&mut Strain::default(), start, 60.0, 30.0, 4.0, true).unwrap();
-        assert!((5.0..5.5).contains(&hopeless), "{hopeless}");
+        assert!((7.0..7.5).contains(&hopeless), "{hopeless}");
+    }
+
+    #[test]
+    fn a_short_hiccup_changes_nothing() {
+        let start = Instant::now();
+        let mut strain = Strain::default();
+        let mut shown = 0.0;
+        // Lancar, tersendat empat detik karena program lain, lalu lancar lagi.
+        let tired = (0..1200).any(|frame| {
+            let at = f64::from(frame) / 30.0;
+            shown += if (10.0..14.0).contains(&at) { 0.6 } else { 1.0 };
+            strain.watch(start + Duration::from_secs_f64(at), shown as u64, 30.0, true)
+        });
+        assert!(!tired);
     }
 
     #[test]
@@ -101,7 +118,7 @@ mod tests {
         // Begitu berjalan lagi, hitungannya dimulai dari awal.
         let later = start + Duration::from_secs(30);
         let judged = judged(&mut strain, later, 30.0, 60.0, 5.0, true).unwrap();
-        assert!(judged >= 5.0, "{judged}");
+        assert!(judged >= 7.0, "{judged}");
     }
 
     #[test]

@@ -20,7 +20,7 @@ use std::time::Instant;
 use bftx_video_core::hls::Variant;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Media::Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerError, MediaPlayerFailedEventArgs};
-use windows::Win32::Foundation::LUID;
+use windows::Win32::Foundation::{ERROR_MOD_NOT_FOUND, LUID, REGDB_E_CLASSNOTREG};
 use windows::core::{Ref, Result};
 
 pub use pace::Pace;
@@ -40,6 +40,10 @@ const SETTLE_MS: u64 = 700;
 /// Siaran langsung dianggap diputar di ujungnya kalau tertinggal kurang dari
 /// sekian detik.
 pub const LIVE_EDGE: f64 = 45.0;
+
+/// Windows edisi N, dan Windows yang komponennya dikurangi, tidak punya pemutar
+/// media.
+const MISSING: &str = "Pemutar media bawaan Windows tidak ada di komputer ini. Windows edisi N butuh Media Feature Pack, yang dipasang lewat Pengaturan Windows di bagian Fitur opsional.";
 
 /// Keadaan pemutar.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -134,8 +138,7 @@ impl Player {
         pace: Arc<Pace>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> std::result::Result<Player, String> {
-        open(adapter, pace, Box::new(wake))
-            .map_err(|err| format!("Pemutar Windows tidak bisa dibuka: {}", err.message()))
+        open(adapter, pace, Box::new(wake)).map_err(|err| refusal(&err))
     }
 
     /// Pemilih kualitas, dipakai saat membuat `Source`.
@@ -503,6 +506,15 @@ fn receive(player: &MediaPlayer, surfaces: &Surfaces, events: &Events) -> Result
     Ok(())
 }
 
+/// Kenapa pemutarnya tidak bisa dibuka, untuk pengguna.
+fn refusal(err: &windows::core::Error) -> String {
+    let missing = [REGDB_E_CLASSNOTREG, ERROR_MOD_NOT_FOUND.to_hresult()];
+    if missing.contains(&err.code()) {
+        return MISSING.to_owned();
+    }
+    format!("Pemutar Windows tidak bisa dibuka: {}", err.message())
+}
+
 /// Keterangan galat pemutar untuk pengguna.
 fn describe(error: MediaPlayerError, detail: String) -> String {
     match error {
@@ -520,4 +532,18 @@ fn seconds(span: TimeSpan) -> f64 {
 
 fn span(seconds: f64) -> TimeSpan {
     TimeSpan { Duration: (seconds.max(0.0) * TICKS) as i64 }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::E_FAIL;
+
+    use super::*;
+
+    #[test]
+    fn a_windows_without_its_player_says_what_to_install() {
+        assert_eq!(refusal(&REGDB_E_CLASSNOTREG.into()), MISSING);
+        assert_eq!(refusal(&windows::core::Error::from(ERROR_MOD_NOT_FOUND.to_hresult())), MISSING);
+        assert!(refusal(&E_FAIL.into()).starts_with("Pemutar Windows tidak bisa dibuka: "));
+    }
 }
