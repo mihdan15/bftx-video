@@ -5,8 +5,8 @@
 //! Pudar digambar dengan tekstur kecil yang direntangkan, jadi murah: satu
 //! bidang per pudar, berapa pun besarnya.
 
-use eframe::egui::epaint::{RectShape, Shadow};
-use eframe::egui::{
+use egui::epaint::{RectShape, Shadow};
+use egui::{
     Color32, ColorImage, Context, CornerRadius, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle,
     TextureId, TextureOptions, Vec2, pos2,
 };
@@ -40,7 +40,7 @@ impl Paints {
             Color32::from_white_alpha((remaining * 255.0).round() as u8)
         };
         let load = |name: &str, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
-        let icon = theme::icon_sized(64);
+        let icon = theme::icon(64);
         let logo = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
         Paints {
             across: load("bftx-pudar-mendatar", ramp([STEPS, 1], &fading)),
@@ -167,7 +167,7 @@ pub fn equalizer(painter: &Painter, rect: Rect, color: Color32, time: f64, movin
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::vec2;
+    use egui::vec2;
 
     use super::*;
 

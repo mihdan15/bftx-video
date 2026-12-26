@@ -7,7 +7,7 @@
 //!
 //! Pekerjaan yang tidak menggambar, seperti mencatat riwayat, kontrol media
 //! Windows, dan beralih ke video berikutnya, dijalankan di
-//! [`eframe::App::logic`].
+//! [`window::Program::logic`].
 
 // Pemutarnya bagian dari Windows, jadi seluruh jendelanya hanya ada di sana.
 #![cfg(windows)]
@@ -16,6 +16,7 @@ pub mod account;
 pub mod captions;
 pub mod clicks;
 mod gerak;
+pub mod gpu;
 pub mod identity;
 pub mod images;
 pub mod login;
@@ -26,6 +27,7 @@ mod parts;
 pub mod player;
 pub mod queue;
 pub mod reel;
+pub mod rescue;
 pub mod settings;
 mod shorts;
 pub mod sleep;
@@ -37,6 +39,7 @@ mod vault;
 pub mod view;
 pub mod watch;
 mod widgets;
+pub mod window;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -54,14 +57,13 @@ use bftx_video_core::model::{
 use bftx_video_core::uploads::{Checked, Memory};
 use bftx_video_core::youtube::{CaptionTrack, Client, Cue, Link, parse_link};
 use bftx_video_core::{Engine, Error, Playable, time, update};
-use eframe::egui_wgpu::{RenderState, WgpuSetup, WgpuSetupCreateNew};
-use eframe::{egui, wgpu};
 
 use crate::account::{AccountState, Mark, Personal, Portion, Pressed, Section};
+use crate::gpu::Canvas;
 use crate::images::{Fetcher, Images};
 use crate::login::SignIn;
 use crate::media::{Command, MediaControls, Now};
-use crate::player::{Pace, Player, Screen, Snapshot, Source, Stash, State};
+use crate::player::{Pace, Player, Screen, Snapshot, Source, Stash, State, Strain};
 use crate::queue::Queue;
 use crate::reel::{Answer, Question, Reel};
 use crate::sleep::{Choice, Timer};
@@ -80,38 +82,17 @@ const WINDOW: [f32; 2] = [1240.0, 800.0];
 const SMALLEST: [f32; 2] = [900.0, 600.0];
 
 /// Pengaturan jendela dengan ukuran jendela terakhir yang diingat `store`.
-pub fn options_for(store: &Store) -> eframe::NativeOptions {
+pub fn options_for(store: &Store) -> window::Options {
     let settings = store.load_settings();
     let size = settings.window.map_or(WINDOW, |[width, height]| [width.max(SMALLEST[0]), height.max(SMALLEST[1])]);
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(NAME)
-            .with_inner_size(size)
-            .with_maximized(settings.maximized)
-            .with_min_inner_size(SMALLEST)
-            // Bilah judul Windows diganti bilah atas aplikasi sendiri.
-            .with_decorations(false)
-            .with_icon(Arc::new(theme::icon())),
-        ..Default::default()
-    };
-    options.wgpu_options.wgpu_setup = graphics();
-    options
-}
-
-/// Pengaturan kartu grafis: hanya DX12, karena gambar video dipindahkan ke
-/// jendela lewat tekstur Direct3D, dengan kartu grafis hemat daya dan pemakaian
-/// memori sekecilnya. Bawaan eframe memesan blok memori besar di muka dan
-/// memuat pengandar untuk semua penggambar.
-fn graphics() -> WgpuSetup {
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = wgpu::Backends::DX12;
-    setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
-    let usual = Arc::clone(&setup.device_descriptor);
-    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
-        ..usual(adapter)
-    });
-    WgpuSetup::CreateNew(setup)
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(NAME)
+        .with_inner_size(size)
+        .with_maximized(settings.maximized)
+        .with_min_inner_size(SMALLEST)
+        // Bilah judul Windows diganti bilah atas aplikasi sendiri.
+        .with_decorations(false);
+    window::Options { viewport, icon: theme::icon }
 }
 
 /// Membuka jendela dan menjalankan aplikasi sampai jendelanya ditutup.
@@ -119,20 +100,14 @@ fn graphics() -> WgpuSetup {
 /// Sebelum jendelanya dibuat, aplikasi ini memakai pengenal `BFTX.Video` dan
 /// memastikan pintasannya ada di menu Start, kalau pintasan itu dipakai. Dari
 /// situ Windows membaca namanya untuk kontrol media.
-pub fn run() -> eframe::Result {
+pub fn run() -> Result<(), window::Error> {
     login::clean_leftovers();
     let store = Store::locate();
     if store.wants_start_menu(&store.load_settings()) {
         identity::prepare();
     }
     let options = options_for(&store);
-    eframe::run_native(
-        NAME,
-        options,
-        Box::new(move |creation| {
-            Ok(Box::new(App::with_store(&creation.egui_ctx, store, creation.wgpu_render_state.clone())))
-        }),
-    )
+    window::run(options, move |ctx, frame| Box::new(App::with_store(ctx, store, Some(frame.canvas()))))
 }
 
 /// Halaman kanal dan playlist yang disimpan, supaya kembali ke sana tidak
@@ -192,6 +167,14 @@ const COUNTDOWN: Duration = Duration::from_secs(6);
 const STALLED: Duration = Duration::from_secs(25);
 /// Video yang terputus disambung sendiri paling banyak sekian kali.
 const RETRIES: u32 = 2;
+/// Batas kualitas karena komputernya pernah kewalahan berlaku selama ini,
+/// dalam detik. Sesudah itu dicoba lagi.
+const LIMIT_AGE: u64 = 7 * 24 * 60 * 60;
+/// Batas pertama untuk komputer yang jendelanya digambar prosesor (480p), dan
+/// untuk yang kartu grafisnya belum mengenal DirectX 11 (720p 30 gambar per
+/// detik).
+const LIMIT_SLOW: u64 = 854 * 480 * 30;
+const LIMIT_OLD: u64 = 1280 * 720 * 30;
 /// Jeda permintaan gambar ulang untuk tiap gambar video. Permintaan tanpa jeda
 /// membuat egui menggambar dua kali, jadi separuhnya terbuang.
 const NEXT_PICTURE: Duration = Duration::from_millis(1);
@@ -667,6 +650,13 @@ struct Countdown {
     until: Instant,
 }
 
+/// Batas beban video untuk komputer yang belum pernah kewalahan, menurut kartu
+/// grafisnya.
+fn first_limit(canvas: Option<&Canvas>) -> Option<u64> {
+    let canvas = canvas?;
+    if canvas.is_slow() { Some(LIMIT_SLOW) } else { (!canvas.is_modern()).then_some(LIMIT_OLD) }
+}
+
 /// Pemutar kedua, hanya selama Shorts ditonton. Shorts berikutnya disiapkan di
 /// sini, jadi begitu digeser langsung jalan. Kedua pemutarnya bertukar tempat
 /// tiap kali digeser.
@@ -715,8 +705,8 @@ fn discard(player: Option<Box<Player>>) {
 pub struct App {
     engine: Arc<Engine>,
     pace: Arc<Pace>,
-    /// Penggambar jendela, tempat gambar video dipasang.
-    render: Option<RenderState>,
+    /// Tempat gambar video dipasang di penggambar jendela. Kosong di pengujian.
+    canvas: Option<Canvas>,
     /// Pemutar Windows. Baru dibuka saat video pertama dibuka.
     player: Option<Box<Player>>,
     opening_player: bool,
@@ -835,6 +825,8 @@ pub struct App {
     height: u32,
     /// Kapan kualitasnya disesuaikan setelah gambarnya membesar.
     sharpen_at: Option<Instant>,
+    /// Gambar yang sampai di layar, untuk tahu komputernya kuat atau tidak.
+    strain: Strain,
     awake: bool,
 
     update: UpdateState,
@@ -852,15 +844,15 @@ pub struct App {
 
 impl App {
     /// Aplikasi dengan pengaturan dan koleksi dari `store`, yang gambar
-    /// videonya dipasang ke `render`.
-    pub fn with_store(ctx: &egui::Context, store: Store, render: Option<RenderState>) -> App {
-        App::with_engine(ctx, Engine::new(), store, render)
+    /// videonya dipasang ke `canvas`.
+    pub fn with_store(ctx: &egui::Context, store: Store, canvas: Option<Canvas>) -> App {
+        App::with_engine(ctx, Engine::new(), store, canvas)
     }
 
     /// Seperti [`App::with_store`], dengan mesin yang ditentukan. Untuk
     /// pengujian.
     #[doc(hidden)]
-    pub fn with_engine(ctx: &egui::Context, engine: Engine, store: Store, render: Option<RenderState>) -> App {
+    pub fn with_engine(ctx: &egui::Context, engine: Engine, store: Store, canvas: Option<Canvas>) -> App {
         theme::install(ctx);
         let engine = Arc::new(engine);
         let for_images = Arc::clone(&engine);
@@ -871,6 +863,8 @@ impl App {
         let news = store.load_news();
         let pace = Arc::new(Pace::new(settings.speed));
         pace.set_wanted(settings.quality);
+        let known = settings.load_limit > 0 && time::now().saturating_sub(settings.load_limited) < LIMIT_AGE;
+        pace.set_limit(if known { Some(settings.load_limit) } else { first_limit(canvas.as_ref()) });
         let now = Instant::now();
         let update_due = now + until_due(settings.update_checked, UPDATE_EVERY, time::now());
         let update = match &settings.update_found {
@@ -880,8 +874,8 @@ impl App {
         let mut app = App {
             engine,
             pace,
-            screen: render.clone().map(Screen::new),
-            render,
+            screen: canvas.clone().map(Screen::new),
+            canvas,
             player: None,
             opening_player: false,
             waiting_source: None,
@@ -952,6 +946,7 @@ impl App {
             qualities: Vec::new(),
             height: 0,
             sharpen_at: None,
+            strain: Strain::default(),
             awake: false,
             update,
             update_due,
@@ -1246,6 +1241,7 @@ impl App {
         };
         let actions = view::draw(ui, &mut self.view, &mut self.images, &content);
         self.follow_height();
+        self.follow_strain(&snapshot);
         for action in actions {
             self.apply(action);
         }
@@ -1269,6 +1265,28 @@ impl App {
             self.sharpen_at = Some(Instant::now() + Duration::from_millis(400));
             self.prepare_again();
         }
+    }
+
+    /// Menurunkan kualitas otomatis kalau gambarnya terus tertinggal padahal
+    /// unduhannya cukup. Yang sudah terunduh dengan kualitas lama diganti,
+    /// supaya tidak patah-patah sampai habis.
+    fn follow_strain(&mut self, snapshot: &Snapshot) {
+        let Some(player) = &self.player else { return };
+        let Some(playing) = player.playing().cloned() else { return };
+        let steady = snapshot.state == State::Playing
+            && !snapshot.live
+            && snapshot.rate <= 1.0
+            && snapshot.buffered - snapshot.position > 2.0
+            && self.pace.wanted().is_none();
+        if !self.strain.watch(Instant::now(), player.surfaces().seen(), f64::from(playing.fps), steady) {
+            return;
+        }
+        let Some(quality) = self.pace.ease(player.variants(), &playing) else { return };
+        self.settings.load_limit = self.pace.limit().unwrap_or_default();
+        self.settings.load_limited = time::now();
+        self.settings_changed = Some(Instant::now());
+        self.view.say(&self.ctx, format!("Kualitas diturunkan ke {quality}p supaya tidak patah-patah"));
+        self.rebuild();
     }
 
     /// Mengikuti pemutar: mencatat posisi, menyambung yang terputus, dan
@@ -1582,7 +1600,7 @@ impl App {
     /// Membuka sebuah pemutar Windows di utas lain, dan mengabarkannya sebagai
     /// `arrival`.
     fn start_player(&mut self, arrival: fn(Result<Box<Player>, String>) -> Arrival) {
-        let adapter = self.render.as_ref().and_then(player::adapter);
+        let adapter = self.canvas.as_ref().and_then(Canvas::adapter);
         let pace = Arc::clone(&self.pace);
         let sender = self.for_arrivals.clone();
         let (ctx, repaint) = (self.ctx.clone(), self.ctx.clone());
@@ -2006,6 +2024,11 @@ impl App {
                 self.settings.quality = quality;
                 self.settings_changed = Some(Instant::now());
                 self.pace.set_wanted(quality);
+                if quality.is_none() {
+                    // Memilih otomatis lagi juga berarti mencoba lagi.
+                    self.settings.load_limit = 0;
+                    self.pace.set_limit(first_limit(self.canvas.as_ref()));
+                }
                 if let Some(player) = &self.player {
                     player.set_quality(quality);
                 }
@@ -3151,16 +3174,13 @@ impl App {
     /// menahan jendelanya sekitar 40 milidetik untuk ini, jadi ditunggu sampai
     /// video pertama berjalan. Saat dibuka, gambarnya masih berpindah dari
     /// kartunya dan akan tersendat.
-    fn attach_media(&mut self, frame: &eframe::Frame) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    fn attach_media(&mut self, window: isize) {
         if self.media_tried || !matches!(self.snapshot().state, State::Playing | State::Paused) {
             return;
         }
         self.media_tried = true;
-        let handle = frame.window_handle().ok().map(|handle| handle.as_raw());
-        let Some(RawWindowHandle::Win32(handle)) = handle else { return };
         let repaint = self.ctx.clone();
-        self.media = MediaControls::attach(handle.hwnd.get(), move || repaint.request_repaint()).ok();
+        self.media = MediaControls::attach(window, move || repaint.request_repaint()).ok();
     }
 
     /// Mencatat ukuran jendela dan dibesarkan atau tidaknya, untuk dibuka
@@ -3374,7 +3394,7 @@ impl App {
                 }
                 self.set_up(&mut player);
                 self.behind.player = Some(player);
-                self.behind.screen = self.render.clone().map(Screen::new);
+                self.behind.screen = self.canvas.clone().map(Screen::new);
             }
         }
     }
@@ -3627,18 +3647,22 @@ fn extend(shown: &mut Comments, more: Load<Comments>) {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.attach_media(frame);
+impl window::Program for App {
+    fn logic(&mut self, ctx: &egui::Context, frame: &window::Frame) {
+        self.attach_media(frame.handle());
         self.tick(ctx);
         self.show_notices();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         self.frame(ui);
     }
 
-    fn on_exit(&mut self) {
+    fn background(&self) -> egui::Color32 {
+        theme::BG
+    }
+
+    fn closing(&mut self) {
         self.save();
         if let Some(toasts) = &self.toasts {
             toasts.clear();

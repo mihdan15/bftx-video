@@ -32,6 +32,11 @@
 //! - `ukuran:<lebar>x<tinggi>`, `tunggu:<detik>`, `ukur:<detik>`, dan
 //!   `keadaan` untuk menulis keadaan video, subtitle, dan antrean
 //! - `potret:<nama>`
+//!
+//! Dengan `BFTX_VIDEO_DESKTOP_LAIN=1` jendelanya dibuka di desktop Windows lain
+//! yang tidak pernah tampil di layar, jadi jendelanya sendiri boleh diubah:
+//! `besarkan`, `kembalikan`, `penuh`, dan `penuh:mati`. `letak` menulis letak
+//! dan keadaannya, dan `putuskan` menganggap kartu grafisnya terputus.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -45,12 +50,13 @@ use bftx_video_app::settings::Section;
 use bftx_video_app::sleep::Choice;
 use bftx_video_app::store::Store;
 use bftx_video_app::view::{Action, Load, Route};
-use bftx_video_app::{App, NAME};
+use bftx_video_app::window::{self, Frame, Program};
+use bftx_video_app::{App, rescue};
 use bftx_video_core::model::{ChannelTab, Topic, Video};
 use bftx_video_core::youtube;
-use eframe::egui::{
-    self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2, pos2,
-    vec2,
+use egui::{
+    self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2,
+    ViewportCommand, pos2, vec2,
 };
 
 /// Setelah sebuah langkah, tunggu sampai isinya selesai dimuat, paling cepat
@@ -79,6 +85,9 @@ enum Step {
     Write(String),
     Size(f32, f32),
     Minimize(bool),
+    Window(ViewportCommand),
+    Place,
+    Lose,
     Drag(Vec2),
     Trace(bool),
     Wait(f32),
@@ -134,6 +143,11 @@ fn parse(word: &str) -> Result<Step, String> {
         "suka" => Step::Keep("suka"),
         "ikuti" => Step::Keep("ikuti"),
         "kecilkan" => Step::Minimize(value != "mati"),
+        "besarkan" => Step::Window(ViewportCommand::Maximized(true)),
+        "kembalikan" => Step::Window(ViewportCommand::Maximized(false)),
+        "penuh" => Step::Do(Box::new(Action::SetFullscreen(value != "mati"))),
+        "letak" => Step::Place,
+        "putuskan" => Step::Lose,
         "layarpenuh" => Step::Do(Box::new(Action::SetFullscreen(value != "mati"))),
         "lebar" => Step::Do(Box::new(Action::SetWide(value != "mati"))),
         "kecil" => Step::Do(Box::new(Action::Shrink)),
@@ -193,6 +207,8 @@ struct Probe {
     /// Lama pekerjaan aplikasi di bingkai ini.
     logic: Duration,
     turn: Option<Turn>,
+    /// Jendelanya ada di desktop yang tidak tampil di layar.
+    hidden: bool,
 }
 
 /// Satu takik roda tetikus di halaman Shorts, sampai Shorts berikutnya jalan.
@@ -382,9 +398,20 @@ impl Probe {
             }
             Step::Write(text) => self.events.push(Event::Text(text.clone())),
             Step::Size(width, height) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(*width, *height)));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(*width, *height)));
             }
-            Step::Minimize(on) => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(*on)),
+            Step::Minimize(on) => ctx.send_viewport_cmd(ViewportCommand::Minimized(*on)),
+            // Jendela yang dibesarkan muncul di monitor, juga dari luar layar.
+            Step::Window(command) if self.hidden => ctx.send_viewport_cmd(command.clone()),
+            Step::Window(_) => println!("  dilewati, butuh BFTX_VIDEO_DESKTOP_LAIN"),
+            Step::Place => ctx.input(|input| {
+                let place = input.viewport();
+                println!(
+                    "  letak {:?}, isi {:?}, dibesarkan {:?}, layar penuh {:?}, dikecilkan {:?}, {} bingkai",
+                    place.outer_rect, place.inner_rect, place.maximized, place.fullscreen, place.minimized, self.frames
+                );
+            }),
+            Step::Lose => {}
             Step::Drag(by) => {
                 let Some(from) = self.app.picture_rect().map(|rect| rect.center()) else { return };
                 self.pointer = from;
@@ -444,7 +471,7 @@ impl Probe {
         let waited = self.since.elapsed();
         match step {
             Step::Wait(seconds) => waited.as_secs_f32() >= *seconds,
-            Step::Report | Step::Trace(_) => true,
+            Step::Report | Step::Place | Step::Trace(_) => true,
             Step::Turn(_) => {
                 let state = self.app.snapshot().state;
                 let id = self.app.watching().map(|watching| watching.video.id.as_str());
@@ -538,25 +565,29 @@ impl Probe {
     }
 }
 
-impl eframe::App for Probe {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+impl Program for Probe {
+    fn input(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         // Jendelanya tidak aktif, tetapi masukannya diperlakukan seperti aktif.
         // Yang berlaku hanya masukan dari langkah-langkahnya.
         input.focused = true;
         input.events = std::mem::take(&mut self.events);
     }
 
-    fn on_exit(&mut self) {
-        eframe::App::on_exit(&mut self.app);
+    fn background(&self) -> egui::Color32 {
+        self.app.background()
     }
 
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn closing(&mut self) {
+        self.app.closing();
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &Frame) {
         let started = Instant::now();
-        eframe::App::logic(&mut self.app, ctx, frame);
+        self.app.logic(ctx, frame);
         self.logic = started.elapsed();
         // Tidak boleh terlihat di monitor pengguna.
         let place = ctx.input(|input| input.viewport().outer_rect);
-        let trouble = if place.is_some_and(|place| place.right() > -1000.0) {
+        let trouble = if !self.hidden && place.is_some_and(|place| place.right() > -1000.0) {
             Some(format!("jendelanya pindah ke layar, {place:?}"))
         } else if self.started.elapsed() > LIMIT {
             Some(format!("belum selesai setelah {} detik", LIMIT.as_secs()))
@@ -585,6 +616,10 @@ impl eframe::App for Probe {
                     self.since = Instant::now();
                     self.calm = 0;
                     self.begin(&step, ctx);
+                    if matches!(step, Step::Lose) {
+                        println!("  kartu grafisnya diputus");
+                        frame.lose_graphics();
+                    }
                     self.now = Some(step);
                 }
                 None => {
@@ -604,7 +639,7 @@ impl eframe::App for Probe {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         self.frames += 1;
         if self.counted.is_some() {
             for cause in ui.ctx().repaint_causes() {
@@ -618,7 +653,7 @@ impl eframe::App for Probe {
             turn.last_frame = started;
             turn.frames += 1;
         }
-        eframe::App::ui(&mut self.app, ui, frame);
+        self.app.ui(ui);
         let spent = started.elapsed();
         if let Some(trace) = &mut self.trace {
             let (pointer, held) = ui.input(|input| (input.pointer.latest_pos(), input.pointer.is_decidedly_dragging()));
@@ -628,8 +663,28 @@ impl eframe::App for Probe {
     }
 }
 
+/// Memindahkan program ini ke desktop Windows lain, sebelum ada jendela yang
+/// dibuat. Desktop itu hilang sendiri begitu programnya selesai.
+fn elsewhere() -> windows::core::Result<()> {
+    use windows::Win32::Foundation::GENERIC_ALL;
+    use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop};
+    use windows::core::w;
+    // Aman: desktopnya dipegang sampai programnya selesai.
+    unsafe {
+        let name = w!("bftx-video-uji");
+        let desktop = CreateDesktopW(name, None, None, DESKTOP_CONTROL_FLAGS(0), GENERIC_ALL.0, None)?;
+        SetThreadDesktop(desktop)
+    }
+}
+
 fn main() -> ExitCode {
-    let mut words = std::env::args().skip(1);
+    let started = Instant::now();
+    let hidden = std::env::var_os("BFTX_VIDEO_DESKTOP_LAIN").is_some();
+    if hidden && let Err(err) = elsewhere() {
+        eprintln!("Desktop lain tidak bisa dibuat: {err}");
+        return ExitCode::FAILURE;
+    }
+    let mut words = std::env::args().skip(1).filter(|word| word != rescue::AGAIN);
     let Some(target) = words.next().map(PathBuf::from) else {
         eprintln!("Pemakaian: jendela <folder potret> <langkah>...");
         return ExitCode::from(2);
@@ -651,45 +706,51 @@ fn main() -> ExitCode {
     let muted = store.load_settings().muted;
     let mut options = bftx_video_app::options_for(&store);
     // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
-    options.viewport = options.viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
-    let run = eframe::run_native(
-        NAME,
-        options,
-        Box::new(move |creation| {
-            let mut app = App::with_store(&creation.egui_ctx, store, creation.wgpu_render_state.clone());
+    if !hidden {
+        options.viewport = options.viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
+    }
+    let run = window::run(options, move |ctx, frame| {
+        println!("Penggambar: {}", frame.graphics());
+        let mut app = App::with_store(ctx, store, Some(frame.canvas()));
+        if !hidden {
             app.hold_window();
-            // Tanpa suara, sebelum pemutarnya dibuka.
-            if !muted {
-                app.perform(Action::ToggleMute);
-            }
-            let (for_shots, shots) = mpsc::channel();
-            Ok(Box::new(Probe {
-                app,
-                target,
-                steps,
-                now: None,
-                since: Instant::now(),
-                started: Instant::now(),
-                calm: 0,
-                pointer: pos2(700.0, 420.0),
-                events: Vec::new(),
-                asked: false,
-                shots,
-                for_shots,
-                frames: 0,
-                counted: None,
-                causes: BTreeMap::new(),
-                drag: None,
-                trace: None,
-                logic: Duration::ZERO,
-                turn: None,
-            }))
-        }),
-    );
+        }
+        // Tanpa suara, sebelum pemutarnya dibuka.
+        if !muted {
+            app.perform(Action::ToggleMute);
+        }
+        let (for_shots, shots) = mpsc::channel();
+        Box::new(Probe {
+            app,
+            target,
+            steps,
+            now: None,
+            since: Instant::now(),
+            started: Instant::now(),
+            calm: 0,
+            pointer: pos2(700.0, 420.0),
+            events: Vec::new(),
+            asked: false,
+            shots,
+            for_shots,
+            frames: 0,
+            counted: None,
+            causes: BTreeMap::new(),
+            drag: None,
+            trace: None,
+            logic: Duration::ZERO,
+            turn: None,
+            hidden,
+        })
+    });
     match run {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("Jendela tidak bisa dibuka: {err}");
+            println!("Jendelanya berhenti: {err}");
+            // Seperti aplikasinya: dibuka lagi sekali, lalu diberi tahu.
+            if std::env::var_os("BFTX_VIDEO_PESAN").is_some() {
+                rescue::after(&err, started.elapsed());
+            }
             ExitCode::FAILURE
         }
     }

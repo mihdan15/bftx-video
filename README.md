@@ -27,7 +27,7 @@ Installer dan exe-nya belum ditandatangani sertifikat penerbit, jadi Windows Sma
 - Setelah masuk dengan akun Google, berandanya berisi rekomendasi akun itu, dan langganan, Tonton nanti, video disukai, playlist, serta riwayat YouTube tampil di aplikasi. Tombol suka, langganan, dan simpan ikut mengubah akunnya.
 - Halaman Musik, Game, Berita, Olahraga, dan Live, dan halaman kanal dengan tab Video, Shorts, Live, dan Playlist.
 - Pencarian video, kanal, dan playlist dengan saran, riwayat cari, dan saringan. Tautan YouTube yang ditempel di kolom cari langsung dibuka.
-- Halaman tonton dengan bab, pratinjau di batang posisi, keterangan, komentar, dan video terkait. Kualitasnya sampai 1080p, dipilih otomatis atau dikunci, dan kecepatan putarnya bisa diubah.
+- Halaman tonton dengan bab, pratinjau di batang posisi, keterangan, komentar, dan video terkait. Kualitasnya sampai 1080p, dipilih otomatis menurut internet dan kemampuan komputernya atau dikunci, dan kecepatan putarnya bisa diubah.
 - Shorts diputar satu per satu di halamannya sendiri. Geser ke atas di HP, atau putar roda tetikus di Windows, untuk pindah ke Shorts berikutnya.
 - Video yang punya dub diputar dengan suara aslinya. Bahasa lain dipilih di menu setelan video atau di Pengaturan.
 - Subtitle dengan ukuran, warna, latar, tepi huruf, dan letak yang bisa diatur.
@@ -78,7 +78,7 @@ cargo run -p bftx-video-core --example intip -- topik
 ## Cara kerja
 
 - `crates/core` membaca halaman, pencarian, dan komentar dari API yang juga dipakai situs YouTube, dan meminta alamat video sebagai klien visionOS, atau klien YouTube Create untuk video anak. Jawabannya berupa daftar HLS, yang ditulis ulang supaya diterima pemutar bawaan Windows.
-- `crates/app` adalah jendela Windows, digambar dengan egui. Pemutar Windows mendekode H.264 di kartu grafis, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
+- `crates/app` adalah jendela Windows, disusun dengan egui dan digambar lewat Direct3D 11, juga di kartu grafis lama yang hanya mengenal DirectX 10. Pemutar Windows mendekode H.264, lalu gambarnya dipindahkan ke jendela lewat tekstur bersama.
 - `android/` adalah aplikasi Android dengan Jetpack Compose dan Media3. Ia memakai mesin yang sama lewat `crates/android`.
 - Masuknya di halaman Google sendiri, lewat WebView2 di Windows dan WebView di Android. Yang disimpan hanya kuki sesi YouTube, dan dihapus saat keluar. Di Windows kukinya dienkripsi untuk akun yang sedang dipakai, di Android dengan kunci dari Android Keystore. Pencarian dan pemutaran video selalu tanpa akun.
 - `windows` berisi skrip installer dan gambarnya.

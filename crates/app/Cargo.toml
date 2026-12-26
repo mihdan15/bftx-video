@@ -16,30 +16,28 @@ path = "src/main.rs"
 
 [dependencies]
 bftx-video-core.workspace = true
-eframe.workspace = true
+egui.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-# Pegangan jendela (HWND) untuk kontrol media Windows.
-raw-window-handle = "0.6"
-
-# Jendela masuk Google: halaman web di dalam WebView2, mesin Edge bawaan
-# Windows, di jendela winit sendiri. Dipakai di proses anak (lihat login.rs).
-# winit sudah ikut lewat eframe.
-[target.'cfg(windows)'.dependencies.wry]
-version = "0.58"
-default-features = false
-features = ["os-webview"]
-
-[target.'cfg(windows)'.dependencies.winit]
-version = "0.30"
-default-features = false
-features = ["rwh_06"]
-
-# Pemutar video bawaan Windows, Direct3D untuk memindahkan gambarnya ke
-# jendela, dan kontrol media Windows. Versinya sama dengan yang dipakai wgpu.
 [target.'cfg(windows)'.dependencies]
+# Jendela aplikasi dan jendela masuk Google.
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+raw-window-handle = "0.6"
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard"] }
+# Huruf dari Windows untuk aksara yang tidak ada di huruf aplikasi.
+egui_system_font_provider = "0.38"
+log.workspace = true
+tracing.workspace = true
+# Halaman masuk Google di WebView2, mesin Edge bawaan Windows. Dipakai di
+# proses anak (lihat login.rs).
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+# Kabar dari WebView2 yang tidak diteruskan wry: halaman yang gagal dimuat dan
+# proses yang berhenti. Versinya sama dengan yang dipakai wry.
+webview2-com = "0.39"
+# Pemutar video bawaan Windows, Direct3D untuk menggambar jendela dan gambar
+# videonya, dan kontrol media Windows.
 windows = { version = "0.62", features = [
     "Data_Xml_Dom",
     "Foundation",
@@ -58,9 +56,9 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_Storage_EnhancedStorage",
@@ -85,9 +83,12 @@ windows-future = "0.3"
 [dev-dependencies]
 egui_kittest.workspace = true
 
-# Hanya untuk contoh pemeriksaan di `examples`.
+# Untuk contoh pemeriksaan di `examples`, dan uji `gpu` yang menyusun ulang
+# gambar.hlsl.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_System_StationsAndDesktops",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_System_ProcessStatus",

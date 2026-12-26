@@ -31,6 +31,13 @@ pub struct Variant {
     pub bandwidth: u32,
 }
 
+impl Variant {
+    /// Beban untuk komputernya: piksel yang harus digambar tiap detik.
+    pub fn load(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height) * self.fps.max(1.0).round() as u64
+    }
+}
+
 /// Satu subtitle buatan pengunggah.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subtitle {

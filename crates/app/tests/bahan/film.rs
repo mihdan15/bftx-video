@@ -16,7 +16,7 @@ use bftx_video_app::store::Library;
 use bftx_video_app::view::Home;
 use bftx_video_core::Engine;
 use bftx_video_core::model::{Channel, Details, Owner, Video};
-use eframe::egui::ColorImage;
+use egui::ColorImage;
 use image::{ImageFormat, RgbImage, imageops};
 use serde_json::{Value, json};
 

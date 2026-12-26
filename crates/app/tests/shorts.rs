@@ -16,7 +16,6 @@ use bftx_video_app::store::Store;
 use bftx_video_app::view::{Action, Load, Route};
 use bftx_video_core::Engine;
 use bftx_video_core::model::{More, Video};
-use eframe::egui;
 use serde_json::{Value, json};
 use server::{Asked, Reply, Server, continued, known, short_card, status};
 

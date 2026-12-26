@@ -1,6 +1,7 @@
 //! Klien HTTP bersama untuk seluruh mesin.
 
 use std::io::Read;
+use std::net::UdpSocket;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,6 +21,12 @@ pub const UA_WEB: &str =
 /// Biasanya jauh di bawah satu detik, jadi yang lebih lama dari ini lebih baik
 /// diminta lagi.
 const PIECE_WAIT: Duration = Duration::from_secs(6);
+
+/// Jeda sebelum permintaan yang sambungannya gagal dicoba lagi.
+const PAUSES: [Duration; 2] = [Duration::from_millis(250), Duration::from_millis(1000)];
+/// Permintaan yang sudah berjalan selama ini tidak dicoba lagi, supaya pengguna
+/// tidak menunggu terlalu lama sampai diberi tahu.
+const PATIENCE: Duration = Duration::from_secs(12);
 
 /// Membuat klien HTTP. Klien ini murah untuk disalin dan aman dipakai dari
 /// beberapa utas sekaligus; koneksi yang sudah terbuka dipakai ulang.
@@ -49,8 +56,8 @@ pub(crate) fn agent(https_only: bool) -> Agent {
         .ip_family(ip_family())
         .https_only(https_only)
         .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_recv_response(Some(Duration::from_secs(15)))
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .build()
         .new_agent()
@@ -62,12 +69,21 @@ fn root_certs() -> RootCerts {
     if cfg!(target_os = "android") { RootCerts::WebPki } else { RootCerts::PlatformVerifier }
 }
 
-/// Di Android hanya IPv4. Alamat video dari YouTube terikat ke alamat IP
-/// peminta, sedangkan videonya diunduh pemutar Android lewat jalur jaringan
-/// Java. Kalau yang satu lewat IPv6 dan yang lain lewat IPv4, server menolak
-/// unduhannya. Pemutarnya juga dibatasi ke IPv4, jadi alamatnya selalu sama.
+/// Hanya IPv4. Alamat video dari YouTube terikat ke alamat IP peminta. Di
+/// jaringan yang punya IPv4 dan IPv6, alamatnya bisa diminta lewat yang satu dan
+/// videonya diunduh lewat yang lain, lalu server menolaknya. Di Android
+/// videonya diunduh pemutarnya sendiri, yang juga dibatasi ke IPv4.
+///
+/// Di komputer yang jaringannya sama sekali tidak punya IPv4, dipakai yang ada.
 fn ip_family() -> IpFamily {
-    if cfg!(target_os = "android") { IpFamily::Ipv4Only } else { IpFamily::Any }
+    let only_newer = || !has_route("0.0.0.0:0", "8.8.8.8:53") && has_route("[::]:0", "[2001:4860:4860::8888]:53");
+    if !cfg!(target_os = "android") && only_newer() { IpFamily::Any } else { IpFamily::Ipv4Only }
+}
+
+/// Benar kalau ada jalan ke `to`. Hanya bertanya ke sistem operasi, tidak ada
+/// yang dikirim.
+fn has_route(from: &str, to: &str) -> bool {
+    UdpSocket::bind(from).is_ok_and(|socket| socket.connect(to).is_ok())
 }
 
 /// Mengambil isi `url` dengan User-Agent `user_agent`, paling besar `limit`
@@ -90,6 +106,19 @@ pub fn fetch_piece(
     let clock = Instant::now();
     let bytes = content(response, limit, what)?;
     Ok((bytes, clock.elapsed().as_secs_f64()))
+}
+
+/// Mengulang `ask` kalau sambungannya gagal, dengan jeda yang makin panjang.
+/// Jawaban dari server, apa pun isinya, tidak diulang.
+pub(crate) fn persist<T>(mut ask: impl FnMut() -> Result<T>) -> Result<T> {
+    let started = Instant::now();
+    for pause in PAUSES {
+        match ask() {
+            Err(Error::Network(_) | Error::Io(_)) if started.elapsed() < PATIENCE => thread::sleep(pause),
+            outcome => return outcome,
+        }
+    }
+    ask()
 }
 
 /// Mengulang `ask` selama status jawabannya termasuk `passing`, paling banyak
@@ -137,9 +166,10 @@ pub fn encode(text: &str) -> String {
     encoded
 }
 
-/// Seperti [`fetch`], untuk isi berupa teks UTF-8.
+/// Seperti [`fetch`], untuk isi berupa teks UTF-8. Sambungan yang gagal dicoba
+/// lagi.
 pub fn fetch_text(agent: &Agent, url: &str, user_agent: &str, limit: u64, what: &'static str) -> Result<String> {
-    let bytes = fetch(agent, url, user_agent, limit, what)?;
+    let bytes = persist(|| fetch(agent, url, user_agent, limit, what))?;
     String::from_utf8(bytes).map_err(|_| Error::Parse(format!("{what} bukan teks")))
 }
 
@@ -151,6 +181,38 @@ mod tests {
     fn encodes_words_for_an_address() {
         assert_eq!(encode("lagu 90-an & rock/pop"), "lagu%2090-an%20%26%20rock%2Fpop");
         assert_eq!(encode("é"), "%C3%A9");
+    }
+
+    #[test]
+    fn a_dropped_connection_is_tried_again() {
+        let ask = |failures: usize| {
+            let mut asked = 0;
+            let outcome = persist(|| {
+                asked += 1;
+                if asked <= failures { Err(Error::Network("terputus".to_owned())) } else { Ok("isi") }
+            });
+            (outcome.ok(), asked)
+        };
+        assert_eq!(ask(0), (Some("isi"), 1));
+        assert_eq!(ask(1), (Some("isi"), 2));
+        assert_eq!(ask(2), (Some("isi"), 3));
+        assert_eq!(ask(3), (None, 3));
+
+        // Jawaban server tidak diulang, juga yang menolak.
+        let mut asked = 0;
+        let refused: Result<()> = persist(|| {
+            asked += 1;
+            Err(Error::Status { code: 403, what: "alamat video" })
+        });
+        assert!(refused.is_err());
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn the_older_network_is_used_when_there_is_one() {
+        // Alamat komputer ini sendiri selalu punya jalan, juga tanpa jaringan.
+        assert!(has_route("127.0.0.1:0", "127.0.0.1:53"));
+        assert!(!has_route("127.0.0.1:0", "[::1]:53"), "jalannya beda jaringan");
     }
 
     /// Isi yang datang setelah beberapa jawaban 404, dan berapa kali dimintanya.

@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use bftx_video_core::model::{Channel, Details, Video};
-use eframe::egui::text::LayoutJob;
-use eframe::egui::{
+use egui::text::LayoutJob;
+use egui::{
     Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, Id, Key, Layout, MouseWheelUnit, Popup, Pos2,
     Rect, RectAlign, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
     lerp, pos2, vec2,
@@ -839,7 +839,7 @@ pub(crate) fn key(stage: &mut Stage, route: &Route, key: Key, repeat: bool, acti
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::RawInput;
+    use egui::RawInput;
 
     use super::*;
 

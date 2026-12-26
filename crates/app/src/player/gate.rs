@@ -4,7 +4,8 @@
 //! dan kalau daftar suaranya ditolak, videonya diputar tanpa suara dan tanpa
 //! galat. Untuk video yang baru diunggah, server YouTube bisa menolaknya
 //! berkali-kali sebelum memberikannya. Jadi permintaan itu dicegat di sini,
-//! lalu dijawab dengan daftar yang diambil lewat mesin.
+//! lalu dijawab dengan daftar yang diambil lewat mesin. Dengan begitu semuanya
+//! juga lewat jalur jaringan yang sama (lihat `ip_family` di mesinnya).
 
 use std::sync::Arc;
 
@@ -33,18 +34,14 @@ struct Gate {
     lists: Arc<Lists>,
 }
 
-/// Pengunduh untuk pemutar Windows. Daftar segmennya diambil lewat `lists`,
-/// kecuali untuk siaran langsung, yang daftarnya terus berganti.
-pub(super) fn client(user_agent: &str, lists: Option<Arc<Lists>>) -> Result<HttpClient> {
+/// Pengunduh untuk pemutar Windows. Daftar segmennya diambil lewat `lists`.
+pub(super) fn client(user_agent: &str, lists: Arc<Lists>) -> Result<HttpClient> {
     // Tanpa ini Windows menyimpan segmen video di tembolok peramban lama di
     // disk.
     let network = HttpBaseProtocolFilter::new()?;
     network.CacheControl()?.SetReadBehavior(HttpCacheReadBehavior::NoCache)?;
     network.CacheControl()?.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
-    let client = match lists {
-        Some(lists) => HttpClient::Create(&IHttpFilter::from(Gate { network, lists }))?,
-        None => HttpClient::Create(&network)?,
-    };
+    let client = HttpClient::Create(&IHttpFilter::from(Gate { network, lists }))?;
     client.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(user_agent))?;
     Ok(client)
 }
@@ -91,7 +88,7 @@ mod tests {
     fn lists_come_from_the_engine() {
         let lists: Arc<Lists> =
             Arc::new(|url: &str| if url.ends_with("/ada.m3u8") { Ok(Arc::new(b"#EXTM3U".to_vec())) } else { Err(404) });
-        let client = client("Uji/1.0", Some(lists)).unwrap();
+        let client = client("Uji/1.0", lists).unwrap();
         let ask = |url: &str| client.GetAsync(&Uri::CreateUri(&HSTRING::from(url)).unwrap()).unwrap().join().unwrap();
 
         let found = ask("https://contoh.test/jalur/ada.m3u8");

@@ -38,7 +38,7 @@ const SIZES: [usize; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 fn panel(wide: u32, high: u32) -> Option<image::RgbaImage> {
     let pink = theme::PINK;
     let mut panel = image::RgbaImage::from_pixel(wide, high, image::Rgba([pink.r(), pink.g(), pink.b(), 255]));
-    let icon = theme::icon_sized(wide as usize);
+    let icon = theme::icon(wide as usize);
     let icon = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)?;
     image::imageops::overlay(&mut panel, &icon, 0, (i64::from(high) - i64::from(icon.height())) / 2);
     Some(panel)
@@ -76,7 +76,7 @@ fn main() -> ExitCode {
 
     let mut pictures = Vec::new();
     for side in sizes {
-        let icon = theme::icon_sized(side - 2 * margin);
+        let icon = theme::icon(side - 2 * margin);
         let Some(icon) = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba) else {
             eprintln!("Ukuran ikon {side} tidak cocok dengan isinya.");
             return ExitCode::FAILURE;

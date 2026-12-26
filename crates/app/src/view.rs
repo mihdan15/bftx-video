@@ -17,8 +17,8 @@ use bftx_video_core::model::{
 };
 use bftx_video_core::update;
 use bftx_video_core::youtube::{CaptionTrack, Cue, Storyboard};
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
     self, Align, Area, Color32, CursorIcon, Event, Frame, Id, Key, Label, Layout, Margin, Modifiers, Order,
     PointerButton, Popup, Rect, ResizeDirection, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextEdit,
     Ui, UiBuilder, Vec2, WidgetInfo, layers::ShapeIdx, pos2, vec2,

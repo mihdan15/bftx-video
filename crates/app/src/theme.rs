@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use eframe::egui::style::{ScrollFadeStyle, ScrollStyle};
-use eframe::egui::{
+use egui::style::{ScrollFadeStyle, ScrollStyle};
+use egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals, vec2,
 };
 
@@ -75,15 +75,10 @@ pub fn install(ctx: &egui::Context) {
     ctx.all_styles_mut(style);
 }
 
-/// Ikon jendela dan bilah tugas: persegi pink bersudut bulat dengan layar
-/// putih berisi tanda putar. Digambar di sini, jadi tidak ada berkas gambar
-/// yang dibawa.
-pub fn icon() -> egui::IconData {
-    icon_sized(256)
-}
-
-/// Ikon aplikasi selebar `side` piksel.
-pub fn icon_sized(side: usize) -> egui::IconData {
+/// Ikon jendela dan bilah tugas selebar `side` piksel: persegi pink bersudut
+/// bulat dengan layar putih berisi tanda putar. Digambar di sini, jadi tidak ada
+/// berkas gambar yang dibawa.
+pub fn icon(side: usize) -> egui::IconData {
     /// Tiap piksel dicuplik sebanyak ini ke samping dan ke bawah, supaya
     /// tepinya halus.
     const GRID: usize = 4;
@@ -220,7 +215,7 @@ mod tests {
 
     #[test]
     fn icon_is_a_pink_tile_with_a_white_screen() {
-        let icon = icon();
+        let icon = icon(256);
         assert_eq!((icon.width, icon.height), (256, 256));
         assert_eq!(icon.rgba.len(), 256 * 256 * 4);
         let pixel = |x: usize, y: usize| {

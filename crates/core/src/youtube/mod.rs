@@ -514,9 +514,15 @@ impl Client {
         Ok(answer)
     }
 
-    /// Mengirim permintaan ke API. Pengalihan tidak diikuti, supaya kuki akun
-    /// tidak pernah terkirim ke server lain.
+    /// Mengirim permintaan ke API. Sambungan yang gagal dicoba lagi. Semua
+    /// permintaannya boleh sampai dua kali, juga tombol suka dan langganan.
     fn post(&self, endpoint: &str, headers: &[(&str, &str)], body: &Value, what: &'static str) -> Result<Value> {
+        http::persist(|| self.post_once(endpoint, headers, body, what))
+    }
+
+    /// Pengalihan tidak diikuti, supaya kuki akun tidak pernah terkirim ke
+    /// server lain.
+    fn post_once(&self, endpoint: &str, headers: &[(&str, &str)], body: &Value, what: &'static str) -> Result<Value> {
         let url = format!("{}/youtubei/v1/{endpoint}?prettyPrint=false", self.server);
         let mut request = self.agent.post(url).config().max_redirects(0).build();
         for (name, value) in headers {

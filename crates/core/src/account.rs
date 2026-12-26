@@ -20,6 +20,10 @@ pub const ORIGIN: &str = "https://www.youtube.com";
 const SCHEMES: [(&str, &str); 3] =
     [("SAPISIDHASH", "SAPISID"), ("SAPISID1PHASH", "__Secure-1PAPISID"), ("SAPISID3PHASH", "__Secure-3PAPISID")];
 
+/// Kuki yang dipasang youtube.com sendiri di langkah terakhir masuk. Sebelum
+/// kuki ini ada, YouTube belum mengenali sesinya.
+const CONFIRMED: &str = "LOGIN_INFO";
+
 /// Kuki-kuki sesi akun Google untuk youtube.com.
 ///
 /// Isinya rahasia: siapa pun yang memegangnya bisa memakai YouTube atas nama
@@ -49,6 +53,12 @@ impl Session {
     /// Kuki-kukinya, untuk disimpan.
     pub fn cookies(&self) -> &[(String, String)] {
         &self.cookies
+    }
+
+    /// Benar kalau alur masuknya sudah selesai sampai youtube.com. Sesi yang
+    /// diambil sebelum itu tidak dikenali YouTube.
+    pub fn is_complete(&self) -> bool {
+        find(&self.cookies, CONFIRMED).is_some()
     }
 
     /// Isi header `Cookie`.
@@ -123,6 +133,9 @@ mod tests {
         assert!(Session::new(pairs(&[("SAPISID", "")])).is_none(), "nilai kosong tidak dihitung");
         let copied = Session::new(pairs(&[("__Secure-3PAPISID", "kunci/abc")])).unwrap();
         assert!(copied.cookie_header().contains("SAPISID=kunci/abc"), "nilai 3PAPISID dipakai sebagai SAPISID");
+        assert!(!copied.is_complete(), "alurnya belum sampai di YouTube");
+        let whole = Session::new(pairs(&[("SAPISID", "kunci/abc"), ("LOGIN_INFO", "AFmm")])).unwrap();
+        assert!(whole.is_complete());
     }
 
     #[test]

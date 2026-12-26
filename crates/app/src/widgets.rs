@@ -3,9 +3,9 @@
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
-use eframe::egui::epaint::{Galley, Mesh};
-use eframe::egui::text::{LayoutJob, TextWrapping};
-use eframe::egui::{
+use egui::epaint::{Galley, Mesh};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{
     Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Id, Key, Painter, Pos2, Rect, Response, Role,
     Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, lerp, pos2, vec2,
 };

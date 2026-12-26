@@ -1,23 +1,25 @@
 //! Menyiapkan video YouTube untuk pemutar bawaan Windows.
 //!
-//! Windows mengunduh dan mendekode gambarnya sendiri dari daftar HLS yang
-//! sudah ditulis ulang mesin. Daftar segmennya diambil lewat mesin (lihat
-//! `gate`), dan segmen suaranya juga, karena harus dibungkus ulang ke bentuk
-//! yang diterima Windows (lihat `bftx_video_core::hls::ts`). Untuk Shorts
-//! semuanya diambil lewat mesin dan disimpan di RAM (lihat `stash`).
+//! Windows membaca daftar HLS yang sudah ditulis ulang mesin dan mendekode
+//! isinya. Daftar segmen (lihat `gate`), gambar, dan suaranya diambil lewat
+//! mesin: alamat video terikat ke alamat IP yang memintanya, dan Windows bisa
+//! memilih jalur jaringan yang lain. Segmen suaranya juga harus dibungkus ulang
+//! ke bentuk yang diterima Windows (lihat `bftx_video_core::hls::ts`). Untuk
+//! Shorts semuanya disimpan di RAM (lihat `stash`).
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 use bftx_video_core::hls::{self, Variant, is_packed_audio};
 use bftx_video_core::{Engine, Error, Playable};
-use windows::Foundation::{IReference, PropertyValue, TimeSpan, TypedEventHandler, Uri};
+use windows::Foundation::{IReference, PropertyValue, TypedEventHandler, Uri};
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::MediaPlaybackItem;
 use windows::Media::Streaming::Adaptive::{
-    AdaptiveMediaSource, AdaptiveMediaSourceCreationStatus, AdaptiveMediaSourceDownloadCompletedEventArgs,
-    AdaptiveMediaSourceDownloadRequestedEventArgs, AdaptiveMediaSourceResourceType,
+    AdaptiveMediaSource, AdaptiveMediaSourceCreationStatus, AdaptiveMediaSourceDownloadRequestedEventArgs,
+    AdaptiveMediaSourceResourceType,
 };
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::Streams::InMemoryRandomAccessStream;
@@ -27,8 +29,9 @@ use super::gate::{self, LIST, Lists};
 use super::pace::Pace;
 use super::stash::Stash;
 
-/// Berapa kali satu potongan dicoba sebelum menyerah.
-const TRIES: usize = 3;
+/// Jeda sebelum satu potongan yang gagal dicoba lagi. Sesudah yang terakhir
+/// menyerah.
+const PAUSES: [Duration; 3] = [Duration::from_millis(100), Duration::from_millis(500), Duration::from_millis(1500)];
 /// Sejauh mana video diunduh di depan posisi putar, dalam satuan Windows.
 /// Tanpa batas ini Windows menimbun sampai satu setengah menit, yang memakan
 /// RAM dan kuota untuk bagian yang mungkin tidak ditonton.
@@ -274,7 +277,7 @@ impl Loader {
 
     fn download(&self, piece: Piece, url: &str) -> std::result::Result<Vec<u8>, u32> {
         let mut status = 500;
-        for _ in 0..TRIES {
+        for pause in PAUSES.into_iter().map(Some).chain([None]) {
             let loaded = match piece {
                 Piece::List => self.engine.segment_list(url, self.user_agent),
                 Piece::Sound => self.engine.audio_segment(url, self.user_agent),
@@ -294,6 +297,7 @@ impl Loader {
                 }
                 Err(_) => {}
             }
+            pause.inspect(|pause| thread::sleep(*pause));
         }
         Err(status)
     }
@@ -333,10 +337,14 @@ impl Loader {
 fn build(loader: &Loader, playable: &Playable, sound: usize, first: u32) -> Result<Source> {
     let Playable { stream, master } = playable;
     let (pace, short) = (&loader.pace, loader.stash.is_some());
-    let lists: Option<Arc<Lists>> = (!stream.live).then(|| {
-        let loader = loader.clone();
-        Arc::new(move |url: &str| loader.load(Piece::List, url)) as Arc<Lists>
-    });
+    let lists: Arc<Lists> = {
+        let (loader, live) = (loader.clone(), stream.live);
+        // Daftar siaran langsung terus berganti, jadi tidak disimpan.
+        Arc::new(move |url: &str| match live {
+            true => loader.download(Piece::List, url).map(Arc::new),
+            false => loader.load(Piece::List, url),
+        })
+    };
     let http = gate::client(stream.user_agent, lists)?;
 
     let list = InMemoryRandomAccessStream::new()?;
@@ -377,71 +385,41 @@ fn build(loader: &Loader, playable: &Playable, sound: usize, first: u32) -> Resu
                 }
                 let deferral = args.GetDeferral()?;
                 let start = args.Position().and_then(|position| position.Value()).ok();
-                let job: Job = if piece == Piece::Picture && loader.stash.is_none() {
-                    // Diunduh Windows sendiri.
-                    Box::new(move || {
-                        let _ = deferral.Complete();
-                    })
-                } else {
-                    let end = args.ResourceDuration().and_then(|length| length.Value()).ok();
-                    let end = start.zip(end).map(|(start, length)| start.Duration + length.Duration);
-                    let (adaptive, result) = (adaptive.ok()?.clone(), args.Result()?);
-                    let (loader, queue) = (loader.clone(), Arc::clone(&queue));
-                    let (variants, chosen) = (variants.clone(), Arc::clone(&chosen));
-                    Box::new(move || {
-                        let ready = loader.stash.as_ref().and_then(|stash| stash.get(&url));
-                        let give = move |ready: Option<Arc<Vec<u8>>>| {
-                            let loaded = match ready {
-                                Some(bytes) => Ok(bytes),
-                                None if queue.closed.load(Ordering::Relaxed) => Err(410),
-                                None => loader.load(piece, &url),
-                            };
-                            let handed = loaded.and_then(|bytes| {
-                                CryptographicBuffer::CreateFromByteArray(&bytes)
-                                    .and_then(|buffer| result.SetBuffer(&buffer))
-                                    .and_then(|()| result.SetContentType(&HSTRING::from("video/mp2t")))
-                                    .map_err(|_| 500)
-                            });
-                            if let Err(status) = handed {
-                                let _ = result.SetExtendedStatus(status);
-                            }
-                            let _ = deferral.Complete();
-                            if let Some(end) = end.filter(|_| piece == Piece::Picture) {
-                                steer(&adaptive, &loader.pace, &variants, &chosen, queue.ahead(end));
-                            }
+                let end = args.ResourceDuration().and_then(|length| length.Value()).ok();
+                let end = start.zip(end).map(|(start, length)| start.Duration + length.Duration);
+                let (adaptive, result) = (adaptive.ok()?.clone(), args.Result()?);
+                let (loader, waiting) = (loader.clone(), Arc::clone(&queue));
+                let (variants, chosen) = (variants.clone(), Arc::clone(&chosen));
+                let job: Job = Box::new(move || {
+                    let ready = loader.stash.as_ref().and_then(|stash| stash.get(&url));
+                    let give = move |ready: Option<Arc<Vec<u8>>>| {
+                        let loaded = match ready {
+                            Some(bytes) => Ok(bytes),
+                            None if waiting.closed.load(Ordering::Relaxed) => Err(410),
+                            None => loader.load(piece, &url),
                         };
-                        if ready.is_some() {
-                            give(ready);
-                        } else {
-                            thread::spawn(move || give(None));
+                        let handed = loaded.and_then(|bytes| {
+                            CryptographicBuffer::CreateFromByteArray(&bytes)
+                                .and_then(|buffer| result.SetBuffer(&buffer))
+                                .and_then(|()| result.SetContentType(&HSTRING::from("video/mp2t")))
+                                .map_err(|_| 500)
+                        });
+                        if let Err(status) = handed {
+                            let _ = result.SetExtendedStatus(status);
                         }
-                    })
-                };
+                        let _ = deferral.Complete();
+                        if let Some(end) = end.filter(|_| piece == Piece::Picture) {
+                            steer(&adaptive, &loader.pace, &variants, &chosen, waiting.ahead(end));
+                        }
+                    };
+                    if ready.is_some() {
+                        give(ready);
+                    } else {
+                        thread::spawn(move || give(None));
+                    }
+                });
                 // Siaran langsung tidak punya bagian yang jauh di depan.
                 queue.submit(start.filter(|_| !live).map_or(0, |start| start.Duration), job);
-                Ok(())
-            },
-        )
-    })?;
-    adaptive.DownloadCompleted(&{
-        let (queue, pace, variants, chosen) =
-            (Arc::clone(&queue), Arc::clone(pace), variants.clone(), Arc::clone(&chosen));
-        TypedEventHandler::new(
-            move |adaptive: Ref<AdaptiveMediaSource>, args: Ref<AdaptiveMediaSourceDownloadCompletedEventArgs>| {
-                let (adaptive, args) = (adaptive.ok()?, args.ok()?);
-                let url = args.ResourceUri()?.AbsoluteUri()?.to_string();
-                if Piece::of(args.ResourceType()?, &url) != Some(Piece::Picture) {
-                    return Ok(());
-                }
-                // Dihitung sejak jawabannya mulai datang, supaya waktu saat
-                // unduhan ditahan tidak ikut. Yang diserahkan aplikasi sendiri
-                // tidak punya angka ini.
-                let stats = args.Statistics()?;
-                let (from, to) = (stats.TimeToHeadersReceived()?.Value()?, stats.TimeToLastByteReceived()?.Value()?);
-                let seconds = |span: TimeSpan| span.Duration as f64 / super::TICKS;
-                pace.measure(stats.ContentBytesReceivedCount()?, seconds(to) - seconds(from));
-                let end = args.Position()?.Value()?.Duration + args.ResourceDuration()?.Value()?.Duration;
-                steer(adaptive, &pace, &variants, &chosen, queue.ahead(end));
                 Ok(())
             },
         )

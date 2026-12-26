@@ -83,6 +83,10 @@ pub struct Settings {
     /// Kecepatan unduh yang terakhir terukur, dalam bit per detik. Dipakai
     /// untuk memilih kualitas pertama.
     pub speed: u64,
+    /// Beban video terbesar yang terakhir kuat dibawa komputer ini, dan kapan
+    /// itu diketahui dalam detik sejak 1970. Nol berarti belum pernah kewalahan.
+    pub load_limit: u64,
+    pub load_limited: u64,
     /// Pintasan di menu Start, yang membuat Windows mengenali nama aplikasi
     /// ini. Kosong berarti pilihan bawaan: ada, kecuali dalam mode portabel.
     pub start_menu: Option<bool>,
@@ -117,6 +121,8 @@ impl Default for Settings {
             mini: [1.0, 1.0],
             keep_history: true,
             speed: 0,
+            load_limit: 0,
+            load_limited: 0,
             start_menu: None,
             check_updates: true,
             update_checked: 0,

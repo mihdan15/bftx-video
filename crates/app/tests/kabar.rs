@@ -17,7 +17,6 @@ use bftx_video_app::toast::Notice;
 use bftx_video_app::view::{Action, Route, UpdateState};
 use bftx_video_core::model::Channel;
 use bftx_video_core::{Engine, time, update};
-use eframe::egui;
 use serde_json::json;
 use server::{Asked, Reply, Server, feed, status};
 

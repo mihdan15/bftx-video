@@ -20,10 +20,15 @@ serde_json = "1"
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip", "json", "platform-verifier"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
-# Jendela aplikasi, digambar lewat wgpu.
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "accesskit", "clipboard", "default_fonts", "system_fonts"] }
+# Isi jendela aplikasi. Jendelanya sendiri dan penggambarnya buatan sendiri,
+# lihat crates/app/src/window.rs dan gpu.rs.
+egui = { version = "0.38", default-features = false, features = ["bytemuck", "default_fonts"] }
+# Catatan dari pustaka-pustaka lain tidak dibaca siapa pun, jadi kalimatnya
+# dibuang dari versi rilis.
+log = { version = "0.4", features = ["release_max_level_off"] }
+tracing = { version = "0.1", default-features = false, features = ["release_max_level_off"] }
 # Uji tampilan tanpa membuka jendela.
-egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
+egui_kittest = { version = "0.38", features = ["snapshot"] }
 # Membuka sampul dan foto (JPEG, PNG, WebP), dan menyimpan potret jendela ke
 # PNG di program pemeriksa.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

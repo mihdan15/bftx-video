@@ -10,11 +10,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use bftx_video_app::player::{Pace, Player, Screen, Source, State, adapter};
+use bftx_video_app::player::{Pace, Player, Screen, Source, State};
+use bftx_video_app::theme;
+use bftx_video_app::window::{self, Frame, Options, Program};
 use bftx_video_core::Engine;
-use eframe::egui::{self, Color32, Rect, pos2};
-use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
-use eframe::wgpu;
+use egui::{Color32, Rect, pos2};
 
 struct Probe {
     engine: Arc<Engine>,
@@ -33,8 +33,12 @@ struct Probe {
     started: Instant,
 }
 
-impl eframe::App for Probe {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl Program for Probe {
+    fn background(&self) -> Color32 {
+        Color32::BLACK
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &Frame) {
         match self.sources.try_recv() {
             Ok(Ok(source)) => self.player.load(source, 30.0),
             Ok(Err(err)) => {
@@ -61,7 +65,7 @@ impl eframe::App for Probe {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let area = ui.ctx().content_rect();
         ui.painter().rect_filled(area, 0, Color32::BLACK);
@@ -87,6 +91,7 @@ impl eframe::App for Probe {
                 self.drawn as f64 / time
             );
             println!("Pemutar      : {:?}", self.player.snapshot());
+            println!("Lewat memori : {}", self.player.surfaces().uses_memory());
             let sender = self.for_shots.clone();
             let repaint = ui.ctx().clone();
             ui.ctx().request_screenshot(move |image| {
@@ -103,56 +108,48 @@ fn main() {
     let [id, target] = args.as_slice() else { return println!("Pemakaian: layar <id video> <potret.png>") };
     let (id, target) = (id.clone(), PathBuf::from(target));
 
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 720.0])
-            .with_decorations(false)
-            // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
-            .with_position([-20000.0, -20000.0])
-            .with_active(false)
-            .with_taskbar(false),
-        ..Default::default()
-    };
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = wgpu::Backends::DX12;
-    setup.power_preference = wgpu::PowerPreference::LowPower;
-    options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
-
-    let run = eframe::run_native(
-        "Uji layar BFTX Video",
-        options,
-        Box::new(move |creation| {
-            let render = creation.wgpu_render_state.clone().ok_or("jendelanya tidak digambar dengan wgpu")?;
-            let info = render.adapter.get_info();
-            let repaint = creation.egui_ctx.clone();
-            let mut player = Player::new(adapter(&render), Arc::new(Pace::new(0)), move || repaint.request_repaint())?;
-            player.set_volume(0.0, true);
-            let engine = Arc::new(Engine::new());
-            let (sender, sources) = mpsc::channel();
-            let (for_work, pace) = (Arc::clone(&engine), Arc::clone(player.pace()));
-            std::thread::spawn(move || {
-                let playable = for_work.playable(&id).map_err(|err| err.to_string());
-                let _ = sender.send(playable.and_then(|playable| Source::build(&for_work, &playable, 0, &pace, None)));
-            });
-            let (for_shots, shots) = mpsc::channel();
-            Ok(Box::new(Probe {
-                engine,
-                player,
-                screen: Screen::new(render),
-                sources,
-                target,
-                name: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
-                first: None,
-                counted: 0,
-                drawn: 0,
-                last: 0,
-                shots,
-                for_shots,
-                asked: false,
-                started: Instant::now(),
-            }))
-        }),
-    );
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Uji layar BFTX Video")
+        .with_inner_size([1280.0, 720.0])
+        .with_decorations(false)
+        // Di luar layar, tanpa fokus, tanpa tombol di bilah tugas.
+        .with_position([-20000.0, -20000.0])
+        .with_active(false)
+        .with_taskbar(false);
+    let run = window::run(Options { viewport, icon: theme::icon }, move |ctx, frame| {
+        let (canvas, repaint) = (frame.canvas(), ctx.clone());
+        let adapter = canvas.adapter();
+        // Di utas lain, seperti di aplikasinya. Pemutar yang dibuat di utas
+        // jendela menunggu utas itu tiap ada gambar.
+        let opened =
+            std::thread::spawn(move || Player::new(adapter, Arc::new(Pace::new(0)), move || repaint.request_repaint()));
+        let mut player = opened.join().expect("utasnya selesai").expect("pemutarnya bisa dibuka");
+        player.set_volume(0.0, true);
+        let engine = Arc::new(Engine::new());
+        let (sender, sources) = mpsc::channel();
+        let (for_work, pace) = (Arc::clone(&engine), Arc::clone(player.pace()));
+        std::thread::spawn(move || {
+            let playable = for_work.playable(&id).map_err(|err| err.to_string());
+            let _ = sender.send(playable.and_then(|playable| Source::build(&for_work, &playable, 0, &pace, None)));
+        });
+        let (for_shots, shots) = mpsc::channel();
+        Box::new(Probe {
+            engine,
+            player,
+            screen: Screen::new(canvas),
+            sources,
+            target,
+            name: frame.graphics().to_owned(),
+            first: None,
+            counted: 0,
+            drawn: 0,
+            last: 0,
+            shots,
+            for_shots,
+            asked: false,
+            started: Instant::now(),
+        })
+    });
     if let Err(err) = run {
         println!("Jendela tidak bisa dibuka: {err}");
     }

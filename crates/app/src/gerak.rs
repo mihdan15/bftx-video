@@ -11,7 +11,7 @@ use std::f32::consts::PI;
 use std::hash::Hash;
 use std::sync::OnceLock;
 
-use eframe::egui::{Context, Id};
+use egui::{Context, Id};
 
 /// Lama halaman atau isi yang baru datang memudar masuk.
 pub const PAGE: f64 = 0.2;
@@ -72,7 +72,7 @@ pub fn toward(ctx: &Context, id: Id, on: bool, seconds: f32) -> f32 {
 /// tiap kali `key` berganti. Isi yang pertama kali digambar langsung penuh,
 /// karena halamannya sendiri sudah memudar masuk.
 pub fn arrival(ctx: &Context, id: Id, key: impl Hash) -> f32 {
-    let key = eframe::egui::util::hash(key);
+    let key = egui::util::hash(key);
     let now = now(ctx);
     let since = ctx.data_mut(|data| {
         let entry = data.get_temp_mut_or(id, (key, f64::NEG_INFINITY));
@@ -130,7 +130,7 @@ fn system_allows() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::RawInput;
+    use egui::RawInput;
 
     use super::*;
 

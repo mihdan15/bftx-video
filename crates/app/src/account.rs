@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use bftx_video_core::error::Result;
 use bftx_video_core::model::{Account, Channel, Feed, Item, Playlist, Video};
 use bftx_video_core::youtube::Client;
-use eframe::egui::{
+use egui::{
     Align, CursorIcon, Frame, Id, Layout, Margin, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Role,
     Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };

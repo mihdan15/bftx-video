@@ -6,8 +6,8 @@
 //! dan playlist yang tampak bertumpuk.
 
 use bftx_video_core::model::{Broadcast, Channel, Playlist, Video, clock};
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Label, Layout, Popup, PopupCloseBehavior, Rect,
     Response, RichText, Role, ScrollArea, Sense, Shape, Spinner, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
     layers::ShapeIdx, pos2, scroll_area::ScrollBarVisibility, vec2,
@@ -511,9 +511,7 @@ pub fn video_line(
         let color = if current { theme::ACCENT } else { theme::FAINT };
         let text = RichText::new(number.to_string()).font(theme::regular(13.5)).color(color);
         ui.new_child(
-            UiBuilder::new()
-                .max_rect(area)
-                .layout(Layout::centered_and_justified(eframe::egui::Direction::LeftToRight)),
+            UiBuilder::new().max_rect(area).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         )
         .add(plain_label(text));
         left = area.right() + 4.0;

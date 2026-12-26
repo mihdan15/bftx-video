@@ -18,7 +18,6 @@ use bftx_video_app::view::{Action, Load, Route};
 use bftx_video_core::account::Session;
 use bftx_video_core::model::{Channel, LATER, Playlist, Video};
 use bftx_video_core::{Engine, time};
-use eframe::egui;
 use serde_json::{Value, json};
 use server::{
     Asked, Reply, Server, account_menu, channel, continued, feed, known, more, page, playlist, short_card, status,

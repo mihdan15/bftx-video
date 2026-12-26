@@ -7,7 +7,7 @@ use bftx_video_core::model::{
     Channel, ChannelPage, ChannelTab, Feed, Filter, Item, LATER, LIKED, More, Playlist, Shelf, Topic, Video,
 };
 use bftx_video_core::time;
-use eframe::egui::{
+use egui::{
     Align, Color32, CursorIcon, Frame, Id, Layout, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
     Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };

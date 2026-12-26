@@ -1,26 +1,39 @@
 //! Masuk dengan akun Google. Halaman masuk Google sendiri dibuka di jendela
 //! WebView2 (mesin Edge bawaan Windows), lalu kuki sesi youtube.com diambil
-//! setelah alur masuknya sampai di YouTube. Aplikasi ini tidak pernah melihat
-//! kata sandi.
+//! setelah alur masuknya selesai. Aplikasi ini tidak pernah melihat kata sandi.
+//!
+//! Alur itu berakhir di beranda www.youtube.com, tetapi halamannya sendiri
+//! tidak dibuka: begitu Google mengantar ke sana, kukinya dibaca dan jendelanya
+//! ditutup. Halaman YouTube yang terbuka langsung mengganti sebagian kuki
+//! sesinya, jadi kuki yang dibaca sesaat setelah halaman itu terbuka bisa sudah
+//! diganti server dan tidak dikenali lagi.
+//!
+//! Di tengah alurnya, kuki untuk YouTube dipasang lewat accounts.youtube.com.
+//! Kalau langkah itu terlewat, YouTube mengantar ke halaman `/oops`, yang
+//! isinya hanya "There was an issue signing you into YouTube". Akun Google-nya
+//! sendiri sudah masuk, jadi alurnya cukup diulang, dan pengguna tidak perlu
+//! mengetik apa-apa lagi.
 //!
 //! Jendela itu berjalan di proses anak, `bftx-video.exe --masuk-google
 //! <folder>`, karena satu proses tidak bisa menjalankan dua putaran jendela
 //! winit. Proses anak menulis hasilnya sebagai satu baris ke keluaran
-//! standarnya, yang dibaca proses induk lewat pipa. Masukan standarnya juga
-//! pipa, yang dipegang proses induk selama jendelanya masih diperlukan. Begitu
-//! pipa itu putus, karena dibatalkan atau aplikasinya ditutup, jendelanya
-//! menutup diri.
+//! standarnya sebelum WebView2 ditutup. Kalau ia berakhir tanpa baris itu,
+//! jendelanya berhenti mendadak. Masukan standarnya pipa yang dipegang
+//! aplikasi selama jendelanya masih diperlukan. Begitu pipa itu putus, karena
+//! dibatalkan atau aplikasinya ditutup, jendelanya menutup diri.
 //!
 //! Folder profil WebView2-nya sementara dan dihapus setelah selesai. Di sana
 //! juga ada kuki google.com, yang tidak dipakai dan tidak disimpan aplikasi
 //! ini.
 
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, ExitCode, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bftx_video_core::account::Session;
 
@@ -30,25 +43,25 @@ pub const FLAG: &str = "--masuk-google";
 /// selesai begitu halaman masuk Google termuat. Tidak ada yang disimpan.
 pub const CHECK_FLAG: &str = "--uji";
 
-/// Awalan baris hasil dari proses anak.
-const SESSION_LINE: &str = "BFTX-SESI ";
-const CHECK_LINE: &str = "BFTX-UJI ";
-const ERROR_LINE: &str = "BFTX-GALAT ";
-
-/// Halaman masuk Google. Alamatnya sama dengan tombol Masuk di
-/// www.youtube.com: setelah masuk, Google membuka youtube.com untuk memasang
-/// kukinya.
-const SIGN_IN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26hl%3Did%26next%3D%252F&hl=id";
-
-/// Nama folder profil WebView2 sementara di folder sementara Windows.
+/// Awal nama folder profil WebView2 di folder sementara Windows.
 const PROFILE: &str = "bftx-video-masuk-google";
+/// Berkas di folder profil yang dipegang selama foldernya dipakai.
+const MARK: &str = "dipakai";
+/// Jendela masuk yang sudah memberi hasil ditunggu menutup diri selama ini,
+/// lalu diakhiri.
+const CLOSE_LIMIT: Duration = Duration::from_secs(15);
+
+/// Keterangan untuk masuk yang tetap berakhir di halaman `/oops`, atau yang
+/// tidak bisa melewati accounts.youtube.com.
+const REFUSED: &str = "Akun Google-nya sudah diterima, tetapi kukinya tidak sampai ke YouTube. Ini bisa terjadi kalau jaringan atau antivirusnya menyaring accounts.youtube.com. Coba lagi lewat jaringan lain, misalnya hotspot HP.";
 
 /// Hasil jendela masuk.
 pub enum SignIn {
+    /// Sesi yang didapat, belum diperiksa ke YouTube.
     Signed(Session),
     /// Jendelanya ditutup sebelum selesai masuk.
     Cancelled,
-    /// Keterangan untuk pengguna.
+    /// Keterangan untuk pengguna, berupa kalimat.
     Failed(String),
 }
 
@@ -70,7 +83,7 @@ enum Line {
 impl Handle {
     /// Menutup jendelanya, atau mencegahnya terbuka.
     pub fn close(&self) {
-        self.set(Line::Closed);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Line::Closed;
     }
 
     fn hold(&self, stdin: ChildStdin) {
@@ -79,9 +92,48 @@ impl Handle {
             *line = Line::Open(stdin);
         }
     }
+}
 
-    fn set(&self, to: Line) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = to;
+/// Hasil yang ditulis proses anak, satu baris.
+#[derive(Debug, PartialEq)]
+enum Told {
+    Session(Vec<(String, String)>),
+    /// Jendelanya ditutup pengguna.
+    Closed,
+    /// Hasil pemeriksaan dengan `--uji`.
+    Checked(String),
+    /// Keterangan untuk pengguna, berupa kalimat.
+    Failed(String),
+}
+
+impl Told {
+    const SESSION: &str = "BFTX-SESI ";
+    const CLOSED: &str = "BFTX-TUTUP";
+    const CHECKED: &str = "BFTX-UJI ";
+    const FAILED: &str = "BFTX-GALAT ";
+
+    fn line(&self) -> String {
+        match self {
+            Told::Session(cookies) => {
+                format!("{}{}", Told::SESSION, serde_json::to_string(cookies).unwrap_or_default())
+            }
+            Told::Closed => Told::CLOSED.to_owned(),
+            Told::Checked(text) => format!("{}{}", Told::CHECKED, one_line(text)),
+            Told::Failed(text) => format!("{}{}", Told::FAILED, one_line(text)),
+        }
+    }
+
+    /// Hasil di sebuah baris. `None` kalau bukan baris hasil.
+    fn read(line: &str) -> Option<Told> {
+        let line = line.trim_end();
+        let after = |prefix: &str| line.strip_prefix(prefix).map(str::to_owned);
+        if line == Told::CLOSED {
+            return Some(Told::Closed);
+        }
+        after(Told::SESSION)
+            .map(|json| Told::Session(serde_json::from_str(&json).unwrap_or_default()))
+            .or_else(|| after(Told::CHECKED).map(Told::Checked))
+            .or_else(|| after(Told::FAILED).map(Told::Failed))
     }
 }
 
@@ -97,120 +149,157 @@ pub fn run_if_asked() -> Option<ExitCode> {
     Some(child::run(&folder, check))
 }
 
-/// Membuka jendela masuk Google dan menunggu sampai pengguna selesai masuk
-/// atau jendelanya ditutup. Bisa lama, jadi dijalankan di utas tersendiri.
+/// Membuka jendela masuk Google dan menunggu sampai pengguna selesai masuk,
+/// menutup jendelanya, atau membatalkannya lewat `handle`. Bisa lama, jadi
+/// dijalankan di utas tersendiri.
+///
+/// Fungsi ini kembali begitu hasilnya ada. WebView2 ditutup dan profilnya
+/// dihapus sesudah itu.
 pub fn sign_in(handle: &Handle) -> SignIn {
-    let folder = profile_folder();
-    remove_profile(&folder);
-    let output = run_child(&folder, handle);
-    handle.close();
-    remove_profile(&folder);
-    match output {
-        Ok(output) => read_outcome(&output),
-        Err(detail) => SignIn::Failed(detail),
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(err) => return SignIn::Failed(format!("Letak program ini tidak diketahui ({err}).")),
+    };
+    let profile = match Profile::new(&std::env::temp_dir()) {
+        Ok(profile) => profile,
+        Err(err) => return SignIn::Failed(format!("Folder sementara untuk jendela masuk tidak bisa dibuat ({err}).")),
+    };
+    let mut child = match open_window(&program, &profile.folder) {
+        Ok(child) => child,
+        Err(err) => {
+            profile.remove();
+            return SignIn::Failed(format!("Jendela masuknya tidak bisa dibuka ({err})."));
+        }
+    };
+    if let Some(stdin) = child.stdin.take() {
+        handle.hold(stdin);
     }
+    let told = child.stdout.take().and_then(|out| {
+        BufReader::new(out)
+            .split(b'\n')
+            .map_while(Result::ok)
+            .find_map(|line| Told::read(&String::from_utf8_lossy(&line)))
+    });
+    let outcome = match told {
+        Some(Told::Session(cookies)) => match Session::new(cookies) {
+            Some(session) => SignIn::Signed(session),
+            None => SignIn::Failed("Google tidak memberi sesi YouTube untuk akun ini.".to_owned()),
+        },
+        Some(Told::Closed | Told::Checked(_)) => SignIn::Cancelled,
+        Some(Told::Failed(detail)) => SignIn::Failed(detail),
+        None => SignIn::Failed("Jendela masuknya berhenti mendadak. Coba masuk sekali lagi.".to_owned()),
+    };
+    // Tanda untuk jendela yang masih terbuka supaya menutup diri.
+    handle.close();
+    let _ = thread::Builder::new().name("bftx-video-tutup-masuk".to_owned()).spawn(move || {
+        wait_until_closed(child);
+        profile.remove();
+    });
+    outcome
 }
 
 /// Menghapus folder profil sisa jendela masuk yang terputus, misalnya karena
-/// aplikasinya ditutup selagi jendela masuk masih terbuka.
+/// komputernya dimatikan selagi jendela itu terbuka. Yang sedang dipakai
+/// dibiarkan.
 pub fn clean_leftovers() {
-    let folder = profile_folder();
-    if folder.exists() || discarded(&folder).exists() {
-        let _ = thread::Builder::new().name("bftx-video-bersih".to_owned()).spawn(move || remove_profile(&folder));
+    let _ =
+        thread::Builder::new().name("bftx-video-bersih".to_owned()).spawn(|| remove_leftovers(&std::env::temp_dir()));
+}
+
+fn remove_leftovers(temporary: &Path) {
+    for entry in fs::read_dir(temporary).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let rest = name.to_str().and_then(|name| name.strip_prefix(PROFILE));
+        // Versi 0.5.1 dan sebelumnya memakai nama itu tanpa nomor, atau dengan
+        // akhiran `.hapus`.
+        let ours = |rest: &str| rest.is_empty() || rest.starts_with('-') || rest == ".hapus";
+        if rest.is_some_and(ours) && !in_use(&entry.path()) {
+            remove_folder(&entry.path());
+        }
     }
 }
 
-fn profile_folder() -> PathBuf {
-    std::env::temp_dir().join(PROFILE)
+/// Folder profil untuk satu kali masuk.
+struct Profile {
+    folder: PathBuf,
+    /// Dipegang selama foldernya dipakai, supaya aplikasi lain yang baru
+    /// dibuka tidak menghapusnya.
+    mark: File,
+}
+
+impl Profile {
+    /// Folder baru di `temporary`. Tiap kali masuk memakai folder sendiri,
+    /// karena WebView2 dari jendela sebelumnya bisa masih menutup diri.
+    fn new(temporary: &Path) -> io::Result<Profile> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        loop {
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
+            let folder = temporary.join(format!("{PROFILE}-{}-{number}", std::process::id()));
+            match fs::create_dir(&folder) {
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                made => {
+                    made?;
+                    let mark = hold(&folder.join(MARK))?;
+                    return Ok(Profile { folder, mark });
+                }
+            }
+        }
+    }
+
+    fn remove(self) {
+        drop(self.mark);
+        remove_folder(&self.folder);
+    }
+}
+
+/// Membuat `file` dan memegangnya. Selama itu program lain tidak bisa
+/// membukanya.
+fn hold(file: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    options.open(file)
+}
+
+/// Benar kalau profil di `folder` masih dipegang aplikasi lain atau WebView2.
+fn in_use(folder: &Path) -> bool {
+    [folder.join(MARK), folder.join("EBWebView").join("lockfile")]
+        .iter()
+        .any(|file| OpenOptions::new().write(true).open(file).is_err_and(|err| err.kind() != io::ErrorKind::NotFound))
 }
 
 /// Menghapus folder profil. Proses WebView2 masih memegang berkasnya sesaat
 /// setelah jendelanya tertutup, jadi dicoba beberapa kali.
-fn remove_profile(folder: &Path) {
+fn remove_folder(folder: &Path) {
     for _ in 0..24 {
-        if try_remove(folder) {
+        if !folder.exists() || fs::remove_dir_all(folder).is_ok() {
             return;
         }
         thread::sleep(Duration::from_millis(250));
     }
 }
 
-/// Mencoba menghapus folder profil sekali. Benar kalau sudah tidak ada.
-///
-/// Namanya diganti dulu. Windows menolaknya selama ada berkas di dalamnya yang
-/// masih dibuka, jadi profil yang sedang dipakai jendela masuk dari aplikasi
-/// lain tidak terhapus sebagian.
-fn try_remove(folder: &Path) -> bool {
-    let discarded = discarded(folder);
-    let _ = std::fs::rename(folder, &discarded);
-    let _ = std::fs::remove_dir_all(&discarded);
-    !folder.exists() && !discarded.exists()
-}
-
-/// Nama folder profil yang sedang dihapus.
-fn discarded(folder: &Path) -> PathBuf {
-    folder.with_extension("hapus")
-}
-
-/// Menjalankan proses anak sampai selesai dan mengembalikan keluaran
-/// standarnya.
-fn run_child(folder: &Path, handle: &Handle) -> Result<String, String> {
+/// Menjalankan `program` sebagai proses anak.
+fn open_window(program: &Path, folder: &Path) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     // Tanpa jendela konsol, juga untuk build pengembangan.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(program);
+    command.arg(FLAG).arg(folder).creation_flags(CREATE_NO_WINDOW);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+}
 
-    let program = std::env::current_exe().map_err(|err| format!("Letak program tidak diketahui: {err}"))?;
-    let mut child = Command::new(program)
-        .arg(FLAG)
-        .arg(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|err| format!("Jendela masuk tidak bisa dibuka: {err}"))?;
-    if let Some(stdin) = child.stdin.take() {
-        handle.hold(stdin);
+/// Menunggu proses anak selesai menutup diri.
+fn wait_until_closed(mut child: Child) {
+    let started = Instant::now();
+    while started.elapsed() < CLOSE_LIMIT {
+        match child.try_wait() {
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            _ => return,
+        }
     }
-    let mut output = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_end(&mut output);
-    }
+    let _ = child.kill();
     let _ = child.wait();
-    Ok(String::from_utf8_lossy(&output).into_owned())
-}
-
-/// Membaca hasil dari keluaran proses anak. Tanpa baris hasil berarti
-/// jendelanya ditutup.
-fn read_outcome(output: &str) -> SignIn {
-    for line in output.lines() {
-        if let Some(json) = line.strip_prefix(SESSION_LINE) {
-            let cookies: Vec<(String, String)> = serde_json::from_str(json).unwrap_or_default();
-            return match Session::new(cookies) {
-                Some(session) => SignIn::Signed(session),
-                None => SignIn::Failed("Google tidak memberi sesi YouTube untuk akun ini.".to_owned()),
-            };
-        }
-        if let Some(detail) = line.strip_prefix(ERROR_LINE) {
-            return SignIn::Failed(detail.trim().to_owned());
-        }
-    }
-    SignIn::Cancelled
-}
-
-/// Alamat HTTPS di youtube.com atau subdomainnya.
-fn is_youtube(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else { return false };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    host == "youtube.com" || host.ends_with(".youtube.com")
-}
-
-/// Benar kalau kuki-kuki ini sudah lengkap. `LOGIN_INFO` dipasang paling
-/// akhir, jadi selama halamannya belum selesai dimuat (`finished`) kuki itu
-/// ditunggu.
-fn is_complete(cookies: &[(String, String)], finished: bool) -> bool {
-    let known = Session::new(cookies.to_vec()).is_some();
-    known && (finished || cookies.iter().any(|(name, value)| name == "LOGIN_INFO" && !value.is_empty()))
 }
 
 /// Satu baris tanpa pindah baris, untuk keluaran proses anak.
@@ -218,27 +307,127 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Halaman masuk Google. Alamatnya sama dengan tombol Masuk di
+/// www.youtube.com: setelah masuk, Google membuka youtube.com untuk memasang
+/// kukinya. Kalau akun Google-nya sudah masuk di jendela ini, Google langsung
+/// meneruskannya tanpa bertanya lagi.
+const SIGN_IN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26hl%3Did%26next%3D%252F&hl=id";
+
+/// Halaman di jendela masuk, menurut perannya dalam alur masuk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// Halaman masuk Google.
+    Google,
+    /// Tempat kuki untuk YouTube dipasang.
+    Cookies,
+    /// Beranda www.youtube.com, ujung alurnya.
+    Home,
+    /// Halaman YouTube untuk masuk yang gagal karena kukinya tidak ada.
+    Oops,
+    /// Halaman lain: halaman antara yang meneruskan sendiri, pilihan kanal,
+    /// atau pertanyaan lain dari Google yang dijawab pengguna.
+    Other,
+}
+
+impl Stop {
+    fn of(url: &str) -> Stop {
+        let Some(rest) = url.strip_prefix("https://") else { return Stop::Other };
+        let (host, rest) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let path = rest.split(['?', '#']).next().unwrap_or("");
+        match (host, path) {
+            ("accounts.google.com", _) => Stop::Google,
+            ("accounts.youtube.com", _) => Stop::Cookies,
+            ("www.youtube.com" | "youtube.com" | "m.youtube.com", "" | "/") => Stop::Home,
+            ("www.youtube.com" | "youtube.com" | "m.youtube.com", "/oops") => Stop::Oops,
+            _ => Stop::Other,
+        }
+    }
+}
+
+/// Pintu ke halaman YouTube.
+#[derive(Default)]
+struct Gate {
+    open: std::cell::Cell<bool>,
+}
+
+impl Gate {
+    /// Benar kalau `url` boleh dibuka. Beranda YouTube ditahan selama pintunya
+    /// tertutup, dan pintunya tertutup lagi tiap kali alurnya mulai dari awal.
+    /// Halaman `/oops` tidak pernah dibuka.
+    fn lets(&self, url: &str) -> bool {
+        match Stop::of(url) {
+            Stop::Google => {
+                self.open.set(false);
+                true
+            }
+            Stop::Home => self.open.get(),
+            Stop::Oops => false,
+            Stop::Cookies | Stop::Other => true,
+        }
+    }
+}
+
 mod child {
     //! Jendela masuk di proses anak.
 
+    use std::cell::Cell;
     use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
+    use std::rc::Rc;
+    use std::sync::mpsc::{self, RecvTimeoutError};
     use std::thread;
     use std::time::Duration;
 
+    use bftx_video_core::account::Session;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+        COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED, COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS,
+        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED, ICoreWebView2, ICoreWebView2_13,
+        ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Profile3,
+    };
+    use webview2_com::{
+        NavigationCompletedEventHandler, NavigationStartingEventHandler, ProcessFailedEventHandler, take_pwstr,
+    };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+    use windows::core::{BOOL, Interface, PWSTR};
     use winit::application::ApplicationHandler;
     use winit::dpi::{LogicalSize, PhysicalPosition};
     use winit::event::WindowEvent;
     use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
     use winit::platform::windows::WindowAttributesExtWindows;
     use winit::window::{Icon, Window, WindowId};
-    use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
+    use wry::{WebContext, WebView, WebViewBuilder, WebViewExtWindows};
 
-    use super::{CHECK_LINE, ERROR_LINE, SESSION_LINE, SIGN_IN_URL, is_complete, is_youtube, one_line};
+    use super::{Gate, REFUSED, SIGN_IN_URL, Stop, Told};
 
-    /// Kuki yang diambil adalah kuki yang dikirim ke alamat ini.
-    const YOUTUBE: &str = "https://www.youtube.com";
+    /// Ujung alur masuk. Kuki yang diambil adalah kuki yang dikirim ke sini.
+    const YOUTUBE: &str = "https://www.youtube.com/";
+    /// Kalau kuki sesinya belum lengkap di ujung alurnya, YouTube dibuka dan
+    /// kukinya diperiksa lagi sesering dan sebanyak ini.
+    const LOOK_EVERY: Duration = Duration::from_millis(500);
+    const LOOKS: u32 = 12;
+    /// Alur yang berakhir di halaman `/oops` diulang paling banyak sekian kali,
+    /// dan accounts.youtube.com yang tidak bisa dibuka dicoba sebanyak ini.
+    const REFUSALS: u32 = 3;
+    const BLOCKED: usize = 4;
+    /// Jeda, dalam detik, sebelum halaman yang gagal dimuat dicoba lagi.
+    /// Sesudah itu halamannya dibiarkan, supaya halaman yang selalu dianggap
+    /// gagal tidak terus dimuat ulang selagi dipakai.
+    const RETRY_WAITS: [u64; 7] = [1, 2, 4, 8, 15, 30, 60];
+    /// Proses WebView2 yang berhenti dipulihkan paling banyak sekian kali.
+    const REPAIRS: u32 = 4;
+    /// WebView2 yang belum menjawab selama ini dianggap macet.
+    const ANSWER_LIMIT: Duration = Duration::from_secs(20);
+
     /// Pemeriksaan dianggap gagal kalau halaman masuk belum termuat selama ini.
     const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
     /// Halaman masuk Google menyusun formulirnya dengan JavaScript, jadi kolom
@@ -251,10 +440,21 @@ mod child {
         email: document.querySelector('input[name=identifier], input[type=email]') !== null })";
 
     enum Event {
-        /// Sebuah halaman mulai atau selesai dimuat di jendela ini.
-        Page { url: String, finished: bool },
-        /// Pipa dari proses induk putus.
-        Abandoned,
+        /// Google mengantar ke YouTube. Halamannya tidak dibuka.
+        Arrived,
+        /// YouTube mengantar ke halaman `/oops`. Halamannya tidak dibuka.
+        Refused,
+        /// Sebuah halaman selesai dimuat di jendela utama WebView.
+        Loaded(String),
+        /// Halaman nomor sekian gagal dimuat karena sambungan atau servernya.
+        Lost(u64),
+        /// Proses WebView2 berhenti: seluruhnya, atau hanya yang menampilkan
+        /// halamannya.
+        Broken { whole: bool },
+        /// Waktunya menjalankan yang dijadwalkan di halaman nomor sekian.
+        Due(u64, Later),
+        /// Aplikasi yang membuka jendela ini sudah ditutup.
+        Alone,
         /// Jawaban pemeriksaan halaman masuk, berbentuk JSON dari `INSPECT`.
         Inspected(String),
         /// Saatnya memeriksa halaman masuk lagi.
@@ -263,10 +463,26 @@ mod child {
         TimedOut,
     }
 
-    enum Outcome {
-        Session(Vec<(String, String)>),
-        Checked(String),
-        Failed(String),
+    /// Yang bisa dijadwalkan.
+    #[derive(Clone, Copy)]
+    enum Later {
+        /// Memuat ulang halamannya.
+        Reload,
+        /// Memeriksa lagi kuki sesinya.
+        Look,
+        /// Membuat WebView yang baru.
+        Rebuild,
+    }
+
+    /// Halaman yang sedang dibuka di jendela utama WebView.
+    #[derive(Default)]
+    struct Page {
+        /// Naik tiap kali alamatnya berganti. Yang datang terlambat dari
+        /// halaman sebelumnya dilewati.
+        number: Cell<u64>,
+        /// Nomor WebView2 untuk perpindahan ke halaman ini, nol kalau ditahan
+        /// di pintunya. Pengalihan di tengahnya memakai nomor yang sama.
+        navigation: Cell<u64>,
     }
 
     /// Keadaan jendela masuk. Urutan isiannya juga urutan penutupannya:
@@ -276,73 +492,112 @@ mod child {
         window: Option<Window>,
         context: Option<WebContext>,
         folder: PathBuf,
+        gate: Rc<Gate>,
+        page: Rc<Page>,
+        /// Pemeriksaan kuki sejak YouTube dibuka.
+        looks: u32,
+        /// Berapa kali alurnya berakhir di halaman `/oops`.
+        refusals: u32,
+        /// Percobaan ulang sejak halaman terakhir yang berhasil dimuat.
+        retries: usize,
+        /// Pemulihan proses WebView2 sejak jendelanya dibuka.
+        repairs: u32,
+        /// Sebab kuki terakhir kali tidak bisa dibaca.
+        unread: Option<String>,
         check: bool,
         /// Pemeriksaan halaman masuk yang sudah dijalankan.
         rounds: u32,
         proxy: EventLoopProxy<Event>,
-        outcome: Option<Outcome>,
+        told: bool,
+        code: u8,
     }
 
     pub fn run(folder: &Path, check: bool) -> ExitCode {
         let event_loop = match EventLoop::<Event>::with_user_event().build() {
             Ok(event_loop) => event_loop,
-            Err(err) => return report(Some(Outcome::Failed(format!("Jendela masuk tidak bisa dibuat: {err}")))),
+            Err(err) => return failed(format!("Jendela masuknya tidak bisa dibuat ({err}).")),
         };
         let proxy = event_loop.create_proxy();
-        after("bftx-video-pipa", &proxy, Event::Abandoned, || {
-            // Tidak ada yang dikirim lewat pipa ini. Yang ditunggu putusnya.
-            let _ = std::io::stdin().lock().read_to_end(&mut Vec::new());
-        });
         if check {
-            after("bftx-video-batas-uji", &proxy, Event::TimedOut, || thread::sleep(CHECK_TIMEOUT));
+            after(CHECK_TIMEOUT, proxy.clone(), Event::TimedOut);
+        } else {
+            watch_parent(proxy.clone());
         }
         let mut login = Login {
             webview: None,
             window: None,
             context: None,
             folder: folder.to_path_buf(),
+            gate: Rc::default(),
+            page: Rc::default(),
+            looks: 0,
+            refusals: 0,
+            retries: 0,
+            repairs: 0,
+            unread: None,
             check,
             rounds: 0,
             proxy,
-            outcome: None,
+            told: false,
+            code: 1,
         };
         let ran = event_loop.run_app(&mut login);
         login.webview = None;
         login.window = None;
-        let outcome = match (login.outcome.take(), ran) {
-            (Some(outcome), _) => Some(outcome),
-            (None, Err(err)) => Some(Outcome::Failed(format!("Jendela masuk berhenti: {err}"))),
-            (None, Ok(())) => None,
-        };
-        report(outcome)
+        match ran {
+            Err(err) if !login.told => failed(format!("Jendela masuknya berhenti ({err}).")),
+            _ => ExitCode::from(login.code),
+        }
     }
 
-    /// Mengirim `event` setelah `wait` selesai, tanpa menahan jendelanya.
-    fn after(name: &str, proxy: &EventLoopProxy<Event>, event: Event, wait: impl FnOnce() + Send + 'static) {
-        let proxy = proxy.clone();
-        let _ = thread::Builder::new().name(name.to_owned()).spawn(move || {
-            wait();
+    /// Menulis satu hasil ke keluaran standar. Aplikasi hanya membaca yang
+    /// pertama.
+    fn tell(told: &Told) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", told.line());
+        let _ = out.flush();
+    }
+
+    fn failed(detail: String) -> ExitCode {
+        tell(&Told::Failed(detail));
+        ExitCode::from(2)
+    }
+
+    /// Mengirim `event` ke putaran jendela setelah `wait`.
+    fn after(wait: Duration, proxy: EventLoopProxy<Event>, event: Event) {
+        let _ = thread::Builder::new().name("bftx-video-tunda".to_owned()).spawn(move || {
+            thread::sleep(wait);
             let _ = proxy.send_event(event);
         });
     }
 
-    /// Menulis hasil ke keluaran standar. Tanpa hasil berarti jendelanya
-    /// ditutup.
-    fn report(outcome: Option<Outcome>) -> ExitCode {
-        let (line, code) = match outcome {
-            Some(Outcome::Session(cookies)) => {
-                (Some(format!("{SESSION_LINE}{}", serde_json::to_string(&cookies).unwrap_or_default())), 0)
-            }
-            Some(Outcome::Checked(text)) => (Some(format!("{CHECK_LINE}{}", one_line(&text))), 0),
-            Some(Outcome::Failed(text)) => (Some(format!("{ERROR_LINE}{}", one_line(&text))), 2),
-            None => (None, 1),
-        };
-        if let Some(line) = line {
-            let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{line}");
-            let _ = out.flush();
+    /// Memberi tahu putaran jendela begitu ujung lain masukan standarnya
+    /// dilepas aplikasinya. Tanpa pipa, jendelanya dibuka sendirian.
+    fn watch_parent(proxy: EventLoopProxy<Event>) {
+        // Aman: hanya menanyakan jenis masukannya.
+        let kind = unsafe { GetFileType(HANDLE(std::io::stdin().as_raw_handle())) };
+        if kind != FILE_TYPE_PIPE {
+            return;
         }
-        ExitCode::from(code)
+        let _ = thread::Builder::new().name("bftx-video-induk".to_owned()).spawn(move || {
+            while matches!(std::io::stdin().read(&mut [0; 16]), Ok(1..)) {}
+            let _ = proxy.send_event(Event::Alone);
+        });
+    }
+
+    /// Menjalankan `work`, yang menunggu jawaban WebView2. Kalau WebView2
+    /// macet, prosesnya diakhiri supaya jendelanya tidak ikut macet.
+    fn answered<T>(work: impl FnOnce() -> T) -> T {
+        let (finished, waiting) = mpsc::channel::<()>();
+        let _ = thread::Builder::new().name("bftx-video-batas".to_owned()).spawn(move || {
+            if waiting.recv_timeout(ANSWER_LIMIT) == Err(RecvTimeoutError::Timeout) {
+                tell(&Told::Failed("WebView2, mesin yang menampilkan halaman masuk, tidak menjawab.".to_owned()));
+                std::process::exit(2);
+            }
+        });
+        let answer = work();
+        drop(finished);
+        answer
     }
 
     impl ApplicationHandler<Event> for Login {
@@ -351,58 +606,213 @@ mod child {
                 return;
             }
             if let Err(detail) = self.open(event_loop) {
-                self.finish(event_loop, Outcome::Failed(detail));
+                self.finish(event_loop, Told::Failed(detail));
             }
         }
 
         fn window_event(&mut self, event_loop: &ActiveEventLoop, _window: WindowId, event: WindowEvent) {
             if matches!(event, WindowEvent::CloseRequested) {
-                event_loop.exit();
+                self.hide();
+                // Masuknya bisa sudah selesai, tetapi Google masih menampilkan
+                // halaman lain.
+                let session = self.session().filter(|session| !self.check && session.is_complete());
+                self.finish(event_loop, session.map_or(Told::Closed, told));
             }
         }
 
         fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+            if self.told {
+                return;
+            }
             match event {
-                Event::Page { url, finished } if self.check => {
-                    if finished && url.starts_with("https://accounts.google.com/") && self.rounds == 0 {
-                        self.inspect(event_loop);
+                Event::Arrived => self.arrived(event_loop),
+                Event::Refused => self.refused(event_loop),
+                Event::Loaded(url) => self.loaded(event_loop, &url),
+                Event::Lost(page) if page == self.page.number.get() => {
+                    let place = self.webview.as_ref().and_then(|webview| webview.url().ok());
+                    let blocked = place.is_some_and(|url| Stop::of(&url) == Stop::Cookies);
+                    if blocked && self.retries + 1 >= BLOCKED {
+                        return self.finish(event_loop, Told::Failed(REFUSED.to_owned()));
+                    }
+                    if let Some(&wait) = RETRY_WAITS.get(self.retries) {
+                        self.retries += 1;
+                        self.later(Duration::from_secs(wait), Later::Reload);
                     }
                 }
-                Event::Page { url, finished } => self.look_for_session(event_loop, &url, finished),
-                Event::Abandoned => event_loop.exit(),
+                Event::Broken { whole } => self.repair(event_loop, whole),
+                Event::Due(page, later) if page == self.page.number.get() => self.due(event_loop, later),
+                Event::Lost(_) | Event::Due(..) => {}
+                Event::Alone => self.finish(event_loop, Told::Closed),
                 Event::Inspected(answer) => self.inspected(event_loop, &answer),
                 Event::Recheck => self.inspect(event_loop),
-                Event::TimedOut => self.finish(
-                    event_loop,
-                    Outcome::Failed("Halaman masuk Google tidak termuat dalam 60 detik.".to_owned()),
-                ),
+                Event::TimedOut => {
+                    let detail = "Halaman masuk Google tidak termuat dalam 60 detik.".to_owned();
+                    self.finish(event_loop, Told::Failed(detail));
+                }
             }
         }
     }
 
+    /// Hasil untuk sesi yang didapat.
+    fn told(session: Session) -> Told {
+        Told::Session(session.cookies().to_vec())
+    }
+
     impl Login {
-        fn finish(&mut self, event_loop: &ActiveEventLoop, outcome: Outcome) {
-            self.outcome = Some(outcome);
+        /// Melaporkan hasilnya, lalu menutup jendelanya. Laporannya lebih dulu,
+        /// supaya tidak hilang kalau WebView2 bermasalah saat ditutup.
+        fn finish(&mut self, event_loop: &ActiveEventLoop, told: Told) {
+            if !self.told {
+                self.told = true;
+                self.code = match told {
+                    Told::Session(_) | Told::Checked(_) => 0,
+                    Told::Closed => 1,
+                    Told::Failed(_) => 2,
+                };
+                tell(&told);
+            }
+            self.hide();
             event_loop.exit();
         }
 
-        /// Alurnya berakhir di www.youtube.com. Begitu halamannya mulai dimuat
-        /// kukinya sudah terpasang, jadi jendelanya tidak menunggu berandanya
-        /// tampil. Tanpa kuki SAPISID pengguna belum masuk, misalnya karena
-        /// membuka youtube.com tanpa masuk, dan jendelanya tetap terbuka.
-        fn look_for_session(&mut self, event_loop: &ActiveEventLoop, url: &str, finished: bool) {
-            let Some(webview) = self.webview.as_ref().filter(|_| is_youtube(url)) else { return };
-            let cookies = match webview.cookies_for_url(YOUTUBE) {
-                Ok(cookies) => cookies,
-                Err(err) => {
-                    let detail = format!("Sesi dari Google tidak bisa dibaca: {err}");
-                    return self.finish(event_loop, Outcome::Failed(detail));
+        fn hide(&self) {
+            if let Some(window) = &self.window {
+                window.set_visible(false);
+            }
+        }
+
+        /// Menjadwalkan `later` untuk halaman yang sekarang.
+        fn later(&self, wait: Duration, later: Later) {
+            after(wait, self.proxy.clone(), Event::Due(self.page.number.get(), later));
+        }
+
+        fn due(&mut self, event_loop: &ActiveEventLoop, later: Later) {
+            match later {
+                Later::Reload => self.reload(),
+                Later::Look => self.look(event_loop),
+                Later::Rebuild => self.rebuild(event_loop),
+            }
+        }
+
+        /// Memuat ulang halamannya. Kalau belum ada halaman yang sempat
+        /// tampil, masuknya dimulai dari awal.
+        fn reload(&self) {
+            self.go(|webview| match webview.url() {
+                Ok(url) if url.starts_with("https:") => webview.reload(),
+                _ => webview.load_url(SIGN_IN_URL),
+            });
+        }
+
+        fn go(&self, to: impl FnOnce(&WebView) -> wry::Result<()>) {
+            if let Some(webview) = &self.webview {
+                // Yang gagal di sini diberitahukan lewat proses yang berhenti.
+                let _ = to(webview);
+            }
+        }
+
+        /// Sesi dari kuki yang sekarang dikirim ke YouTube. `None` kalau
+        /// penggunanya belum masuk.
+        fn session(&mut self) -> Option<Session> {
+            let webview = self.webview.as_ref()?;
+            match answered(|| webview.cookies_for_url(YOUTUBE)) {
+                Ok(cookies) => {
+                    self.unread = None;
+                    let pair = |cookie: &wry::cookie::Cookie| (cookie.name().to_owned(), cookie.value().to_owned());
+                    Session::new(cookies.iter().map(pair).collect())
                 }
-            };
-            let pairs: Vec<(String, String)> =
-                cookies.iter().map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned())).collect();
-            if is_complete(&pairs, finished) {
-                self.finish(event_loop, Outcome::Session(pairs));
+                Err(err) => {
+                    self.unread = Some(err.to_string());
+                    None
+                }
+            }
+        }
+
+        /// Google mengantar ke YouTube. Kalau kukinya sudah lengkap, masuknya
+        /// selesai. Kalau belum, YouTube dibuka supaya melengkapinya, atau
+        /// supaya pengguna yang belum masuk bisa masuk dari sana.
+        fn arrived(&mut self, event_loop: &ActiveEventLoop) {
+            match self.session().filter(Session::is_complete) {
+                Some(session) => self.finish(event_loop, told(session)),
+                None => {
+                    self.gate.open.set(true);
+                    self.looks = 0;
+                    self.go(|webview| webview.load_url(YOUTUBE));
+                }
+            }
+        }
+
+        /// Kukinya tidak sampai ke YouTube. Yang setengah jadi dibuang, lalu
+        /// alurnya diulang. Google sudah mengenali akunnya, jadi biasanya
+        /// langsung diteruskan.
+        fn refused(&mut self, event_loop: &ActiveEventLoop) {
+            self.refusals += 1;
+            if self.refusals > REFUSALS {
+                return self.finish(event_loop, Told::Failed(REFUSED.to_owned()));
+            }
+            if let Some(webview) = &self.webview {
+                let cookies = answered(|| webview.cookies_for_url(YOUTUBE)).unwrap_or_default();
+                for cookie in &cookies {
+                    let _ = webview.delete_cookie(cookie);
+                }
+            }
+            self.go(|webview| webview.load_url(SIGN_IN_URL));
+        }
+
+        fn loaded(&mut self, event_loop: &ActiveEventLoop, url: &str) {
+            self.retries = 0;
+            if self.check {
+                if Stop::of(url) == Stop::Google && self.rounds == 0 {
+                    self.inspect(event_loop);
+                }
+                return;
+            }
+            if Stop::of(url) == Stop::Home {
+                self.look(event_loop);
+            }
+        }
+
+        /// Memeriksa kuki sesinya selagi YouTube terbuka.
+        fn look(&mut self, event_loop: &ActiveEventLoop) {
+            let session = self.session();
+            self.looks += 1;
+            match session {
+                Some(session) if session.is_complete() || self.looks >= LOOKS => {
+                    self.finish(event_loop, told(session));
+                }
+                _ if self.looks < LOOKS => self.later(LOOK_EVERY, Later::Look),
+                _ => {
+                    if let Some(err) = self.unread.take() {
+                        self.finish(event_loop, Told::Failed(format!("Kuki sesinya tidak bisa dibaca ({err}).")));
+                    }
+                    // Selain itu penggunanya belum masuk, dan jendelanya
+                    // tetap terbuka.
+                }
+            }
+        }
+
+        /// Memulihkan halamannya setelah proses WebView2 berhenti.
+        fn repair(&mut self, event_loop: &ActiveEventLoop, whole: bool) {
+            self.repairs += 1;
+            if self.repairs > REPAIRS {
+                let detail = "WebView2, mesin yang menampilkan halaman masuk, berhenti berkali-kali.".to_owned();
+                self.finish(event_loop, Told::Failed(detail));
+            } else if whole {
+                self.rebuild(event_loop);
+            } else {
+                self.reload();
+            }
+        }
+
+        fn rebuild(&mut self, event_loop: &ActiveEventLoop) {
+            self.webview = None;
+            if let Err(detail) = self.show_page() {
+                self.repairs += 1;
+                if self.repairs > REPAIRS {
+                    self.finish(event_loop, Told::Failed(detail));
+                } else {
+                    // Proses yang lama bisa masih melepas folder profilnya.
+                    self.later(Duration::from_secs(1), Later::Rebuild);
+                }
             }
         }
 
@@ -415,7 +825,7 @@ mod child {
                 let _ = proxy.send_event(Event::Inspected(answer));
             });
             if let Err(err) = asked {
-                self.finish(event_loop, Outcome::Failed(format!("Halaman masuk tidak bisa diperiksa: {err}")));
+                self.finish(event_loop, Told::Failed(format!("Halaman masuk tidak bisa diperiksa ({err}).")));
             }
         }
 
@@ -429,9 +839,7 @@ mod child {
             let page: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
             let email = page.get("email").and_then(serde_json::Value::as_bool).unwrap_or(false);
             if !email && self.rounds < CHECK_ROUNDS {
-                after("bftx-video-periksa", &self.proxy, Event::Recheck, || {
-                    thread::sleep(Duration::from_millis(500));
-                });
+                after(Duration::from_millis(500), self.proxy.clone(), Event::Recheck);
                 return;
             }
             let cookies = self
@@ -442,11 +850,11 @@ mod child {
             let path = page.get("path").and_then(serde_json::Value::as_str).unwrap_or("?");
             let title = page.get("title").and_then(serde_json::Value::as_str).unwrap_or("?");
             let form = if email { "kolom email tampil" } else { "kolom email tidak tampil" };
-            let report = format!(
+            let checked = format!(
                 "{form} setelah {} kali periksa; halaman {path}, judul \"{title}\"; {cookies} kuki terbaca",
                 self.rounds
             );
-            self.finish(event_loop, Outcome::Checked(report));
+            self.finish(event_loop, Told::Checked(checked));
         }
 
         fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
@@ -464,27 +872,161 @@ mod child {
             }
             let window = event_loop
                 .create_window(attributes)
-                .map_err(|err| format!("Jendela masuk tidak bisa dibuat: {err}"))?;
-            let context = self.context.insert(WebContext::new(Some(self.folder.clone())));
-            let proxy = self.proxy.clone();
-            let webview = WebViewBuilder::new_with_web_context(context)
-                .with_url(SIGN_IN_URL)
-                .with_on_page_load_handler(move |event, url| {
-                    let finished = matches!(event, PageLoadEvent::Finished);
-                    let _ = proxy.send_event(Event::Page { url, finished });
-                })
-                .build(&window)
-                .map_err(|err| {
-                    format!("WebView2 tidak bisa dibuka. Pasang WebView2 Runtime dari situs Microsoft. ({err})")
-                })?;
+                .map_err(|err| format!("Jendela masuknya tidak bisa dibuat ({err})."))?;
             self.window = Some(window);
+            self.show_page()
+        }
+
+        /// Membuat WebView di jendelanya, lalu membuka halaman masuk Google.
+        fn show_page(&mut self) -> Result<(), String> {
+            let Some(window) = &self.window else { return Ok(()) };
+            let context = self.context.get_or_insert_with(|| WebContext::new(Some(self.folder.clone())));
+            self.gate.open.set(false);
+            let webview = WebViewBuilder::new_with_web_context(context).build(window).map_err(|err| {
+                format!("WebView2 tidak bisa dibuka. Pasang WebView2 Runtime dari situs Microsoft. ({err})")
+            })?;
+            accept_cookies(&webview.webview());
+            let shown = listen(&webview.webview(), &self.gate, &self.page, &self.proxy)
+                .map_err(|err| err.to_string())
+                .and_then(|()| webview.load_url(SIGN_IN_URL).map_err(|err| err.to_string()));
+            shown.map_err(|err| format!("Halaman masuk Google tidak bisa dibuka ({err})."))?;
             self.webview = Some(webview);
             Ok(())
         }
     }
 
+    /// Mematikan pencegah pelacakan Edge di jendela ini. Halaman masuk Google
+    /// memasang kuki YouTube dari alamat lain, yang bagi pencegah itu terlihat
+    /// seperti pelacak.
+    fn accept_cookies(webview: &ICoreWebView2) {
+        // Aman: dipanggil di utas jendela, tempat WebView ini dibuat.
+        let _ = unsafe {
+            webview
+                .cast::<ICoreWebView2_13>()
+                .and_then(|webview| webview.Profile()?.cast::<ICoreWebView2Profile3>())
+                .and_then(|profile| {
+                    profile.SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE)
+                })
+        };
+    }
+
+    /// Memasang pintunya, lalu meneruskan kabar halaman yang selesai atau
+    /// gagal dimuat, dan proses WebView2 yang berhenti, ke putaran jendela.
+    fn listen(
+        webview: &ICoreWebView2,
+        gate: &Rc<Gate>,
+        page: &Rc<Page>,
+        proxy: &EventLoopProxy<Event>,
+    ) -> windows::core::Result<()> {
+        let (gate, at, to) = (Rc::clone(gate), Rc::clone(page), proxy.clone());
+        let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let (mut url, mut navigation) = (PWSTR::null(), 0);
+            // Aman: WebView2 mengisi keduanya, dan `take_pwstr` melepas
+            // alamatnya.
+            unsafe {
+                args.NavigationId(&mut navigation)?;
+                args.Uri(&mut url)?;
+            }
+            let url = take_pwstr(url);
+            let lets = gate.lets(&url);
+            at.number.set(at.number.get() + 1);
+            at.navigation.set(if lets { navigation } else { 0 });
+            if !lets {
+                // Aman: perpindahannya belum dimulai.
+                unsafe { args.SetCancel(true)? };
+                let refused = Stop::of(&url) == Stop::Oops;
+                let _ = to.send_event(if refused { Event::Refused } else { Event::Arrived });
+            }
+            Ok(())
+        }));
+        let (at, to) = (Rc::clone(page), proxy.clone());
+        let loaded = NavigationCompletedEventHandler::create(Box::new(move |webview, args| {
+            let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
+            let mut navigation = 0;
+            // Aman: WebView2 hanya mengisi `navigation`.
+            unsafe { args.NavigationId(&mut navigation)? };
+            let event = match outcome(&args)? {
+                Loading::Done => {
+                    let mut url = PWSTR::null();
+                    // Aman: WebView2 mengisi `url`, dan `take_pwstr` melepasnya.
+                    unsafe { webview.Source(&mut url)? };
+                    Event::Loaded(take_pwstr(url))
+                }
+                Loading::Lost if navigation == at.navigation.get() => Event::Lost(at.number.get()),
+                // Yang gagal karena sudah diganti halaman lain tidak dicoba
+                // lagi.
+                Loading::Lost | Loading::Refused => return Ok(()),
+            };
+            let _ = to.send_event(event);
+            Ok(())
+        }));
+        let to = proxy.clone();
+        let broken = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            // Aman: WebView2 hanya mengisi `kind`.
+            unsafe { args.ProcessFailedKind(&mut kind)? };
+            // Proses lain, misalnya untuk kartu grafis, dipulihkan WebView2
+            // sendiri.
+            let whole = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            if whole || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                let _ = to.send_event(Event::Broken { whole });
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        // Aman: dipanggil di utas jendela, tempat WebView ini dibuat.
+        unsafe {
+            webview.add_NavigationStarting(&starting, &mut token)?;
+            webview.add_NavigationCompleted(&loaded, &mut token)?;
+            webview.add_ProcessFailed(&broken, &mut token)
+        }
+    }
+
+    enum Loading {
+        Done,
+        /// Sambungannya putus, juga di tengah halamannya, atau servernya
+        /// sedang terganggu. Bisa dicoba lagi.
+        Lost,
+        /// Dibatalkan, ditolak servernya, atau sertifikatnya tidak dipercaya.
+        /// Dicoba lagi pun sama, dan halamannya menampilkan keterangannya.
+        Refused,
+    }
+
+    fn outcome(args: &ICoreWebView2NavigationCompletedEventArgs) -> windows::core::Result<Loading> {
+        const SETTLED: [COREWEBVIEW2_WEB_ERROR_STATUS; 9] = [
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+            COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED,
+        ];
+        let (mut done, mut status, mut code) = (BOOL::default(), COREWEBVIEW2_WEB_ERROR_STATUS::default(), 0);
+        // Aman: WebView2 hanya mengisi ketiganya.
+        unsafe {
+            args.IsSuccess(&mut done)?;
+            args.WebErrorStatus(&mut status)?;
+            // Tidak ada di WebView2 yang lama.
+            if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                args.HttpStatusCode(&mut code)?;
+            }
+        }
+        Ok(match done.as_bool() {
+            true => Loading::Done,
+            false if SETTLED.contains(&status) || (400..500).contains(&code) => Loading::Refused,
+            // Halaman yang terpotong di tengah dilaporkan sebagai galat yang
+            // tidak dikenal.
+            false => Loading::Lost,
+        })
+    }
+
     fn icon() -> Option<Icon> {
-        let icon = crate::theme::icon();
+        let icon = crate::theme::icon(64);
         Icon::from_rgba(icon.rgba, icon.width, icon.height).ok()
     }
 }
@@ -494,67 +1036,96 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_child_outcome() {
-        let signed = read_outcome("BFTX-SESI [[\"SAPISID\",\"kunci/abc\"],[\"PREF\",\"hl=id\"]]\n");
-        let SignIn::Signed(session) = signed else { panic!("seharusnya masuk") };
-        assert_eq!(session.cookie_header(), "SAPISID=kunci/abc; PREF=hl=id");
-
-        assert!(matches!(read_outcome(""), SignIn::Cancelled), "jendela ditutup");
-        assert!(matches!(read_outcome("BFTX-SESI [[\"PREF\",\"hl=id\"]]"), SignIn::Failed(_)), "tanpa SAPISID");
-        assert!(matches!(read_outcome("BFTX-SESI bukan json"), SignIn::Failed(_)));
-        let SignIn::Failed(detail) = read_outcome("BFTX-GALAT WebView2 tidak bisa dibuka.\n") else {
-            panic!("seharusnya gagal")
-        };
-        assert_eq!(detail, "WebView2 tidak bisa dibuka.");
-    }
-
-    #[test]
-    fn only_youtube_pages_end_the_sign_in() {
-        for url in ["https://www.youtube.com", "https://youtube.com/", "https://www.youtube.com/?app=desktop"] {
-            assert!(is_youtube(url), "{url}");
-        }
-        for url in [
-            "https://accounts.google.com/v3/signin/identifier",
-            "http://www.youtube.com/",
-            "https://youtube.com.contoh.net/",
-            "https://contoh.net/?next=https://www.youtube.com",
+    fn outcomes_survive_the_pipe() {
+        let cookies = vec![("SAPISID".to_owned(), "kunci/abc".to_owned()), ("PREF".to_owned(), "hl=id".to_owned())];
+        for told in [
+            Told::Session(cookies),
+            Told::Closed,
+            Told::Checked("kolom email tampil".to_owned()),
+            Told::Failed("WebView2 tidak bisa dibuka.".to_owned()),
         ] {
-            assert!(!is_youtube(url), "{url}");
+            let line = told.line();
+            assert_eq!(Told::read(&line), Some(told), "{line}");
+            assert!(Told::read(&format!("{line}\r")).is_some(), "{line} dengan akhiran Windows");
+        }
+        assert_eq!(Told::read("BFTX-SESI bukan json"), Some(Told::Session(Vec::new())));
+        assert_eq!(Told::read("catatan dari pustaka lain"), None);
+        assert_eq!(Told::read(""), None);
+        assert_eq!(Told::Failed("satu\r\ndua  tiga\n".to_owned()).line(), "BFTX-GALAT satu dua tiga");
+    }
+
+    #[test]
+    fn pages_on_the_way() {
+        for (url, stop) in [
+            ("https://accounts.google.com/v3/signin/identifier?continue=https://www.youtube.com/", Stop::Google),
+            ("https://www.youtube.com", Stop::Home),
+            ("https://www.youtube.com/?app=desktop&hl=id", Stop::Home),
+            ("https://m.youtube.com/?app=m", Stop::Home),
+            ("https://www.youtube.com#", Stop::Home),
+            ("https://www.youtube.com/oops", Stop::Oops),
+            ("https://www.youtube.com/oops?hl=id", Stop::Oops),
+            ("https://www.youtube.com/signin?action_handle_signin=true", Stop::Other),
+            ("https://www.youtube.com/channel_switcher", Stop::Other),
+            ("https://accounts.youtube.com/accounts/SetSID", Stop::Cookies),
+            ("http://www.youtube.com/", Stop::Other),
+            ("https://www.youtube.com.contoh.net/", Stop::Other),
+            ("https://contoh.net/?next=https://www.youtube.com/oops", Stop::Other),
+            ("about:blank", Stop::Other),
+        ] {
+            assert_eq!(Stop::of(url), stop, "{url}");
         }
     }
 
     #[test]
-    fn the_session_waits_for_its_last_cookie() {
-        let pair = |name: &str| (name.to_owned(), "rekaan".to_owned());
-        assert!(!is_complete(&[pair("SAPISID")], false), "LOGIN_INFO belum terpasang");
-        assert!(is_complete(&[pair("SAPISID"), pair("LOGIN_INFO")], false));
-        assert!(is_complete(&[pair("SAPISID")], true), "halamannya sudah selesai dimuat");
-        assert!(!is_complete(&[pair("LOGIN_INFO")], true), "belum masuk");
+    fn youtube_stays_behind_the_gate() {
+        let gate = Gate::default();
+        assert!(gate.lets(SIGN_IN_URL));
+        assert!(gate.lets("https://accounts.youtube.com/accounts/SetSID"));
+        assert!(gate.lets("https://www.youtube.com/signin?next=%2F"));
+        assert!(!gate.lets("https://www.youtube.com/"), "kukinya dibaca sebelum halaman ini terbuka");
+        gate.open.set(true);
+        assert!(gate.lets("https://www.youtube.com/"));
+        assert!(gate.lets("https://www.youtube.com/?app=desktop"));
+        assert!(!gate.lets("https://www.youtube.com/oops"), "alurnya diulang, halamannya tidak ditampilkan");
+        // Pengguna memilih Masuk di YouTube: alurnya mulai lagi.
+        assert!(gate.lets("https://accounts.google.com/ServiceLogin"));
+        assert!(!gate.lets("https://www.youtube.com/"));
     }
 
     #[test]
-    fn a_profile_in_use_is_left_whole() {
-        let folder = std::env::temp_dir().join(format!("bftx-video-uji-profil-{}", std::process::id()));
-        let deep = folder.join("EBWebView").join("Default");
-        std::fs::create_dir_all(&deep).unwrap();
-        for name in ["Preferences", "Cookies"] {
-            std::fs::write(deep.join(name), "rekaan").unwrap();
-        }
-        let open = std::fs::File::open(deep.join("Cookies")).unwrap();
-        assert!(!try_remove(&folder));
-        assert!(deep.join("Preferences").exists() && deep.join("Cookies").exists());
-        drop(open);
+    fn leftover_profiles_are_removed_unless_in_use() {
+        let temporary = std::env::temp_dir().join(format!("bftx-video-uji-profil-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temporary);
+        fs::create_dir_all(&temporary).unwrap();
+        let make = |name: &str| {
+            let folder = temporary.join(name);
+            fs::create_dir_all(folder.join("EBWebView")).unwrap();
+            folder
+        };
+        let old = make(PROFILE);
+        let half_removed = make(&format!("{PROFILE}.hapus"));
+        let crashed = make(&format!("{PROFILE}-12-0"));
+        fs::write(crashed.join(MARK), "").unwrap();
+        let someone_elses = make("bftx-video-masuk-googleapis");
+        let closing = make(&format!("{PROFILE}-12-1"));
+        let lock = hold(&closing.join("EBWebView").join("lockfile")).unwrap();
+        let first = Profile::new(&temporary).unwrap();
+        let second = Profile::new(&temporary).unwrap();
+        assert_ne!(first.folder, second.folder);
 
-        // Sisa penghapusan yang terputus ikut hilang.
-        std::fs::create_dir_all(discarded(&folder)).unwrap();
-        std::fs::write(discarded(&folder).join("Cookies"), "rekaan").unwrap();
-        assert!(!try_remove(&folder) && !discarded(&folder).exists());
-        assert!(try_remove(&folder) && !folder.exists());
-        assert!(try_remove(&folder), "yang sudah tidak ada dianggap selesai");
-    }
+        remove_leftovers(&temporary);
+        assert!(!old.exists() && !half_removed.exists() && !crashed.exists());
+        assert!(someone_elses.exists());
+        assert!(closing.exists(), "WebView2-nya masih menutup diri");
+        assert!(first.folder.exists() && second.folder.exists());
 
-    #[test]
-    fn child_lines_stay_on_one_line() {
-        assert_eq!(one_line("satu\r\ndua  tiga\n"), "satu dua tiga");
+        drop(lock);
+        let left = second.folder.clone();
+        first.remove();
+        second.remove();
+        assert!(!left.exists());
+        remove_leftovers(&temporary);
+        assert!(!closing.exists());
+        let _ = fs::remove_dir_all(&temporary);
     }
 }

@@ -10,6 +10,7 @@ mod pace;
 mod screen;
 mod source;
 mod stash;
+mod strain;
 mod surface;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -23,10 +24,11 @@ use windows::Win32::Foundation::LUID;
 use windows::core::{Ref, Result};
 
 pub use pace::Pace;
-pub use screen::{Picture, Screen, adapter};
+pub use screen::{Picture, Screen};
 use source::Queue;
 pub use source::Source;
 pub use stash::Stash;
+pub use strain::Strain;
 pub use surface::{Latest, SLOTS, Shared, Surfaces};
 
 /// Satuan waktu Windows per detik.
@@ -305,6 +307,11 @@ impl Player {
             let now = self.snapshot();
             source.steer(&self.pace, now.buffered - now.position);
         }
+    }
+
+    /// Varian yang sedang tampil.
+    pub fn playing(&self) -> Option<&Variant> {
+        self.source.as_ref().and_then(Source::playing)
     }
 
     /// Pilihan kualitas video yang terpasang, dari yang terkecil.

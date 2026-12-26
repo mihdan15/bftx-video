@@ -2,13 +2,14 @@
 //! karangan, jadi tidak ada jaringan, tidak ada video sungguhan, dan tidak ada
 //! suara.
 //!
-//! Uji `potret` menggambar tiap keadaan ke berkas PNG untuk dilihat mata. Ia
-//! butuh penggambar wgpu, jadi tidak ikut `cargo test` biasa:
+//! Uji `potret` menggambar tiap keadaan ke berkas PNG untuk dilihat mata, dengan
+//! penggambar aplikasinya sendiri. Ia tidak ikut `cargo test` biasa:
 //!
 //! ```text
 //! BFTX_VIDEO_POTRET=/folder/tujuan cargo test -p bftx-video-app --test tampilan -- --ignored
 //! ```
 
+mod alat;
 mod bahan;
 
 use std::collections::HashMap;
@@ -37,13 +38,14 @@ use bftx_video_core::model::{
     Shelf, Topic, Video,
 };
 use bftx_video_core::youtube::Cue;
-use eframe::egui::{
+use egui::{
     self, ColorImage, Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Role, TextureHandle,
     TextureOptions, Vec2, accesskit::Toggled, pos2, vec2,
 };
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, HarnessBuilder};
 
+use crate::alat::{Held, painted};
 use crate::bahan::film;
 
 const WINDOW: Vec2 = vec2(1240.0, 800.0);
@@ -128,7 +130,10 @@ impl Default for Setup {
     }
 }
 
-struct Scene {
+/// Isi jendela ujinya.
+type Scene = Held<Stage>;
+
+struct Stage {
     state: ViewState,
     images: Images,
     setup: Setup,
@@ -138,10 +143,8 @@ struct Scene {
     actions: Vec<Action>,
 }
 
-/// Adegan dijalankan sebagai aplikasi eframe, supaya isi jendelanya sama persis
-/// dengan jendela sungguhan: tanpa tepi tambahan dari alat uji.
-impl eframe::App for Scene {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl Stage {
+    fn frame(&mut self, ui: &mut egui::Ui) {
         self.images.begin_frame();
         let setup = &self.setup;
         let picture = |texture: &TextureHandle| Picture { id: texture.id(), size: texture.resolution_vec2() };
@@ -207,8 +210,7 @@ fn frame(size: [usize; 2]) -> ColorImage {
 }
 
 fn build(builder: HarnessBuilder<Scene>, setup: Setup) -> Harness<'static, Scene> {
-    builder.build_eframe(|creation| {
-        let ctx = &creation.egui_ctx;
+    let create = move |ctx: &egui::Context| {
         theme::install(ctx);
         let images = Images::new(ctx, Arc::clone(&setup.fetch));
         let load = |picture: ColorImage| ctx.load_texture("video-uji", picture, TextureOptions::LINEAR);
@@ -218,8 +220,9 @@ fn build(builder: HarnessBuilder<Scene>, setup: Setup) -> Harness<'static, Scene
         if setup.dialog.is_some() {
             state.open_settings(ctx, setup.dialog);
         }
-        Scene { state, images, setup, texture, left, actions: Vec::new() }
-    })
+        Stage { state, images, setup, texture, left, actions: Vec::new() }
+    };
+    alat::build(builder, create, Stage::frame)
 }
 
 fn harness_sized(setup: Setup, size: Vec2) -> Harness<'static, Scene> {
@@ -2636,7 +2639,7 @@ fn only_pictures_on_screen_are_fetched() {
 
 /// Menggambar tiap keadaan ke PNG.
 #[test]
-#[ignore = "butuh penggambar wgpu dan folder tujuan di BFTX_VIDEO_POTRET"]
+#[ignore = "butuh folder tujuan di BFTX_VIDEO_POTRET"]
 fn potret() {
     let folder = PathBuf::from(std::env::var("BFTX_VIDEO_POTRET").expect("isi BFTX_VIDEO_POTRET dengan folder tujuan"));
     std::fs::create_dir_all(&folder).expect("folder tujuan bisa dibuat");
@@ -2957,7 +2960,7 @@ fn open_look_menu(harness: &mut Harness<'_, Scene>) {
 /// BFTX_VIDEO_POTRET=/folder/tujuan cargo test -p bftx-video-app --test tampilan potret_situs -- --ignored
 /// ```
 #[test]
-#[ignore = "butuh jaringan, penggambar wgpu, dan folder tujuan di BFTX_VIDEO_POTRET"]
+#[ignore = "butuh jaringan dan folder tujuan di BFTX_VIDEO_POTRET"]
 fn potret_situs() {
     let engine = Arc::new(Engine::new());
     let films = film::all();
@@ -3054,15 +3057,6 @@ fn bahan_potret_android() {
     film::write(&Engine::new(), "WING", &folder);
 }
 
-/// Potret digambar kartu grafis. Penggambar bawaan alat ujinya memakai
-/// prosesor dan jauh lebih lama.
-fn painted(builder: HarnessBuilder<Scene>) -> HarnessBuilder<Scene> {
-    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
-    setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
-    builder.wgpu_setup(eframe::egui_wgpu::WgpuSetup::CreateNew(setup))
-}
-
 /// Mengeklik `at` dan berhenti tepat di bingkai saat tombolnya dilepas.
 fn tap_at(harness: &mut Harness<'_, Scene>, at: Pos2) {
     harness.hover_at(at);
@@ -3079,7 +3073,7 @@ fn tap_at(harness: &mut Harness<'_, Scene>, at: Pos2) {
 
 /// Seperti `potret`, untuk gambar yang diambil di tengah animasinya.
 #[test]
-#[ignore = "butuh penggambar wgpu dan folder tujuan di BFTX_VIDEO_POTRET"]
+#[ignore = "butuh folder tujuan di BFTX_VIDEO_POTRET"]
 fn potret_gerak() {
     let corner = || Setup { library: used_library(), ..in_the_corner() };
     let moving = |setup: Setup| {

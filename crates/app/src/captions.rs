@@ -4,9 +4,9 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use eframe::egui::emath::GuiRounding as _;
-use eframe::egui::text::LayoutJob;
-use eframe::egui::{
+use egui::emath::GuiRounding as _;
+use egui::text::LayoutJob;
+use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Galley, Painter, Pos2, Rect, Role, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };

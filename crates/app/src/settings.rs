@@ -7,7 +7,7 @@
 
 use bftx_video_core::model::Channel;
 use bftx_video_core::{language, time, update};
-use eframe::egui::{
+use egui::{
     Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, Frame, Id, Key, Label, Layout, Margin, Modal,
     Modifiers, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, UiKind,
     Vec2, WidgetInfo, accesskit, pos2, vec2,

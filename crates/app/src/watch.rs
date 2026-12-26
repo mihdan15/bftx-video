@@ -5,7 +5,7 @@
 use bftx_video_core::hls::{Sound, SoundKind};
 use bftx_video_core::model::{Chapter, Comment, Comments, Details, Video, clock};
 use bftx_video_core::youtube::{Storyboard, showing};
-use eframe::egui::{
+use egui::{
     self, Align, Area, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Key, LayerId, Layout, Margin, Modifiers,
     Order, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, Vec2, WidgetInfo, lerp, pos2, vec2,
