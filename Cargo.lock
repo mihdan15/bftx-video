@@ -407,7 +407,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bftx-video-android"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bftx-video-core",
  "jni 0.21.1",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "bftx-video-app"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bftx-video-core",
  "egui",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "bftx-video-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "ring",
  "rustls",

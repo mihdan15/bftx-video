@@ -2,7 +2,7 @@
 
 Aplikasi menonton YouTube untuk Windows dan Android. Mesinnya ditulis dengan Rust. Bisa dipakai tanpa akun, atau masuk dengan akun Google.
 
-Versi 0.5.1, 23 Desember 2026.
+Versi 0.5.2, 27 Desember 2026.
 
 ## Unduh
 
@@ -10,14 +10,14 @@ Unduh di [video.bftx.site](https://video.bftx.site) atau di halaman [Releases](h
 
 Untuk Windows 10 dan 11:
 
-- `bftx-video-0.5.1-windows-x64-setup.exe`: installer. Aplikasinya dipasang untuk akun Windows yang sedang dipakai, tanpa izin administrator. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
-- `bftx-video-0.5.1-windows-x64-portabel.zip`: versi portabel, tidak perlu dipasang. Ekstrak lalu jalankan `bftx-video.exe`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
+- `bftx-video-0.5.2-windows-x64-setup.exe`: installer. Aplikasinya dipasang untuk akun Windows yang sedang dipakai, tanpa izin administrator. Koleksi dan pengaturan disimpan di `%APPDATA%\BFTX Video`.
+- `bftx-video-0.5.2-windows-x64-portabel.zip`: versi portabel, tidak perlu dipasang. Ekstrak lalu jalankan `bftx-video.exe`. Koleksi dan pengaturan disimpan di folder `data` di sebelah exe, jadi bisa dibawa di flashdisk.
 
 Untuk Android 8.0 ke atas:
 
-- `bftx-video-0.5.1-android-arm64.apk`: untuk hampir semua HP.
-- `bftx-video-0.5.1-android-armv7.apk`: untuk HP lama atau HP 32 bit.
-- `bftx-video-0.5.1-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
+- `bftx-video-0.5.2-android-arm64.apk`: untuk hampir semua HP.
+- `bftx-video-0.5.2-android-armv7.apk`: untuk HP lama atau HP 32 bit.
+- `bftx-video-0.5.2-android-x86_64.apk`: untuk emulator dan sebagian Chromebook.
 
 Installer dan exe-nya belum ditandatangani sertifikat penerbit, jadi Windows SmartScreen bisa memperingatkan saat pertama dibuka. Di luar mode portabel, aplikasi membuat pintasan BFTX Video di menu Start supaya kontrol media Windows mengenali namanya dan notifikasinya bisa tampil. Pintasan itu bisa dimatikan di Pengaturan. APK-nya tidak dari Play Store, jadi Android meminta izin memasang aplikasi dari browser atau pengelola berkas. `SHA256SUMS.txt` berisi sidik SHA-256 berkas rilis.
 
@@ -35,7 +35,7 @@ Installer dan exe-nya belum ditandatangani sertifikat penerbit, jadi Windows Sma
 - Timer tidur 15 menit sampai 2 jam, atau sampai videonya selesai.
 - Video baru dari kanal langganan bisa diberitahukan, untuk semua kanal atau yang loncengnya dinyalakan. Di Windows kanalnya diperiksa selama aplikasinya terbuka, di Android juga saat aplikasinya ditutup.
 - Video mengecil ke pojok saat halaman lain dibuka, bisa digeser ke mana saja di dalam jendela, dan tetap jalan saat jendela dikecilkan ke bilah tugas.
-- Di Android, video kecilnya pindah ke atas aplikasi lain saat aplikasinya ditinggalkan, dan suaranya tetap jalan saat layar dimatikan. Di Pengaturan bisa dipilih suaranya saja, atau dijeda. Layar penuhnya juga bisa dibuka dengan merenggangkan dua jari di video.
+- Di Android, video kecilnya pindah ke atas aplikasi lain saat aplikasinya ditinggalkan. Tombol headset di sana menutup gambarnya tanpa menghentikan suaranya, dan suaranya juga tetap jalan saat layar dimatikan. Di Pengaturan bisa dipilih supaya langsung suaranya saja, atau dijeda. Layar penuhnya juga bisa dibuka dengan merenggangkan dua jari di video.
 - Tanpa akun, langganan, Tonton nanti, video disukai, dan playlist tersimpan disimpan di komputer atau HP. Video dilanjutkan dari posisi terakhirnya.
 - Tombol media di papan ketik, kontrol media Windows, kontrol di notifikasi Android, dan pintasan papan ketik seperti di situs YouTube. Daftar pintasannya ada di Pengaturan.
 
