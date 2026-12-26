@@ -158,7 +158,7 @@ private val ENTRIES = listOf(
     SettingEntry(Bagian.PLAYBACK, QUALITY, "resolusi otomatis 1080p 720p 480p 360p 240p hd"),
     SettingEntry(Bagian.PLAYBACK, MOBILE, "kuota hemat paket internet"),
     SettingEntry(Bagian.PLAYBACK, SOUND, "suara dub asli indonesia inggris"),
-    SettingEntry(Bagian.PLAYBACK, LEAVING, "gambar kecil latar belakang layar mati suara popup"),
+    SettingEntry(Bagian.PLAYBACK, LEAVING, "gambar kecil latar belakang layar mati suara popup headset"),
     SettingEntry(Bagian.PLAYBACK, AUTOPLAY, "autoplay otomatis"),
     SettingEntry(Bagian.CAPTIONS, SUBTITLE, "cc teks"),
     SettingEntry(Bagian.CAPTIONS, LOOK, "ukuran huruf font warna latar tepi letak"),
@@ -649,7 +649,8 @@ private fun Playback(vm: AppVm, finder: Finder) {
     Choice(
         LEAVING,
         when (settings.leaving) {
-            Leaving.PICTURE -> "Videonya mengecil di atas aplikasi lain. Kalau layarnya dimatikan, suaranya tetap berjalan."
+            Leaving.PICTURE -> "Videonya mengecil di atas aplikasi lain. Ketuk lalu pilih ikon headset untuk suaranya saja. " +
+                "Kalau layarnya dimatikan, suaranya tetap berjalan."
             Leaving.SOUND -> "Suaranya tetap berjalan tanpa gambar."
             Leaving.PAUSE -> "Videonya berhenti sampai aplikasi dibuka lagi."
         },

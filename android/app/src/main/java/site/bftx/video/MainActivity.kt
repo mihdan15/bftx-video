@@ -18,11 +18,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import site.bftx.video.data.Leaving
+import site.bftx.video.play.PictureButton
 import site.bftx.video.play.PlayState
 import site.bftx.video.play.Presence
 import site.bftx.video.ui.AppRoot
@@ -39,6 +41,11 @@ class MainActivity : ComponentActivity() {
     /** Tautan atau notifikasi sudah memilih halamannya selagi videonya masih di gambar kecil. */
     private var sent = false
 
+    /** Gambar kecilnya sedang ditutup dengan tombol headset, jadi suaranya tidak ikut berhenti. */
+    private var soundOnly = false
+
+    private val buttons = PictureButton.receiver(::press)
+
     private val canShrink by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,6 +54,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        ContextCompat.registerReceiver(this, buttons, PictureButton.filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         setContent {
             val play by vm.hub.state.collectAsStateWithLifecycle()
             TemaVideo { AppRoot(vm, inPicture, onLeave = if (wantsPicture(play)) ::leave else null) }
@@ -57,12 +65,15 @@ class MainActivity : ComponentActivity() {
             }
             val settings = vm.settings
             LaunchedEffect(
-                play.video?.id, play.wanted, play.aspect, settings.leaving, settings.mini, vm.watch.fullscreen, vm.watch.stage(play), vm.signingIn,
+                play.video?.id, play.wanted, play.hasNext, play.aspect,
+                settings.leaving, settings.mini, vm.watch.fullscreen, vm.watch.stage(play), vm.signingIn,
             ) {
                 // Letak videonya baru benar setelah gerakannya selesai.
                 delay(SETTLED_MS)
                 shapePicture()
             }
+            // Tombol di gambar kecil langsung mengikuti videonya.
+            LaunchedEffect(inPicture, play.wanted, play.hasNext) { if (inPicture) shapePicture() }
         }
         if (savedInstanceState == null) follow(intent)
     }
@@ -89,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        soundOnly = false
         vm.hub.visible = true
         Presence.current.value = if (isInPictureInPictureMode) Presence.PICTURE else Presence.VISIBLE
         vm.checkUpdateIfDue()
@@ -102,15 +114,22 @@ class MainActivity : ComponentActivity() {
         vm.flush()
     }
 
+    override fun onDestroy() {
+        unregisterReceiver(buttons)
+        super.onDestroy()
+    }
+
     // Gambar kecil di atas aplikasi lain.
 
     private fun wantsPicture(play: PlayState): Boolean =
         canShrink && play.wanted && vm.settings.leaving == Leaving.PICTURE && !vm.signingIn && vm.watch.stage(play) != Stage.HIDDEN
 
-    /** Bentuk gambar kecilnya. Android menolak yang lebih panjang dari 2,39 banding 1. */
+    /** Bentuk dan tombol gambar kecilnya. Android menolak yang lebih panjang dari 2,39 banding 1. */
     private fun shaped(play: PlayState): PictureInPictureParams.Builder {
         val aspect = play.aspect.coerceIn(1 / WIDEST, WIDEST)
-        return PictureInPictureParams.Builder().setAspectRatio(Rational((aspect * 1000).roundToInt(), 1000))
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((aspect * 1000).roundToInt(), 1000))
+            .setActions(PictureButton.row(this, play))
     }
 
     private fun picture(play: PlayState): PictureInPictureParams.Builder {
@@ -121,7 +140,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Sejak Android 12 sistem mengecilkan sendiri videonya, menurut keterangan yang dipasang di sini.
-     * Yang sudah kecil bentuknya mengikuti video berikutnya.
+     * Yang sudah kecil bentuk dan tombolnya mengikuti videonya.
      */
     private fun shapePicture() {
         if (!canShrink) return
@@ -148,19 +167,35 @@ class MainActivity : ComponentActivity() {
         if (!enterPicture()) moveTaskToBack(true)
     }
 
+    private fun press(button: PictureButton) = when (button) {
+        PictureButton.SOUND -> keepSound()
+        PictureButton.PLAY -> vm.hub.play()
+        PictureButton.PAUSE -> vm.hub.pause()
+        PictureButton.NEXT -> vm.hub.next()
+    }
+
+    /** Menutup gambar kecilnya dan menyisakan suaranya. Videonya tampil lagi begitu aplikasinya dibuka. */
+    private fun keepSound() {
+        if (!inPicture) return
+        vm.hub.play()
+        soundOnly = true
+        moveTaskToBack(true)
+    }
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPicture = isInPictureInPictureMode
         when {
             isInPictureInPictureMode -> Presence.current.value = Presence.PICTURE
             // Gambar kecilnya ditutup, bukan dibesarkan.
-            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> vm.hub.pause()
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> if (!soundOnly) vm.hub.pause()
             else -> {
                 Presence.current.value = Presence.VISIBLE
                 if (!sent) vm.watch.expand()
             }
         }
         sent = false
+        soundOnly = false
     }
 
     companion object {

@@ -209,15 +209,18 @@ class Hub(private val context: Context, private val scope: CoroutineScope) {
     }
 
     fun togglePause() = withController { c ->
-        if (c.playWhenReady && c.playbackState != Player.STATE_ENDED && c.playerError == null) {
-            c.pause()
-        } else {
-            if (c.playbackState == Player.STATE_ENDED || PlayNotes.finished.value != null) c.seekTo(0)
-            resume(c)
-        }
+        if (c.playWhenReady && c.playbackState != Player.STATE_ENDED && c.playerError == null) c.pause() else play(c)
     }
 
     fun pause() = withController { it.pause() }
+
+    /** Melanjutkan video yang dijeda, atau mengulangnya dari awal kalau sudah selesai. */
+    fun play() = withController(::play)
+
+    private fun play(c: MediaController) {
+        if (c.playbackState == Player.STATE_ENDED || PlayNotes.finished.value != null) c.seekTo(0)
+        resume(c)
+    }
 
     /** Mencoba lagi video yang gagal, dari tempat yang sama. */
     fun retry() = withController(::resume)

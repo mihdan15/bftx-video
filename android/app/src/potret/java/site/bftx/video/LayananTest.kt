@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.lifecycle.ViewModelProvider
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -45,10 +47,12 @@ import site.bftx.video.data.Video
 import site.bftx.video.play.Hub
 import site.bftx.video.play.Items
 import site.bftx.video.play.Openings
+import site.bftx.video.play.PictureButton
 import site.bftx.video.play.PlayNotes
 import site.bftx.video.play.PlaybackService
 import site.bftx.video.play.Presence
 import site.bftx.video.play.Sleep
+import site.bftx.video.ui.AppVm
 
 /**
  * Layanan pemutar yang sungguhan: timer tidur, pengulangan, dan sambungan ke video berikutnya, dengan
@@ -468,6 +472,69 @@ class LayananTest {
         pass(100)
         fail()
         await("tidak pindah ke video berikutnya") { player.currentMediaItem?.mediaId == second.id && player.isPlaying }
+    }
+
+    @Test
+    fun `tombol headset di gambar kecil menyisakan suaranya`() {
+        VideoApp.instance.store.update { it.copy(checkUpdates = false) }
+        val screen = Robolectric.buildActivity(MainActivity::class.java).create().start()
+        val activity = screen.get()
+        val vm = ViewModelProvider(activity)[AppVm::class.java]
+        fun buttons() = PictureButton.row(activity, vm.hub.state.value)
+        fun titles() = buttons().map { it.title.toString() }
+        fun press(title: String) {
+            buttons().single { it.title == title }.actionIntent.send()
+            pass(300)
+        }
+        fun picture(on: Boolean) = activity.onPictureInPictureModeChanged(on, activity.resources.configuration)
+        fun shrink() {
+            activity.enterPictureInPictureMode()
+            picture(true)
+        }
+        // Gambar kecil yang hilang menghentikan aktivitasnya dulu, baru melapor.
+        fun gone() {
+            screen.stop()
+            picture(false)
+            pass(4_000)
+        }
+        fun drawn() = C.TRACK_TYPE_VIDEO !in player.trackSelectionParameters.disabledTrackTypes
+
+        vm.open(first)
+        await("videonya tidak jalan") { player.isPlaying }
+        pass(300)
+        shrink()
+        assertEquals(listOf("Suara saja", "Jeda"), titles())
+        press("Jeda")
+        assertFalse(player.playWhenReady)
+        assertEquals(listOf("Suara saja", "Putar"), titles())
+        press("Putar")
+        assertTrue(player.isPlaying)
+        hub.enqueue(second)
+        pass(300)
+        press("Video berikutnya")
+        await("tidak pindah ke video berikutnya") { player.currentMediaItem?.mediaId == second.id && player.isPlaying }
+
+        press("Suara saja")
+        assertFalse("gambar kecilnya ditutup", activity.isInPictureInPictureMode)
+        gone()
+        assertTrue(player.isPlaying)
+        assertFalse("gambarnya tidak diunduh lagi", drawn())
+        // Videonya tampil lagi begitu aplikasinya dibuka.
+        screen.restart()
+        pass(300)
+        assertTrue(player.isPlaying && drawn())
+
+        // Tanda silangnya tetap menghentikan videonya.
+        shrink()
+        gone()
+        assertFalse(player.playWhenReady)
+        // Yang sedang dijeda pun berbunyi setelah tombolnya ditekan.
+        screen.restart()
+        shrink()
+        press("Suara saja")
+        gone()
+        assertTrue(player.isPlaying)
+        screen.destroy()
     }
 
     private companion object {
