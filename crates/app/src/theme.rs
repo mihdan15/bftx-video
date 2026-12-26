@@ -1,4 +1,4 @@
-//! Tampilan BFTX Video: warna, huruf, gaya dasar egui, dan ikon jendela.
+//! Tampilan BFTX Video: warna, huruf, dan gaya dasar egui.
 //!
 //! Warnanya gelap dengan satu warna aksen, pink, tanpa gradasi. Hurufnya Plus
 //! Jakarta Sans, sama dengan aplikasi BFTX lain.
@@ -73,49 +73,6 @@ pub fn install(ctx: &egui::Context) {
     // untuk kedua tema egui supaya tidak ada jalur yang memakai gaya bawaan.
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.all_styles_mut(style);
-}
-
-/// Ikon jendela dan bilah tugas selebar `side` piksel: persegi pink bersudut
-/// bulat dengan layar putih berisi tanda putar. Digambar di sini, jadi tidak ada
-/// berkas gambar yang dibawa.
-pub fn icon(side: usize) -> egui::IconData {
-    /// Tiap piksel dicuplik sebanyak ini ke samping dan ke bawah, supaya
-    /// tepinya halus.
-    const GRID: usize = 4;
-
-    // Ukuran dalam satuan 0 sampai 1 dari sisi ikon. Perseginya bersetengah
-    // sisi 0,46 dengan sudut berjari-jari 0,21.
-    let in_tile = |x: f32, y: f32| {
-        let (dx, dy) = ((x - 0.5).abs() - 0.25, (y - 0.5).abs() - 0.25);
-        dx.max(0.0).hypot(dy.max(0.0)) <= 0.21
-    };
-    // Layar putih selebar 0,64 dan setinggi 0,46, dengan segitiga berlubang di
-    // tengahnya yang puncaknya di kanan.
-    let in_mark = |x: f32, y: f32| {
-        let (dx, dy) = ((x - 0.5).abs() - 0.24, (y - 0.5).abs() - 0.15);
-        let screen = dx.max(0.0).hypot(dy.max(0.0)) <= 0.08;
-        let play = x >= 0.425 && (y - 0.5).abs() <= (0.625 - x) * (0.125 / 0.20);
-        screen && !play
-    };
-
-    let samples = (GRID * GRID) as f32;
-    let mut rgba = Vec::with_capacity(side * side * 4);
-    for row in 0..side {
-        for column in 0..side {
-            let (mut tile, mut mark) = (0.0, 0.0);
-            for sample in 0..GRID * GRID {
-                let at = |cell: usize, part: usize| (cell as f32 + (part as f32 + 0.5) / GRID as f32) / side as f32;
-                let (x, y) = (at(column, sample % GRID), at(row, sample / GRID));
-                tile += f32::from(in_tile(x, y));
-                mark += f32::from(in_mark(x, y));
-            }
-            let paint = PINK;
-            let white = mark / samples;
-            let mix = |part: u8| (f32::from(part) * (1.0 - white) + 255.0 * white).round() as u8;
-            rgba.extend([mix(paint.r()), mix(paint.g()), mix(paint.b()), (tile / samples * 255.0).round() as u8]);
-        }
-    }
-    egui::IconData { rgba, width: side as u32, height: side as u32 }
 }
 
 fn fonts() -> FontDefinitions {
@@ -212,24 +169,6 @@ fn style(style: &mut egui::Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn icon_is_a_pink_tile_with_a_white_screen() {
-        let icon = icon(256);
-        assert_eq!((icon.width, icon.height), (256, 256));
-        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
-        let pixel = |x: usize, y: usize| {
-            let at = (y * 256 + x) * 4;
-            [icon.rgba[at], icon.rgba[at + 1], icon.rgba[at + 2], icon.rgba[at + 3]]
-        };
-        assert_eq!(pixel(0, 0)[3], 0, "sudutnya tembus pandang");
-        assert_eq!(pixel(64, 128), [255, 255, 255, 255], "layar");
-        // Kiri atas, kanan bawah, dan tanda putarnya sama pink, tanpa gradasi.
-        let pink = [PINK.r(), PINK.g(), PINK.b(), 255];
-        assert_eq!(pixel(128, 128), pink, "tanda putar di tengah layar");
-        assert_eq!(pixel(44, 44), pink);
-        assert_eq!(pixel(212, 212), pink);
-    }
 
     #[test]
     fn mixing_runs_between_two_colors() {

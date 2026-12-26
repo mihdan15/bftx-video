@@ -429,6 +429,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "vello_cpu",
  "webview2-com",
  "windows",
  "windows-core",

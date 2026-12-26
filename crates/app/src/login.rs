@@ -1026,7 +1026,7 @@ mod child {
     }
 
     fn icon() -> Option<Icon> {
-        let icon = crate::theme::icon(64);
+        let icon = crate::logo::icon(64);
         Icon::from_rgba(icon.rgba, icon.width, icon.height).ok()
     }
 }

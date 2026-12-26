@@ -20,6 +20,7 @@ pub mod gpu;
 pub mod identity;
 pub mod images;
 pub mod login;
+pub mod logo;
 pub mod media;
 mod pages;
 mod paint;
@@ -92,7 +93,7 @@ pub fn options_for(store: &Store) -> window::Options {
         .with_min_inner_size(SMALLEST)
         // Bilah judul Windows diganti bilah atas aplikasi sendiri.
         .with_decorations(false);
-    window::Options { viewport, icon: theme::icon }
+    window::Options { viewport, icon: logo::icon }
 }
 
 /// Membuka jendela dan menjalankan aplikasi sampai jendelanya ditutup.

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use bftx_video_app::logo;
 use bftx_video_app::player::{Pace, Player, Screen, Source, State};
-use bftx_video_app::theme;
 use bftx_video_app::window::{self, Frame, Options, Program};
 use bftx_video_core::Engine;
 use egui::{Color32, Rect, pos2};
@@ -116,7 +116,7 @@ fn main() {
         .with_position([-20000.0, -20000.0])
         .with_active(false)
         .with_taskbar(false);
-    let run = window::run(Options { viewport, icon: theme::icon }, move |ctx, frame| {
+    let run = window::run(Options { viewport, icon: logo::icon }, move |ctx, frame| {
         let (canvas, repaint) = (frame.canvas(), ctx.clone());
         let adapter = canvas.adapter();
         // Di utas lain, seperti di aplikasinya. Pemutar yang dibuat di utas

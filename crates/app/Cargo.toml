@@ -20,6 +20,9 @@ egui.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Menggambar ikon aplikasi dari jalurnya. Sudah ikut lewat egui, yang memakainya
+# untuk menggambar huruf.
+vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
 
 [target.'cfg(windows)'.dependencies]
 # Jendela aplikasi dan jendela masuk Google.

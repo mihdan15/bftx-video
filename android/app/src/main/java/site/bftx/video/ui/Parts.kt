@@ -2,6 +2,7 @@ package site.bftx.video.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import site.bftx.video.R
 import site.bftx.video.play.OFFLINE
 
 /** Jarak isi halaman dari tepi layar. */
@@ -125,17 +128,14 @@ fun Avatar(url: String?, name: String, side: Dp, modifier: Modifier = Modifier) 
     }
 }
 
-/** Logo BFTX Video: layar putih dengan segitiga putar, sama dengan ikon aplikasinya. */
+/** Logo BFTX Video, gambarnya sama dengan ikon aplikasinya. */
 @Composable
 fun Logo(side: Dp) {
-    Box(Modifier.size(side).clip(RoundedCornerShape(side * 0.28f)).background(Warna.Aksen), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier.size(side * 0.6f, side * 0.44f).clip(RoundedCornerShape(side * 0.11f)).background(Color.White),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Ikon.Putar, contentDescription = null, tint = Warna.Aksen, modifier = Modifier.size(side * 0.36f))
-        }
-    }
+    Image(
+        painterResource(R.drawable.logo),
+        contentDescription = null,
+        modifier = Modifier.size(side).clip(RoundedCornerShape(side * 0.227f)).background(Warna.Aksen),
+    )
 }
 
 @Composable

@@ -1,5 +1,5 @@
 //! Membuat berkas ikon Windows `assets/bftx-video.ico` dari ikon yang digambar
-//! di `theme`. Berkas itu ditanam ke `bftx-video.exe` saat build, jadi Explorer
+//! di `logo`. Berkas itu ditanam ke `bftx-video.exe` saat build, jadi Explorer
 //! dan pintasan menampilkan ikon BFTX Video. Jalankan lagi kalau gambar ikonnya
 //! berubah:
 //!
@@ -7,17 +7,18 @@
 //! cargo run -p bftx-video-app --example ikon
 //! ```
 //!
-//! Dengan nama berkas PNG dan sisinya, yang dibuat satu gambar, misalnya untuk
-//! situs di `web/`. Angka ketiga adalah jarak ikonnya dari tepi gambar, dipakai
-//! di sudut installer:
+//! Dengan nama berkas PNG dan sisinya, yang dibuat satu gambar. Angka ketiga
+//! jarak ikonnya dari tepi gambar, dipakai di sudut installer. Dengan kata
+//! `penuh`, pinknya sampai tepi, untuk HP yang membulatkan sudutnya sendiri:
 //!
 //! ```text
 //! cargo run -p bftx-video-app --example ikon -- web/ikon-32.png 32
+//! cargo run -p bftx-video-app --example ikon -- web/ikon-180.png 180 penuh
 //! cargo run -p bftx-video-app --example ikon -- windows/ikon.png 160 20
 //! ```
 //!
-//! Kalau ukurannya ditulis lebar kali tinggi, ikonnya mengisi lebar bidang
-//! dengan warna yang sama, untuk halaman terakhir installer di `windows/`:
+//! Kalau ukurannya ditulis lebar kali tinggi, yang dibuat gambar tegak untuk
+//! halaman terakhir installer di `windows/`:
 //!
 //! ```text
 //! cargo run -p bftx-video-app --example ikon -- windows/samping.png 403x772
@@ -27,25 +28,19 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bftx_video_app::theme;
+use bftx_video_app::logo;
 
 /// Ukuran yang dipakai Windows di Explorer, bilah tugas, dan baki, pada skala
 /// layar 100 sampai 200 persen.
 const SIZES: [usize; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 
-/// Ikon di tengah bidang selebar `wide` dan setinggi `high`, dengan warna
-/// latar ikonnya, jadi yang terlihat hanya gambar di dalamnya.
-fn panel(wide: u32, high: u32) -> Option<image::RgbaImage> {
-    let pink = theme::PINK;
-    let mut panel = image::RgbaImage::from_pixel(wide, high, image::Rgba([pink.r(), pink.g(), pink.b(), 255]));
-    let icon = theme::icon(wide as usize);
-    let icon = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)?;
-    image::imageops::overlay(&mut panel, &icon, 0, (i64::from(high) - i64::from(icon.height())) / 2);
-    Some(panel)
+/// Gambar dari `logo` untuk pustaka gambar.
+fn picture(icon: egui::IconData) -> Option<image::RgbaImage> {
+    image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)
 }
 
 /// Lebar dan tinggi dari tulisan seperti `403x772`.
-fn area(text: &str) -> Option<(u32, u32)> {
+fn area(text: &str) -> Option<(usize, usize)> {
     let (wide, high) = text.split_once('x')?;
     Some((wide.parse().ok()?, high.parse().ok()?))
 }
@@ -58,7 +53,7 @@ fn main() -> ExitCode {
 
     let single = target.extension().is_some_and(|kind| kind == "png");
     if let Some((wide, high)) = std::env::args().nth(2).as_deref().and_then(area) {
-        return match panel(wide, high).map(|panel| panel.save(&target)) {
+        return match picture(logo::tall(wide, high)).map(|picture| picture.save(&target)) {
             Some(Ok(())) => ExitCode::SUCCESS,
             other => {
                 eprintln!("{}: {other:?}", target.display());
@@ -72,12 +67,14 @@ fn main() -> ExitCode {
         SIZES.to_vec()
     };
 
-    let margin = std::env::args().nth(3).and_then(|margin| margin.parse().ok()).unwrap_or(0);
+    let third = std::env::args().nth(3);
+    let full = third.as_deref() == Some("penuh");
+    let margin = third.and_then(|margin| margin.parse().ok()).unwrap_or(0);
 
     let mut pictures = Vec::new();
     for side in sizes {
-        let icon = theme::icon(side - 2 * margin);
-        let Some(icon) = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba) else {
+        let icon = if full { logo::full_icon(side) } else { logo::icon(side - 2 * margin) };
+        let Some(icon) = picture(icon) else {
             eprintln!("Ukuran ikon {side} tidak cocok dengan isinya.");
             return ExitCode::FAILURE;
         };
