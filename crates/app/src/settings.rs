@@ -500,7 +500,7 @@ const SOUNDS: [&str; 2] = ["id", "en"];
 
 fn playback(ui: &mut Ui, dialog: &mut Dialog, cx: &mut Cx<'_>, content: &Content<'_>) {
     let settings = content.settings;
-    let detail = "Otomatis mengikuti kecepatan internet dan besar gambar di layar. Paling tinggi 1080p.";
+    let detail = "Otomatis mengikuti kecepatan internet, besar gambar di layar, dan kemampuan PC. Paling tinggi 1080p.";
     let name = |quality: u32| format!("{quality}p");
     let options = QUALITIES.map(|quality| (quality.map_or_else(|| "Otomatis".to_owned(), name), quality));
     if let Some(quality) = chips_row(ui, dialog, QUALITY, detail, &options, &settings.quality) {

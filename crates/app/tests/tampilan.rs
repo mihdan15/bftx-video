@@ -1537,8 +1537,11 @@ fn watching_address() -> String {
     watching().video.address()
 }
 
-/// Menggerakkan penunjuk di atas video supaya kendalinya tampil.
+/// Menggerakkan penunjuk di atas video supaya kendalinya tampil. Gambarnya
+/// ditunggu dulu: yang baru selesai di tengah uji menambah bingkai, dan
+/// kendalinya bisa keburu menghilang.
 fn wake_controls(harness: &mut Harness<'_, Scene>) {
+    settle(harness);
     harness.hover_at(pos2(400.0, 250.0));
     harness.step();
     harness.hover_at(pos2(404.0, 252.0));
@@ -1547,6 +1550,7 @@ fn wake_controls(harness: &mut Harness<'_, Scene>) {
 
 /// Seperti [`wake_controls`], di halaman Shorts.
 fn wake_shorts(harness: &mut Harness<'_, Scene>) {
+    settle(harness);
     let center = WINDOW.to_pos2() * 0.5 + vec2(112.0, 0.0);
     harness.hover_at(center);
     harness.step();
